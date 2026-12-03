@@ -197,10 +197,11 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
                 }
             }
             Command::EditButtons => {
-                if !tray::open(&editor_url(port, &state.editor_secret)) {
-                    let error = editor_open_failed(port);
-                    logln!("[open] {error}");
-                    tray::error_box(&error);
+                let url = editor_url(port, &state.editor_secret);
+                if !tray::open(&url) {
+                    // The secret is shown only in the local dialog, never logged.
+                    logln!("[open] Could not open the editor in the browser");
+                    tray::error_box(&editor_open_failed(&url));
                 }
             }
             Command::EditToml => {
@@ -247,10 +248,10 @@ fn editor_url(port: u16, secret: &str) -> String {
     format!("http://127.0.0.1:{port}/edit#{secret}")
 }
 
-/// Without the secret the bare URL only shows the hint, so say where the editor really opens from.
-fn editor_open_failed(port: u16) -> String {
-    format!("Open this address in your browser: http://127.0.0.1:{port}/edit
-Open the editor from the Tapamori tray menu (Edit buttons).")
+/// The full URL with the secret: the bare `/edit` only shows a hint. Ctrl+C copies the dialog text.
+fn editor_open_failed(url: &str) -> String {
+    format!("Could not open your browser. Open this address in it:
+{url}")
 }
 
 fn open_failed(path: &str) {
@@ -292,10 +293,9 @@ mod tests {
     #[test]
     fn editor_url_carries_the_secret_only_in_the_fragment() {
         assert_eq!(editor_url(7878, "ab12"), "http://127.0.0.1:7878/edit#ab12");
-        let message = editor_open_failed(7878);
-        assert!(message.contains("http://127.0.0.1:7878/edit"), "{message}");
-        assert!(!message.contains('#'), "{message}");
-        assert!(message.contains("Open the editor from the Tapamori tray menu (Edit buttons)."), "{message}");
+        let message = editor_open_failed(&editor_url(7878, "ab12"));
+        assert!(message.ends_with("
+http://127.0.0.1:7878/edit#ab12"), "{message}");
     }
 
     #[test]
