@@ -1,6 +1,10 @@
 //! Per-user Windows autostart registration.
 
-use std::{io, mem::size_of, path::Path};
+use std::{
+    io,
+    mem::size_of,
+    path::{Path, PathBuf},
+};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -149,6 +153,25 @@ fn registry_error(action: &str, status: WIN32_ERROR) -> String {
     format!("could not {action} the Tapamori autostart entry: {error}")
 }
 
+/// The per-user Startup folder, where the v0.1 README told users to put a shortcut.
+pub fn startup_folder() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(|appdata| PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup"))
+}
+
+/// File names in `dir` that contain "tapamori", ignoring case, sorted.
+pub fn legacy_startup_entries(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.to_lowercase().contains("tapamori"))
+        .collect();
+    names.sort();
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +193,20 @@ mod tests {
         assert!(!matches(r#""C:\Tools\tapamori.exe" --other"#, exe));
         let unicode_exe = Path::new("C:\\\u{00d6}ffentlich\\tapamori.exe");
         assert!(matches("c:\\\u{00f6}ffentlich\\tapamori.exe", unicode_exe));
+    }
+
+    #[test]
+    fn legacy_startup_entries_find_tapamori_files_only() {
+        let dir = std::env::temp_dir().join(format!("tapamori-startup-{}", rand::random::<u64>()));
+        assert!(legacy_startup_entries(&dir).is_empty());
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["TAPAMORI.lnk", "my tapamori v0.1.lnk", "Other.lnk", "desktop.ini"] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        assert_eq!(
+            legacy_startup_entries(&dir),
+            ["TAPAMORI.lnk", "my tapamori v0.1.lnk"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

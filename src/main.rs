@@ -28,7 +28,13 @@ use pairing::Pairing;
 use server::{router, AppState};
 use tokio::net::TcpListener;
 use tray::Command;
-use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use windows::{
+    core::{w, PCWSTR},
+    Win32::{
+        Foundation::ERROR_SHARING_VIOLATION,
+        UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_SETFOREGROUND},
+    },
+};
 
 fn main() -> ExitCode {
     let (exe, dir, _instance_lock) = match locate_and_lock() {
@@ -150,13 +156,24 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>();
     runtime.spawn(async move {
         if let Err(error) = axum::serve(listener, app).await {
-            logln!("[server] Could not serve Tapamori: {error}");
+            let error = format!("Tapamori stopped: {error}");
+            logln!("[server] {error}");
+            tray::error_box(&error);
+            // shortcut: the tray icon lingers until the next hover, since the tray hwnd is not exposed.
+            std::process::exit(1);
         }
     });
 
     let connect_url = format!("http://127.0.0.1:{port}/connect");
+    let open_connect = || {
+        if !tray::open(&connect_url) {
+            let error = format!("Open this address in your browser: {connect_url}");
+            logln!("[connect] {error}");
+            tray::error_box(&error);
+        }
+    };
     if !state.pairing.lock().unwrap().has_devices() {
-        tray::open(&connect_url);
+        open_connect();
     }
 
     let tooltip = match lan_urls(port).first() {
@@ -165,18 +182,14 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     };
     let result = tray::run(&tooltip, &|| autostart::is_enabled(exe), &mut |command| {
         match command {
-            Command::ShowConnect => {
-                tray::open(&connect_url);
-            }
+            Command::ShowConnect => open_connect(),
             Command::NewCode => {
                 if !tray::confirm("Generate a new code and unpair all devices?") {
                     return;
                 }
                 let result = state.pairing.lock().unwrap().new_code();
                 match result {
-                    Ok(()) => {
-                        tray::open(&connect_url);
-                    }
+                    Ok(()) => open_connect(),
                     Err(error) => {
                         let error = format!("Could not generate a new pairing code: {error}");
                         logln!("[pairing] {error}");
@@ -186,19 +199,24 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
             }
             Command::EditButtons => {
                 let path = state.config_path.to_string_lossy();
-                if !tray::open(&path) {
-                    tray::open_with("notepad.exe", &path);
+                if !tray::open(&path) && !tray::open_with("notepad.exe", &path) {
+                    open_failed(&path);
                 }
             }
             Command::OpenLog => {
-                if let Some(path) = log::path() {
-                    tray::open(&path.to_string_lossy());
+                let path = log::path().unwrap_or_else(|| dir.join("tapamori.log"));
+                let path = path.to_string_lossy();
+                if !tray::open(&path) {
+                    open_failed(&path);
                 }
             }
             Command::ToggleAutostart => {
-                if let Err(error) = autostart::set_enabled(exe, !autostart::is_enabled(exe)) {
+                let on = !autostart::is_enabled(exe);
+                if let Err(error) = autostart::set_enabled(exe, on) {
                     logln!("[autostart] {error}");
                     tray::error_box(&error);
+                } else if on {
+                    warn_legacy_startup_shortcut();
                 }
             }
             Command::Quit => {}
@@ -207,6 +225,38 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     // Exit without waiting for in-flight connections or key presses.
     runtime.shutdown_background();
     result.map_err(|error| format!("Could not start the Tapamori tray icon: {error}"))
+}
+
+fn open_failed(path: &str) {
+    let error = format!("Could not open {path}");
+    logln!("[open] {error}");
+    tray::error_box(&error);
+}
+
+/// A v0.1 Startup shortcut plus the Run key would start Tapamori twice at sign-in.
+fn warn_legacy_startup_shortcut() {
+    let Some(folder) = autostart::startup_folder() else {
+        return;
+    };
+    let names = autostart::legacy_startup_entries(&folder);
+    if names.is_empty() {
+        return;
+    }
+    let text = format!(
+        "A Tapamori shortcut is still in your Startup folder ({}). Delete it, or Tapamori starts twice at sign-in.",
+        names.join(", ")
+    );
+    logln!("[autostart] {text}");
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(wide.as_ptr()),
+            w!("Tapamori"),
+            MB_ICONINFORMATION | MB_SETFOREGROUND,
+        )
+    };
+    tray::open(&folder.to_string_lossy());
 }
 
 #[cfg(test)]
