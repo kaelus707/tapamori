@@ -482,21 +482,16 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         Ok(checked) => checked,
         Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
     };
-    // The deck lock also serializes saves; save_with_backup uses a fixed temp name. No await below.
+    // The deck lock also serializes saves; save_with_backup uses fixed temp names. No await below.
     let mut deck = st.deck.lock().unwrap();
-    // Read the revision as late as possible, so a hand edit is not overwritten.
-    // shortcut: a write between this read and the rename still gets lost; a real fix needs a file lock both sides honour.
-    let current = match std::fs::read(&st.config_path) {
-        Ok(bytes) => bytes,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
-    };
-    if fnv_hex(&current) != req.rev {
-        return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor");
-    }
-    if let Err(e) = config::save_with_backup(&st.config_path, &toml) {
-        let message = format!("Could not save tapamori.toml: {e}");
-        logln!("[editor] {message}");
-        return err(StatusCode::INTERNAL_SERVER_ERROR, &message);
+    match config::save_with_backup(&st.config_path, &toml, |current| fnv_hex(current) == req.rev) {
+        Ok(true) => {}
+        Ok(false) => return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor"),
+        Err(e) => {
+            let message = format!("Could not save tapamori.toml: {e}");
+            logln!("[editor] {message}");
+            return err(StatusCode::INTERNAL_SERVER_ERROR, &message);
+        }
     }
     let restart = new.port != st.config_port;
     *deck = new;

@@ -476,22 +476,37 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
     Ok(format!("{EDITOR_HEADER}{body}"))
 }
 
-pub fn save_with_backup(path: &Path, contents: &str) -> io::Result<()> {
-    if path.try_exists()? {
-        fs::copy(path, path.with_extension("toml.bak"))?;
-    }
-
+/// Saves only if `unchanged` accepts the bytes on disk, checked after staging so a hand edit made meanwhile
+/// is a conflict (`Ok(false)`). The checked bytes become `.bak`, rotated in only once the save succeeded.
+pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8]) -> bool) -> io::Result<bool> {
     let temp = path.with_extension("toml.tmp");
+    let bak_temp = path.with_extension("toml.bak.tmp");
     let result = (|| {
         let mut file = fs::File::create(&temp)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp, path)
+        let current = match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if !unchanged(current.as_deref().unwrap_or_default()) {
+            return Ok(false);
+        }
+        // shortcut: a hand edit during this backup write and the rename is still lost; a real fix needs a file lock both sides honour.
+        if let Some(current) = &current {
+            fs::write(&bak_temp, current)?;
+        }
+        fs::rename(&temp, path)?;
+        if current.is_some() {
+            // The save already happened; if this fails, the older `.bak` stays.
+            let _ = fs::rename(&bak_temp, path.with_extension("toml.bak"));
+        }
+        Ok(true)
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
+    let _ = fs::remove_file(&temp);
+    let _ = fs::remove_file(&bak_temp);
     result
 }
 
@@ -672,7 +687,7 @@ apps = ["obs64.exe"]
         let dir = save_test_dir();
         let path = dir.join("tapamori.toml");
         std::fs::write(&path, "a").unwrap();
-        save_with_backup(&path, "b").unwrap();
+        assert!(save_with_backup(&path, "b", |_| true).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
         assert_eq!(
             std::fs::read_to_string(dir.join("tapamori.toml.bak")).unwrap(),
@@ -686,7 +701,7 @@ apps = ["obs64.exe"]
     fn save_without_old_file_has_no_backup() {
         let dir = save_test_dir();
         let path = dir.join("tapamori.toml");
-        save_with_backup(&path, "b").unwrap();
+        assert!(save_with_backup(&path, "b", |_| true).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
         assert!(!dir.join("tapamori.toml.bak").exists());
         assert!(!dir.join("tapamori.toml.tmp").exists());
@@ -700,8 +715,38 @@ apps = ["obs64.exe"]
         let temp = dir.join("tapamori.toml.tmp");
         std::fs::write(&path, "a").unwrap();
         std::fs::create_dir(&temp).unwrap();
-        assert!(save_with_backup(&path, "b").is_err());
+        assert!(save_with_backup(&path, "b", |_| true).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_failure_keeps_old_backup() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        std::fs::write(dir.join("tapamori.toml.bak"), "older").unwrap();
+        std::fs::create_dir(dir.join("tapamori.toml.tmp")).unwrap();
+        assert!(save_with_backup(&path, "b", |_| true).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("tapamori.toml.bak")).unwrap(), "older");
+        assert!(!dir.join("tapamori.toml.bak.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_checks_the_file_after_staging() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        let saved = save_with_backup(&path, "b", |current| {
+            assert_eq!(std::fs::read_to_string(dir.join("tapamori.toml.tmp")).unwrap(), "b", "staged before the check");
+            assert_eq!(current, b"a");
+            false
+        });
+        assert!(!saved.unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
+        assert!(!dir.join("tapamori.toml.bak").exists());
+        assert!(!dir.join("tapamori.toml.tmp").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
