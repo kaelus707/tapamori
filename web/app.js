@@ -13,9 +13,12 @@ var SLIDE_MS = 100;  // slider: at most one value per this while dragging
 var STEP = 5;        // slider: arrow key step
 var OPTIMISTIC_MS = 1000; // slider: a set value nobody confirmed gives way to the live one after this
 var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
+var PAGE_KEY = 'tapamori.page'; // the page shown last on this device, by name
+var SWIPE_PX = 60;   // horizontal travel that flips the page
 
 var $ = function (id) { return document.getElementById(id); };
 var bar = $('bar'), deck = $('deck'), grid = $('grid'), empty = $('empty');
+var pagesNav = $('pages'), emptyPage = $('empty-page');
 var pairForm = $('pair'), codeInput = $('code'), pairMsg = $('pair-msg'), pairGo = $('pair-go'), pairNote = $('pair-note');
 var offline = $('offline'), toastEl = $('toast');
 
@@ -43,10 +46,16 @@ var drag = null;      // the one slider gesture: { sl, pointerId, x0, y0, axis: 
 // The one slider sender; all sliders set the same PC volume, so the newest value of any of them wins.
 var out = { want: null, cur: null, last: 0, timer: 0, expire: 0 }; // want: { g, v } waiting; cur: the gesture on the wire
 var lastDown = 0, toastTimer = 0;
+var pages = [], current = 0; // the deck's pages and the index of the one shown
+var returnPage = null, autoPage = null; // page names: where a profile switch came from / which page it chose
+var livePage;         // last live `page` of this socket; undefined until its first message
+var swipe = null;     // the one swipe candidate: { pointerId, x0, y0 }
 
 function show(view) {
   deck.hidden = view !== 'deck';
   pairForm.hidden = view !== 'pair';
+  pagesNav.hidden = view !== 'deck' || pages.length < 2;
+  deck.classList.toggle('has-pages', !pagesNav.hidden); // the page strip below takes the bottom safe area
   if (view === 'pair') { bar.hidden = true; codeInput.focus(); }
 }
 
@@ -66,6 +75,7 @@ function liveConnect() {
   var tok = token, ws;
   try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/live'); } catch (e) { liveRetry(); return; }
   live = ws;
+  livePage = undefined;
   ws.onopen = function () { if (live === ws) ws.send(JSON.stringify({ token: tok })); };
   ws.onmessage = function (e) {
     if (live !== ws) return;
@@ -74,6 +84,7 @@ function liveConnect() {
     if (!s || typeof s !== 'object') return;
     liveDelay = LIVE_MIN_MS;
     setLive(s);
+    onLivePage(liveState.page);
   };
   ws.onclose = function (e) {
     if (live !== ws) return;
@@ -103,7 +114,8 @@ function setLive(s) {
   liveState = s && {
     volume: Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100 ? s.volume : null,
     muted: bool(s.muted),
-    playing: bool(s.playing)
+    playing: bool(s.playing),
+    page: typeof s.page === 'string' ? s.page : null
   };
   // Fresh live news: a slider that is no longer being set may show it again.
   Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
@@ -223,10 +235,15 @@ function applyDeck(r) {
 
 function validDeck(d) {
   var str = function (v) { return typeof v === 'string'; };
-  return d && typeof d.columns === 'number' && d.columns >= 1 && (d.error == null || str(d.error)) && str(d.rev) &&
-    Array.isArray(d.buttons) && d.buttons.every(function (b) {
-      return b !== null && typeof b === 'object' && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
-        typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind));
+  var obj = function (v) { return v !== null && typeof v === 'object'; };
+  return obj(d) && (d.error == null || str(d.error)) && str(d.rev) && Array.isArray(d.pages) && d.pages.length > 0 &&
+    d.pages.every(function (p) {
+      return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && Array.isArray(p.buttons) &&
+        p.buttons.every(function (b) {
+          return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
+            typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) &&
+            (b.kind !== 'page' || (Number.isInteger(b.page) && b.page >= 0 && b.page < d.pages.length));
+        });
     });
 }
 
@@ -237,23 +254,83 @@ function unpair() {
 }
 
 function render(d) {
-  stopHold(); // its key is about to be replaced; the finger stays owned until its up/cancel reaches window
   loaded = true;
   rev = d.rev;
   setBanner(d.error);
-  columns = d.columns;
-  buttonCount = d.buttons.length;
-  kinds = d.buttons.map(function (b) { return b.kind; });
+  // The page shown before, else the one this device remembers, else the first.
+  var was = pages.length ? pages[current].name : null, saved = null;
+  try { saved = localStorage.getItem(PAGE_KEY); } catch (e) { /* blocked storage: start on the first page */ }
+  pages = d.pages;
+  var i = pageIndex(was);
+  if (i < 0) i = Math.max(0, pageIndex(saved));
+  pagesNav.textContent = '';
+  pages.forEach(function (p, n) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = p.name;
+    b.addEventListener('click', function () { showPage(n, true); });
+    pagesNav.appendChild(b);
+  });
+  show('deck');
+  current = i; // the same page redrawn: no slide
+  showPage(i, false);
+  liveConnect(); // the PC just answered, so a pending reconnect need not wait out its backoff
+}
+
+function pageIndex(name) {
+  for (var i = 0; i < pages.length; i++) if (pages[i].name === name) return i;
+  return -1;
+}
+
+// manual: the user chose it, so a profile page no longer owns the screen.
+function showPage(i, manual) {
+  stopHold(); // its key is about to be replaced; the finger stays owned until its up/cancel reaches window
+  endDrag();  // the last slider value still goes out
+  var p = pages[i], dir = i - current;
+  current = i;
+  if (manual && autoPage !== null) returnPage = autoPage = null;
+  columns = p.columns;
+  buttonCount = p.buttons.length;
+  kinds = p.buttons.map(function (b) { return b.kind; });
   grid.textContent = '';
-  d.buttons.forEach(function (b) {
+  p.buttons.forEach(function (b) {
     var el = b.kind === 'volume' ? makeSlider(b) : makeKey(b);
     grid.appendChild(el);
-    paintKey(el);
+    paintKey(el); // live state applies on every page
   });
-  empty.hidden = buttonCount > 0;
-  show('deck');
+  var any = pages.some(function (q) { return q.buttons.length > 0; });
+  empty.hidden = buttonCount > 0 || any;
+  emptyPage.hidden = buttonCount > 0 || !any;
+  try { localStorage.setItem(PAGE_KEY, p.name); } catch (e) { /* not remember(): no pairing note for this */ }
+  Array.prototype.forEach.call(pagesNav.children, function (b, n) {
+    if (n === i) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  var a = pagesNav.children[i];
+  if (a && !pagesNav.hidden) pagesNav.scrollLeft = a.offsetLeft - (pagesNav.clientWidth - a.offsetWidth) / 2;
+  grid.classList.remove('slide-next', 'slide-prev');
+  if (dir) { void grid.offsetWidth; grid.classList.add(dir > 0 ? 'slide-next' : 'slide-prev'); } // reflow restarts the animation
   layout();
-  liveConnect(); // the PC just answered, so a pending reconnect need not wait out its backoff
+}
+
+function flip(dir) {
+  var i = current + dir;
+  if (i >= 0 && i < pages.length) showPage(i, true);
+}
+
+// Live `page` changes only: the first value of a socket is a baseline, and a manual flip ends the profile's hold.
+function onLivePage(p) {
+  if (livePage === undefined) { livePage = p; return; }
+  if (p === livePage) return;
+  livePage = p;
+  var i = pageIndex(p);
+  if (p !== null && i >= 0) {
+    if (returnPage === null) returnPage = pages[current].name;
+    autoPage = p;
+    showPage(i, false);
+  } else if (p === null && returnPage !== null) {
+    if (pages[current].name === autoPage) showPage(Math.max(0, pageIndex(returnPage)), false);
+    returnPage = autoPage = null;
+  }
 }
 
 function setBanner(err) {
@@ -311,9 +388,14 @@ function makeKey(b) {
   btn.addEventListener('lostpointercapture', function (e) { if (tracks(e)) endGesture(); });
   // Keyboard / switch control activation arrives as a click with no pointer press before it.
   btn.addEventListener('click', function (e) {
-    if (e.detail === 0 && Date.now() - lastDown > 500) press(btn, b.id);
+    if (e.detail === 0 && Date.now() - lastDown > 500) activate(btn, b);
   });
   return btn;
+}
+
+// A page key flips locally; the PC is never asked.
+function activate(btn, b) {
+  if (b.kind === 'page') showPage(b.page, true); else press(btn, b.id);
 }
 
 function tracks(e) { return gesture !== null && gesture.pointerId === e.pointerId; }
@@ -333,7 +415,7 @@ window.addEventListener('pointerup', function (e) {
   var g = gesture, tap = g.live && !g.b.repeat && inside(g.btn, e);
   endGesture();
   // Taps fire on release, only if the touch never left the key and was not cancelled (e.g. by a scroll).
-  if (tap) press(g.btn, g.b.id);
+  if (tap) activate(g.btn, g.b);
 });
 window.addEventListener('pointercancel', function (e) { if (tracks(e)) endGesture(); });
 
@@ -602,6 +684,23 @@ codeInput.addEventListener('input', function () {
   var digits = codeInput.value.replace(/\D/g, '').slice(0, 6);
   if (digits !== codeInput.value) codeInput.value = digits;
   if (digits.length === 6 && !pairGo.disabled) submitPair();
+});
+
+// Swipe: a mostly horizontal move of SWIPE_PX anywhere on the deck (not from a slider) flips one page.
+deck.addEventListener('pointerdown', function (e) {
+  if (e.button > 0 || swipe || e.target.closest('.slider')) return;
+  swipe = { pointerId: e.pointerId, x0: e.clientX, y0: e.clientY };
+});
+window.addEventListener('pointermove', function (e) {
+  if (!swipe || swipe.pointerId !== e.pointerId) return;
+  var dx = e.clientX - swipe.x0, dy = e.clientY - swipe.y0;
+  if (Math.abs(dx) < SWIPE_PX || Math.abs(dx) <= Math.abs(dy)) return;
+  swipe = null; // one flip per gesture
+  if (tracks(e)) stopHold(); // the touch became a swipe: no tap, no more repeats
+  flip(dx < 0 ? 1 : -1);
+});
+['pointerup', 'pointercancel'].forEach(function (t) {
+  window.addEventListener(t, function (e) { if (swipe && swipe.pointerId === e.pointerId) swipe = null; });
 });
 
 window.addEventListener('blur', function () { endGesture(); endDrag(); });
