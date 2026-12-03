@@ -13,7 +13,7 @@ var offline = $('offline'), toastEl = $('toast');
 
 var token = localStorage.getItem(TOKEN_KEY);
 var session = 0;      // bumped on every token change; replies to an older session are ignored
-var gesture = null;   // the one tracked pointer, owned until its up/cancel: { pointerId, btn, b, live, timer }
+var gesture = null;   // the one tracked pointer, owned until its up/cancel: { pointerId, pointerType, btn, b, live, timer }
 var inflight = 0;     // press requests pending; while > 0 no other press or repeat tick is sent
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
@@ -139,9 +139,12 @@ function makeKey(b) {
   btn.appendChild(label);
 
   btn.addEventListener('pointerdown', function (e) {
-    if (e.button > 0 || gesture) return; // while any tracked pointer is down, no new gesture starts
+    if (e.button > 0) return;
+    // A primary pointer means no other pointer of its type is down, so a held one lost its up event.
+    if (gesture && e.isPrimary && gesture.pointerType === e.pointerType) endGesture();
+    if (gesture) return; // while any tracked pointer is down, no new gesture starts
     lastDown = Date.now();
-    var g = gesture = { pointerId: e.pointerId, btn: btn, b: b, live: true, timer: 0 };
+    var g = gesture = { pointerId: e.pointerId, pointerType: e.pointerType, btn: btn, b: b, live: true, timer: 0 };
     btn.classList.add('is-down');
     if (b.repeat) {
       tick(g);
