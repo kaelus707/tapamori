@@ -292,6 +292,7 @@ impl Pairing {
         PairResult::Ok(token)
     }
 
+    #[cfg(test)]
     pub fn is_valid(&self, token: &str) -> bool {
         self.state.tokens.iter().any(|t| t == token)
     }
