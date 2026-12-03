@@ -102,7 +102,7 @@ Each `[[button]]` (or `[[page.button]]`, see below) is one button, shown in file
 | `keys` | For `hotkey`: the key combination. Required. |
 | `text` | For `text`: the text to type. Required. |
 | `steps` | For `multi`: the list of steps. Required. |
-| `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Not allowed on `volume`, `text`, `url` or `multi`. |
+| `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Not allowed on `volume`, `text`, `url`, `multi`, `now_playing` or `stat`. |
 
 ### Actions
 
@@ -119,6 +119,26 @@ Each `[[button]]` (or `[[page.button]]`, see below) is one button, shown in file
 - `obs_record`, `obs_stream`: toggle recording or streaming in OBS.
 - `obs_mute`: mute or unmute the OBS audio source named in `target`.
 - `adguard_protection`: toggle AdGuard Home protection.
+- `now_playing`: shows the title and artist of the current media session. Tapping it works like `play_pause` on the session Windows reports as current. No album art is shown. Takes no `repeat`.
+- `stat`: a display tile that shows `cpu`, `ram` or `clock`. Needs `stat`. Takes no `repeat`. Tapping it does nothing. The clock shows the PC's time in the iPad's time format.
+
+```toml
+[[page.button]]
+label = "Music"
+action = "now_playing"
+
+[[page.button]]
+label = "CPU"
+action = "stat"
+stat = "cpu"
+
+[[page.button]]
+label = "Time"
+action = "stat"
+stat = "clock"
+```
+
+`now_playing` and `stat` are not allowed as `multi` macro steps. Use `play_pause` in a macro. The PC reads media titles on a separate background thread about once per second, so a media app that hangs cannot freeze volume or live updates.
 
 `text`, `url` and `multi` take no `repeat`. The integration actions take no `repeat` either, and each needs its `[obs]` or `[adguard]` section (see Integrations).
 
@@ -321,6 +341,8 @@ Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start and 
 Tapamori reads the name of the foreground program on the PC to pick a page, but it sends only the name of the matching page to the iPad, never program or window names.
 
 The text of `text` buttons, the links of `url` buttons and the steps of macros never leave the PC. They are not sent to the iPad, and error messages and the log do not contain them. The log names only the button label. The `launch` error message no longer names its target either.
+
+With a `now_playing` button, every paired device sees the title and artist of whatever plays on the PC. Titles never appear in the log or in `/api/deck`, and without that button they are not read at all.
 
 OBS and AdGuard passwords never leave the PC. The scene and source names of your own buttons go to the iPad; other names do not.
 
