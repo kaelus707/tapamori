@@ -59,11 +59,11 @@ If the file has a mistake, the iPad shows an error bar with the line number. The
 | Field | Meaning | Default |
 |---|---|---|
 | `port` | TCP port the server listens on | `7878` |
-| `columns` | Buttons per row, 1 to 12 | `5` |
+| `columns` | Default buttons per row for all pages, 1 to 12 | `5` |
 
 ### Button fields
 
-Each `[[button]]` is one button, shown in file order.
+Each `[[button]]` (or `[[page.button]]`, see below) is one button, shown in file order.
 
 | Field | Meaning |
 |---|---|
@@ -71,7 +71,7 @@ Each `[[button]]` is one button, shown in file order.
 | `icon` | An emoji or short text. Optional. |
 | `color` | Accent color as `#rgb` or `#rrggbb`. Optional. |
 | `action` | What the button does. Required. See below. |
-| `target` | For `launch`: program, file, folder or URL. Required. |
+| `target` | For `launch`: program, file, folder or URL. For `page`: the page name. Required. |
 | `args` | For `launch`: command-line arguments. Optional. |
 | `keys` | For `hotkey`: the key combination. Required. |
 | `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Not allowed on `volume`. |
@@ -82,6 +82,7 @@ Each `[[button]]` is one button, shown in file order.
 - `hotkey`: press a key combination. Needs `keys`.
 - `volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`: media keys.
 - `lock`: lock the PC.
+- `page`: switch to another page by name. Needs `target`, takes no `repeat`.
 - `volume`: a full-width slider that sets the system volume directly. Takes no `repeat`.
 
 `mute`, `play_pause`, `volume_up` and `volume_down` show live state: mute and play/pause light up while on, and the volume keys show the current level.
@@ -109,6 +110,59 @@ label = "Volume"
 icon = "🔊"
 action = "volume"
 ```
+
+## Pages and profiles
+
+A deck can have several pages, for example Main, Media and OBS. Each `[[page]]` has a `name` (1 to 24 characters, unique ignoring case) and its buttons as `[[page.button]]`. Up to 20 pages are allowed. A deck without `[[page]]` works as before: the top-level `[[button]]` entries form one page called Main. You cannot mix both styles.
+
+| Page field | Meaning |
+|---|---|
+| `name` | Page name. Required. |
+| `columns` | Buttons per row for this page, 1 to 12. Defaults to the top-level `columns`. |
+| `apps` | EXE file names (no path, for example `"obs64.exe"`). When one of them comes to the front on the PC, the iPad switches to this page. Optional. A program may belong to one page only. |
+
+With two or more pages, a bar at the bottom shows one tab per page. You can also swipe sideways over the grid to flip pages. A button with `action = "page"` and a `target` jumps straight to that page.
+
+Automatic switching only reacts when the foreground program changes. If you flip pages by hand while an automatic page is showing, the iPad stays where you are. When the program goes away, the iPad returns to the page you were on before, unless you flipped by hand. The iPad remembers its current page across reloads.
+
+```toml
+columns = 5
+
+[[page]]
+name = "Main"
+
+[[page.button]]
+label = "Explorer"
+icon = "📁"
+action = "launch"
+target = "explorer.exe"
+
+[[page.button]]
+label = "Media"
+icon = "🎵"
+action = "page"
+target = "Media"
+
+[[page]]
+name = "Media"
+columns = 4
+apps = ["spotify.exe", "vlc.exe"]
+
+[[page.button]]
+label = "Play/Pause"
+icon = "⏯"
+action = "play_pause"
+
+[[page.button]]
+label = "Main"
+icon = "🏠"
+action = "page"
+target = "Main"
+```
+
+### Upgrading
+
+An existing `tapamori.toml` is never changed. You add new buttons (such as the volume slider from v0.2) and pages yourself. For an example, see the file Tapamori writes when it starts without a `tapamori.toml`.
 
 ### Key names
 
@@ -140,6 +194,8 @@ Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start and 
 - Safari on iPadOS is the supported client. Other browsers may work but are not supported.
 
 ## Privacy
+
+Tapamori reads the name of the foreground program on the PC to pick a page, but it sends only the name of the matching page to the iPad, never program or window names.
 
 `tapamori.toml` holds no pairing secrets, but its `target` and `args` values may contain private paths or URLs, so check it before sharing. `tapamori-state.json` holds the pairing code and device keys. Never share it.
 

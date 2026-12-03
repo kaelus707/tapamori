@@ -51,6 +51,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::Previous => tap_media_key(VK_MEDIA_PREV_TRACK),
         Action::Volume { level: Some(level) } => audio::set_volume(*level),
         Action::Volume { level: None } => Err("Volume needs a value".into()),
+        Action::Page { .. } => Err("page buttons are handled by the client".into()),
         Action::Lock => unsafe { LockWorkStation() }
             .map_err(|error| format!("could not lock workstation: {error}")),
     }

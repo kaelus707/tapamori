@@ -2,9 +2,16 @@
 #
 # Top level:
 #   port    = TCP port the server listens on (default 7878)
-#   columns = buttons per row, 1 to 12 (default 5)
+#   columns = default buttons per row for all pages, 1 to 12 (default 5)
 #
-# Each [[button]] is one touch button, shown in file order:
+# Each [[page]] defines a page:
+#   name    = unique page name, 1 to 24 characters (required)
+#   columns = buttons per row (optional, defaults to top-level columns)
+#   apps    = EXE filenames that automatically select this page (optional)
+#   apps = ["spotify.exe", "vlc.exe"]
+#
+# Each [[page.button]] is one touch button, shown in file order.
+# A deck without pages can use top-level [[button]] entries for a single Main page.
 #   label  = text under the icon (required)
 #   icon   = an emoji or short text (optional)
 #   color  = accent color, "#rgb" or "#rrggbb" (optional)
@@ -13,98 +20,119 @@
 #     hotkey      press a key combination; needs `keys`, e.g. "ctrl+shift+esc"
 #     volume_up, volume_down, mute, play_pause, next, previous   media keys
 #     lock        lock the PC
+#     page        switch to a page by name; needs `target` and takes no `repeat`
+#     volume      set the PC volume with a slider; takes no `repeat`
 #   repeat = hold the button to repeat the action (optional; default true
 #            for volume_up and volume_down, false for everything else)
 
 port = 7878
 columns = 5
 
-[[button]]
+[[page]]
+name = "Main"
+
+[[page.button]]
 label = "Explorer"
 icon = "📁"
 action = "launch"
 target = "explorer.exe"
 
-[[button]]
+[[page.button]]
 label = "Calculator"
 icon = "🧮"
 action = "launch"
 target = "calc.exe"
 
-[[button]]
+[[page.button]]
 label = "Notepad"
 icon = "📝"
 action = "launch"
 target = "notepad.exe"
 
-[[button]]
+[[page.button]]
 label = "Browser"
 icon = "🌐"
 action = "launch"
 target = "https://github.com"
 
-[[button]]
+[[page.button]]
 label = "Task Manager"
 icon = "📊"
 action = "hotkey"
 keys = "ctrl+shift+esc"
 
-[[button]]
+[[page.button]]
 label = "Show Desktop"
 icon = "🖥"
 action = "hotkey"
 keys = "win+d"
 
-[[button]]
+[[page.button]]
 label = "Screenshot"
 icon = "📸"
 action = "hotkey"
 keys = "win+shift+s"
 
-[[button]]
-label = "Volume Down"
-icon = "🔉"
-action = "volume_down"
-
-[[button]]
-label = "Volume Up"
-icon = "🔊"
-action = "volume_up"
-
-[[button]]
-label = "Mute"
-icon = "🔇"
-action = "mute"
-
-[[button]]
-label = "Previous"
-icon = "⏮"
-action = "previous"
-
-[[button]]
-label = "Play/Pause"
-icon = "⏯"
-action = "play_pause"
-
-[[button]]
-label = "Next"
-icon = "⏭"
-action = "next"
-
-[[button]]
+[[page.button]]
 label = "Lock"
 icon = "🔒"
 color = "#f87171"
 action = "lock"
 
-[[button]]
+[[page.button]]
 label = "Settings"
 icon = "⚙"
 action = "launch"
 target = "ms-settings:"
 
+[[page.button]]
+label = "Media"
+icon = "🎵"
+action = "page"
+target = "Media"
+
+[[page]]
+name = "Media"
+columns = 4
+
+[[page.button]]
+label = "Volume Down"
+icon = "🔉"
+action = "volume_down"
+
+[[page.button]]
+label = "Volume Up"
+icon = "🔊"
+action = "volume_up"
+
+[[page.button]]
+label = "Mute"
+icon = "🔇"
+action = "mute"
+
+[[page.button]]
+label = "Previous"
+icon = "⏮"
+action = "previous"
+
+[[page.button]]
+label = "Play/Pause"
+icon = "⏯"
+action = "play_pause"
+
+[[page.button]]
+label = "Next"
+icon = "⏭"
+action = "next"
+
+[[page.button]]
+label = "Main"
+icon = "🏠"
+action = "page"
+target = "Main"
+
 # Slider: drag to set the PC volume (0-100). Takes no `repeat`.
-[[button]]
+[[page.button]]
 label = "Volume"
 icon = "🔊"
 action = "volume"

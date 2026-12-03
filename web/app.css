@@ -39,8 +39,12 @@
   Motion: one moment. Press = the key brightens and its face takes an accent
   wash within 60ms (never a transform: the layout rect must stay the hit area
   for the release-inside check); release resolves to ok green (700ms) or error red
-  (1400ms) and fades out over 400ms. Toast slides up 8px. Reduced motion keeps
-  the color states and drops movement.
+  (1400ms) and fades out over 400ms. Toast slides up 8px. A page change
+  slides the new keys in 24px from the side it came from (180ms). Reduced
+  motion keeps the color states and drops movement.
+
+  Pages: a quiet strip under the deck, names in the label type. The shown
+  page is lit like a latched key: lifted face, full accent edge.
 */
 
 :root {
@@ -117,9 +121,11 @@ body {
   -webkit-overflow-scrolling: touch;
   padding: calc(env(safe-area-inset-top) + var(--gap)) calc(env(safe-area-inset-right) + var(--gap)) calc(env(safe-area-inset-bottom) + var(--gap)) calc(env(safe-area-inset-left) + var(--gap));
   scrollbar-width: none;
+  touch-action: pan-y; /* horizontal moves reach app.js as a page swipe */
 }
 .deck::-webkit-scrollbar { display: none; }
 .bar:not([hidden]) + .deck { padding-top: var(--gap); }
+.deck.has-pages { padding-bottom: var(--gap); } /* the page strip below owns the bottom safe area */
 
 /* Auto margins center the grid vertically while it fits and drop to 0 once it scrolls. */
 .grid {
@@ -129,6 +135,7 @@ body {
   justify-content: center;
   gap: var(--gap);
   margin: auto 0;
+  touch-action: pan-y;
 }
 .grid:empty { display: none; }
 
@@ -148,7 +155,7 @@ body {
   color: var(--text);
   font: inherit;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: pan-y;
   isolation: isolate;
 }
 /* Edge and wash are layers so any #rgb/#rrggbb accent gets alpha without color-mix (old iPadOS). */
@@ -273,6 +280,60 @@ body {
 }
 code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--text); }
 
+/* Page change: the new keys arrive from the side the page lies on */
+.grid.slide-next { animation: slide-next .18s cubic-bezier(.2, .8, .2, 1); }
+.grid.slide-prev { animation: slide-prev .18s cubic-bezier(.2, .8, .2, 1); }
+@keyframes slide-next { from { opacity: .3; transform: translateX(24px); } }
+@keyframes slide-prev { from { opacity: .3; transform: translateX(-24px); } }
+
+/* Page strip */
+.pages {
+  flex: none;
+  position: relative; /* offsetParent for centering the shown page */
+  display: flex;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  /* Names scrolled past the gutter fade out instead of being cut at the glass edge. */
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--gap), #000 calc(100% - var(--gap)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--gap), #000 calc(100% - var(--gap)), transparent);
+  padding: 0 calc(env(safe-area-inset-right) + var(--gap)) calc(env(safe-area-inset-bottom) + var(--gap)) calc(env(safe-area-inset-left) + var(--gap));
+}
+.pages::-webkit-scrollbar { display: none; }
+.pages > button {
+  flex: none;
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+  margin-left: 6px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+/* Auto margins center the strip while it fits and keep its start reachable once it scrolls. */
+.pages > button:first-child { margin-left: auto; }
+.pages > button:last-child { margin-right: auto; }
+.pages > button::before {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  border: 1px solid var(--accent-default);
+  border-radius: inherit;
+  opacity: 0;
+  transition: opacity .2s ease-out;
+}
+.pages > button:focus-visible { outline-offset: -2px; } /* the scroller would clip an outer ring */
+@media (hover: hover) { .pages > button:hover { color: var(--text); } }
+.pages > button:active { color: var(--text); }
+.pages > button[aria-current="page"] { background: linear-gradient(var(--key-top), var(--key-bottom)); color: var(--text); }
+.pages > button[aria-current="page"]::before { opacity: 1; }
+
 /* Pairing */
 .pair {
   flex: 1;
@@ -374,10 +435,12 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   .slider > .pct { font-size: 17px; }
   .key > .level { left: 10px; right: 10px; bottom: 8px; }
   .key > .dot { top: 8px; right: 8px; width: 6px; height: 6px; }
+  .pages > button { padding: 0 14px; font-size: 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .toast, .toast.is-shown { transform: translate(-50%, 0); }
   .pulse { animation: none; }
   .level-fill, .slider > .fill { transition: none; }
+  .grid.slide-next, .grid.slide-prev { animation: none; }
 }

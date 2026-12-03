@@ -1,4 +1,5 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
+use crate::audio::LiveState;
 use crate::config::{self, Action, Deck};
 use crate::lan::{lan_urls, qr_svg};
 use crate::pairing::{PairResult, Pairing};
@@ -116,26 +117,39 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
             Some(e)
         }
     };
-    let buttons: Vec<_> = deck
-        .buttons
+    let mut id = 0;
+    let pages: Vec<_> = deck
+        .pages
         .iter()
-        .enumerate()
-        .map(|(id, b)| {
-            // Only the actions the UI draws state for; the action itself never leaves the PC.
-            let kind = match b.action {
-                Action::Mute => Some("mute"),
-                Action::PlayPause => Some("play_pause"),
-                Action::VolumeUp => Some("volume_up"),
-                Action::VolumeDown => Some("volume_down"),
-                Action::Volume { .. } => Some("volume"),
-                _ => None,
-            };
-            json!({ "id": id, "label": b.label, "icon": b.icon, "color": b.color, "repeat": b.repeat, "kind": kind })
+        .map(|page| {
+            let buttons: Vec<_> = page
+                .buttons
+                .iter()
+                .map(|b| {
+                    // Only the actions the UI draws state for; the action itself never leaves the PC.
+                    let kind = match b.action {
+                        Action::Mute => Some("mute"),
+                        Action::PlayPause => Some("play_pause"),
+                        Action::VolumeUp => Some("volume_up"),
+                        Action::VolumeDown => Some("volume_down"),
+                        Action::Volume { .. } => Some("volume"),
+                        Action::Page { .. } => Some("page"),
+                        _ => None,
+                    };
+                    let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "color": b.color, "repeat": b.repeat, "kind": kind });
+                    if let Action::Page { page } = b.action {
+                        button["page"] = json!(page);
+                    }
+                    id += 1;
+                    button
+                })
+                .collect();
+            // `apps` stays on the PC.
+            json!({ "name": page.name, "columns": page.columns, "buttons": buttons })
         })
         .collect();
     Json(json!({
-        "columns": deck.columns,
-        "buttons": buttons,
+        "pages": pages,
         "error": error,
         "rev": deck_revision(&deck),
     }))
@@ -178,10 +192,13 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             logln!("[press] rejected: deck changed");
             return err(StatusCode::CONFLICT, "Deck changed");
         }
-        let Some(button) = deck.buttons.get(req.id) else {
+        let Some(button) = deck.button(req.id) else {
             logln!("[press] rejected: unknown button {}", req.id);
             return err(StatusCode::NOT_FOUND, "Unknown button");
         };
+        if matches!(button.action, Action::Page { .. }) {
+            return err(StatusCode::BAD_REQUEST, "page buttons are handled by the client");
+        }
         (button.label.clone(), button.action.clone())
     };
     let action = match (action, req.value) {
@@ -248,14 +265,20 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
     let mut live = st.live.clone();
     let mut recheck = tokio::time::interval(LIVE_RECHECK);
     let mut send_state = true;
+    let mut last_sent = String::new();
     loop {
         if !token_ok(&st, &token) {
             return not_paired(socket).await;
         }
         if send_state {
-            let state = *live.borrow_and_update();
-            if !send_bounded(&mut socket, Message::Text(json!(state).to_string().into())).await {
-                return;
+            let state = live.borrow_and_update().clone();
+            let text = live_message(&st, &state);
+            // Foreground switches that map to no page change nothing the client sees.
+            if text != last_sent {
+                if !send_bounded(&mut socket, Message::Text(text.clone().into())).await {
+                    return;
+                }
+                last_sent = text;
             }
         }
         tokio::select! {
@@ -272,6 +295,14 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
             },
         }
     }
+}
+
+/// Live JSON: the state plus the page for the foreground app; the app name itself never leaves the PC.
+fn live_message(st: &AppState, s: &LiveState) -> String {
+    let page = s.foreground.as_deref().and_then(|exe| st.deck.lock().unwrap().page_for_app(exe).map(str::to_owned));
+    let mut message = json!(s);
+    message["page"] = json!(page);
+    message.to_string()
 }
 
 async fn not_paired(mut socket: WebSocket) {
@@ -518,9 +549,10 @@ mod tests {
         let t = pair(&f).await;
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
-        assert_eq!(v["buttons"][0]["id"], 0);
+        assert_eq!(all_buttons(&v).len(), 18);
+        assert_eq!(v["pages"][0]["buttons"][0]["id"], 0);
         assert!(v["error"].is_null());
+        assert!(v.get("columns").is_none() && v.get("buttons").is_none());
         assert!(!v.to_string().contains("action"));
         let rev = v["rev"].as_str().expect("deck revision");
         assert_eq!(rev.len(), 16);
@@ -532,12 +564,75 @@ mod tests {
         assert!(matches!(&calls[0], Action::Launch { target, .. } if target == "explorer.exe"));
     }
 
+    fn all_buttons(deck: &Value) -> Vec<Value> {
+        deck["pages"].as_array().unwrap().iter().flat_map(|p| p["buttons"].as_array().unwrap().clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn deck_lists_pages_with_flat_ids() {
+        let f = fx();
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(v["pages"][0]["name"], "Main");
+        assert_eq!(v["pages"][1]["name"], "Media");
+        assert_eq!(v["pages"][1]["columns"], 4);
+        let buttons = all_buttons(&v);
+        let ids: Vec<_> = buttons.iter().map(|b| b["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids, (0..18).collect::<Vec<_>>());
+        let media = buttons.iter().find(|b| b["label"] == "Media").unwrap();
+        assert_eq!((&media["kind"], &media["page"]), (&json!("page"), &json!(1)));
+        for b in buttons.iter().filter(|b| b["kind"] != "page") {
+            assert!(b.get("page").is_none(), "{b}");
+        }
+    }
+
+    const OBS_TOML: &str = "[[page]]\nname='Main'\n[[page.button]]\nlabel='Mute'\nicon='M'\naction='mute'\n[[page]]\nname='Streaming'\napps=['obs64.exe']\n";
+
+    fn fx_obs() -> Fx {
+        fx_with(OBS_TOML, config::parse(OBS_TOML).unwrap())
+    }
+
+    #[tokio::test]
+    async fn deck_never_sends_apps() {
+        let f = fx_obs();
+        let t = pair(&f).await;
+        let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["pages"][1]["name"], "Streaming");
+        let body = v.to_string();
+        assert!(!body.contains("obs64") && !body.contains("apps"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn rev_covers_apps() {
+        let f = fx_obs();
+        let t = pair(&f).await;
+        let old = deck_rev(&f, &t).await;
+        std::fs::write(&f.cfg, OBS_TOML.replace("obs64.exe", "vlc.exe")).unwrap();
+        assert_ne!(deck_rev(&f, &t).await, old);
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, &old).await;
+        assert_eq!((s, v), (StatusCode::CONFLICT, json!({ "error": "Deck changed" })));
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn press_page_button_is_400_and_runs_nothing() {
+        let f = fx();
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let id = button_id(&f, &Action::Page { page: 1 });
+        let (s, v, _) = press_with_revision(&f, Some(&t), &json!({ "id": id }).to_string(), &rev).await;
+        assert_eq!((s, v), (StatusCode::BAD_REQUEST, json!({ "error": "page buttons are handled by the client" })));
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn deck_reports_kind() {
         let f = fx();
         let t = pair(&f).await;
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
-        let kind = |label: &str| v["buttons"].as_array().unwrap().iter().find(|b| b["label"] == label).unwrap()["kind"].clone();
+        let buttons = all_buttons(&v);
+        let kind = |label: &str| buttons.iter().find(|b| b["label"] == label).unwrap()["kind"].clone();
         assert_eq!(kind("Mute"), json!("mute"));
         assert_eq!(kind("Play/Pause"), json!("play_pause"));
         assert_eq!(kind("Volume Up"), json!("volume_up"));
@@ -545,7 +640,7 @@ mod tests {
         assert_eq!(kind("Volume"), json!("volume"));
         assert_eq!(kind("Explorer"), Value::Null);
         assert_eq!(kind("Next"), Value::Null);
-        assert_eq!(v["buttons"].as_array().unwrap().last().unwrap()["kind"], "volume");
+        assert_eq!(buttons.last().unwrap()["kind"], "volume");
     }
 
     #[tokio::test]
@@ -556,7 +651,7 @@ mod tests {
         let changed = config::DEFAULT_TOML.replace("explorer.exe", "notepad.exe");
         std::fs::write(&f.cfg, changed).unwrap();
         let (_, after, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
-        assert_eq!(before["buttons"], after["buttons"]);
+        assert_eq!(before["pages"], after["pages"]);
         let stale_rev = before["rev"].as_str().expect("deck revision");
         assert_ne!(before["rev"], after["rev"]);
 
@@ -637,12 +732,12 @@ mod tests {
         let f = fx();
         let t = pair(&f).await;
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
+        assert_eq!(all_buttons(&v).len(), 18);
         let rev = v["rev"].as_str().expect("deck revision");
         std::fs::write(&f.cfg, "columns = \n").unwrap();
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
+        assert_eq!(all_buttons(&v).len(), 18);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
         assert_eq!(v["rev"], rev);
         let (s, _, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, rev).await;
@@ -651,13 +746,12 @@ mod tests {
 
     #[tokio::test]
     async fn broken_toml_at_start_gives_empty_deck() {
-        let empty = Deck { port: 7878, columns: 5, buttons: vec![] };
-        let f = fx_with("columns = \n", empty);
+        let f = fx_with("columns = \n", Deck::empty());
         let t = pair(&f).await;
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 0);
+        assert_eq!(all_buttons(&v).len(), 0);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
-        assert_eq!(v["rev"], "b9e7b9a79212ec96");
+        assert_eq!(v["rev"], "4d2d42dd02bf2105");
     }
 
     #[tokio::test]
@@ -685,7 +779,7 @@ mod tests {
     }
 
     fn button_id(f: &Fx, action: &Action) -> usize {
-        f.state.deck.lock().unwrap().buttons.iter().position(|b| &b.action == action).unwrap()
+        f.state.deck.lock().unwrap().buttons().position(|b| &b.action == action).unwrap()
     }
 
     #[tokio::test]
@@ -876,13 +970,65 @@ mod tests {
     async fn live_sends_state_after_token() {
         let f = fx();
         let t = pair(&f).await;
-        let first = crate::audio::LiveState { volume: Some(30), muted: Some(false), playing: None };
+        let first = crate::audio::LiveState {
+            volume: Some(30),
+            muted: Some(false),
+            ..Default::default()
+        };
         f.live_tx.send(first).unwrap();
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null }));
-        f.live_tx.send(crate::audio::LiveState { volume: Some(42), muted: Some(true), playing: Some(true) }).unwrap();
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null, "page": null }));
+        f.live_tx
+            .send(crate::audio::LiveState {
+                volume: Some(42),
+                muted: Some(true),
+                playing: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true, "page": null }));
+    }
+
+    fn live_text(msg: WsMsg) -> String {
+        match msg {
+            WsMsg::Text(t) => t.to_string(),
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    fn foreground(exe: Option<&str>) -> crate::audio::LiveState {
+        crate::audio::LiveState { foreground: exe.map(str::to_owned), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn live_sends_page_for_foreground_app() {
+        let f = fx_obs();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        let mut texts = vec![live_text(next_msg(&mut ws).await)];
+        f.live_tx.send(foreground(Some("obs64.exe"))).unwrap();
+        texts.push(live_text(next_msg(&mut ws).await));
+        assert_eq!(serde_json::from_str::<Value>(&texts[1]).unwrap()["page"], "Streaming");
+        f.live_tx.send(foreground(None)).unwrap();
+        texts.push(live_text(next_msg(&mut ws).await));
+        assert_eq!(serde_json::from_str::<Value>(&texts[2]).unwrap()["page"], Value::Null);
+        assert!(texts.iter().all(|t| !t.contains("obs64") && !t.contains("foreground")), "{texts:?}");
+    }
+
+    #[tokio::test]
+    async fn live_hides_foreground_switches_that_map_to_no_page() {
+        let f = fx_obs();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        f.live_tx.send(foreground(Some("notepad.exe"))).unwrap();
+        // Let the socket see the notepad state on its own before the volume change.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        f.live_tx.send(crate::audio::LiveState { volume: Some(37), ..foreground(Some("notepad.exe")) }).unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await)["volume"], 37);
     }
 
     #[tokio::test]
