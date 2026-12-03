@@ -124,17 +124,20 @@ impl AdguardHandle {
                 }
                 self.current()
             };
-            let agent = self.agent.clone();
+            let handle = self.clone();
             let target = session.clone();
             let job = task::spawn_blocking(move || {
-                let result = toggle_blocking(&agent, &target.settings, known, deadline);
+                let result = toggle_blocking(&handle.agent, &target.settings, known, deadline);
+                // Published here, under `io`: a caller that stops waiting (a macro deadline)
+                // must not leave the state from before the POST cached for the next toggle.
+                handle.publish(&target, result.as_ref().ok().copied());
                 (Some(io), result)
             });
             let (_io, result) = job.await.unwrap_or_else(|_| {
+                self.publish(&session, None);
                 let failed = AdguardError::Unreachable("AdGuard request task failed".into());
                 (None, Err(failed))
             });
-            self.publish(&session, result.as_ref().ok().copied());
             result
         })
         .await;
@@ -723,6 +726,25 @@ mod tests {
         assert_eq!(result, Err(AdguardError::Timeout));
         time::sleep(Duration::from_millis(300)).await;
         assert!(fake.seen().iter().all(|(method, ..)| method != "POST"));
+        assert!(fake.protection());
+    }
+
+    #[tokio::test]
+    async fn cancelled_toggle_still_publishes_the_new_state() {
+        let fake = start_fake().await;
+        // No poll after the first, so only the toggle itself can correct the cached state.
+        let handle = spawn_with(Timing {
+            poll: Duration::from_secs(60),
+            timeout: Duration::from_secs(2),
+        });
+        handle.configure(Some(settings(&fake.url, "pw")));
+        wait_for_protection(&handle, true).await;
+        fake.set_delay(Duration::from_millis(200));
+        // A macro deadline drops the toggle while its POST is on the wire.
+        assert!(time::timeout(Duration::from_millis(50), handle.toggle())
+            .await
+            .is_err());
+        assert_eq!(handle.toggle().await, Ok(true), "the second press reverses the first");
         assert!(fake.protection());
     }
 
