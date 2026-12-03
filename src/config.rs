@@ -508,6 +508,10 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
             "http://",
             "[adguard] url must start with http:// (https is not supported)",
         )?;
+        // `/control/...` is appended to the url, so it must end in a path.
+        if url.get_ref().contains(['?', '#']) {
+            return Err(err(url.span(), "[adguard] url must not have a query or fragment".into()));
+        }
         edit_adguard = Some(EditAdguard {
             url: url.get_ref().clone(),
             username: username.clone(),
@@ -1626,6 +1630,9 @@ action='lock'
             ("adguard", "http://user:geheim@host:1", "user name or password"),
             ("adguard", "user:geheim@host:1", "user name or password"),
             ("adguard", "http://user:geheim@host:1/agh@home", "user name or password"),
+            ("adguard", "http://host/agh?u=geheim", "query or fragment"),
+            ("adguard", "http://host/agh@home?u=a@geheim", "query or fragment"),
+            ("adguard", "http://host#geheim", "query or fragment"),
         ];
         for (section, url, needle) in cases {
             let e = parse(&format!("port = 7878\n\n[{section}]\nurl = \"{url}\"\n")).unwrap_err();
@@ -1636,13 +1643,10 @@ action='lock'
         // `@` outside the authority is part of a path or query, not a login.
         for (section, url) in [
             ("obs", "ws://host:4455/x@y"),
+            ("obs", "ws://host:4455/?u=a@b"),
             ("adguard", "http://host/adguard@home"),
-            ("adguard", "http://host?u=a@b"),
-            ("adguard", "http://host#a@b"),
         ] {
-            parse(&format!("[{section}]
-url = \"{url}\"
-")).unwrap();
+            parse(&format!("[{section}]\nurl = \"{url}\"\n")).unwrap();
         }
     }
 

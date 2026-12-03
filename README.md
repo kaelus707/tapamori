@@ -232,7 +232,7 @@ target = "Game"
 
 **OBS** (version 28 or newer): in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
 
-**AdGuard Home**: set `url`, `username` and `password`. Only `http://` is supported. The password is stored in plain text in `tapamori.toml`.
+**AdGuard Home**: set `url`, `username` and `password`. Only `http://` is supported; a path such as `http://host/adguard` works, a query or `#` does not. The password is stored in plain text in `tapamori.toml`.
 
 The five actions are `obs_scene` (needs `target`), `obs_record`, `obs_stream`, `obs_mute` (needs `target`) and `adguard_protection`. Buttons light up for the active scene, for recording, streaming or mute while on, and for AdGuard protection while on. When OBS or AdGuard cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback.
 
