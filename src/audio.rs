@@ -185,6 +185,7 @@ impl Sources for WinSources {
         let mut idle = FILETIME::default();
         let mut kernel = FILETIME::default();
         let mut user = FILETIME::default();
+        // shortcut: GetSystemTimes covers only the primary processor group (<= 64 logical CPUs); use a system-wide counter if >64-CPU hosts matter.
         unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
         Some(CpuTimes {
             idle: file_time_ticks(idle),
@@ -209,15 +210,36 @@ impl Sources for WinSources {
 }
 
 fn read_media(session: WindowsResult<MediaSession>) -> Option<Media> {
-    let properties = session
-        .ok()?
-        .TryGetMediaPropertiesAsync()
-        .ok()?
-        .join()
-        .ok()?;
+    const ASYNC_STARTED: i32 = 0;
+    let operation = session.ok()?.TryGetMediaPropertiesAsync().ok()?;
+    wait_for_media_properties(
+        Duration::from_secs(3),
+        || operation.Status().map(|status| status.0 == ASYNC_STARTED),
+        || {
+            let _ = operation.Cancel();
+        },
+    )?;
+    let properties = operation.GetResults().ok()?;
     let title = clean_media_text(&properties.Title().ok()?.to_string_lossy());
     let artist = clean_media_text(&properties.Artist().ok()?.to_string_lossy());
     (title.is_some() || artist.is_some()).then_some(Media { title, artist })
+}
+
+fn wait_for_media_properties(
+    timeout: Duration,
+    mut is_pending: impl FnMut() -> WindowsResult<bool>,
+    cancel: impl FnOnce(),
+) -> Option<()> {
+    let started = Instant::now();
+    while is_pending().ok()? {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            cancel();
+            return None;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+    Some(())
 }
 
 fn request_session_manager() -> WindowsResult<SessionManager> {
@@ -617,6 +639,39 @@ mod tests {
         assert_eq!(Extras::default().poll(&wants, &mut src).0, expected);
         drop(src);
         worker.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_media_read_clears_the_cache_after_timeout() {
+        let cached = Some(Media {
+            title: Some("Stale title".into()),
+            ..Default::default()
+        });
+        let (cache_tx, mut cache) = watch::channel(cached);
+        let (cancelled_tx, cancelled_rx) = mpsc::channel();
+        let limit = Duration::from_millis(20);
+        thread::spawn(move || {
+            let wants = Wants::default();
+            wants.set(true, false, false, false);
+            run_media_worker(&wants, cache_tx, || {
+                let started = Instant::now();
+                let ready = wait_for_media_properties(
+                    limit,
+                    || Ok(started.elapsed() < Duration::from_secs(2)),
+                    || {
+                        cancelled_tx.send(started.elapsed()).unwrap();
+                    },
+                );
+                Ok(ready.map(|()| Media::default()))
+            });
+        });
+
+        let cleared = tokio::time::timeout(Duration::from_secs(1), cache.wait_for(Option::is_none))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(cleared.is_none());
+        assert!(cancelled_rx.try_recv().unwrap() >= limit);
     }
 
     #[test]
