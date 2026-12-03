@@ -538,7 +538,10 @@ async fn editor_get_config(State(st): State<Shared>) -> Response {
     };
     let parsed = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(config::parse_edit);
     match parsed {
-        Ok(config) => Json(json!({ "rev": fnv_hex(&bytes), "config": config })).into_response(),
+        Ok(mut config) => {
+            config::redact_secrets(&mut config);
+            Json(json!({ "rev": fnv_hex(&bytes), "config": config })).into_response()
+        }
         Err(e) => err(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("tapamori.toml has an error: {e}. Fix it by hand, then reload the editor."),
@@ -565,16 +568,32 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         Ok(Json(req)) => req,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e.body_text()),
     };
-    if req.config.pages.is_empty() {
+    let mut edit = req.config;
+    if edit.pages.is_empty() {
         return err(StatusCode::BAD_REQUEST, "Add at least one page");
     }
-    let checked = config::to_toml(&req.config).and_then(|toml| config::parse(&toml).map(|new| (toml, new)));
+    // The deck lock also serializes saves; save_with_backup uses fixed temp names. No await below.
+    let mut deck = st.deck.lock().unwrap();
+    // The file is read here for the passwords it keeps, and checked again by save_with_backup after staging.
+    let current = match std::fs::read(&st.config_path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor")
+        }
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
+    };
+    if fnv_hex(&current) != req.rev {
+        return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor");
+    }
+    // The editor never sees passwords; a blank one means "keep what the file has".
+    let old = std::str::from_utf8(&current).ok().and_then(|src| config::parse_edit(src).ok());
+    config::keep_secrets(&mut edit, old.as_ref());
+    let checked = config::to_toml(&edit).and_then(|toml| config::parse(&toml).map(|new| (toml, new)));
     let (toml, new) = match checked {
         Ok(checked) => checked,
         Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
     };
-    // The deck lock also serializes saves; save_with_backup uses fixed temp names. No await below.
-    let mut deck = st.deck.lock().unwrap();
+    // Same rev as the read above, so the passwords kept from it are still the file's.
     let warning = match config::save_with_backup(&st.config_path, &toml, |current| fnv_hex(current) == req.rev) {
         Ok(config::Saved::Done) => None,
         Ok(config::Saved::BackupAt(kept)) => {
@@ -591,6 +610,7 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
     };
     let restart = new.port != st.config_port;
     *deck = new;
+    sync_integrations(&st, &deck);
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
     Json(json!({ "rev": fnv_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
@@ -1885,6 +1905,80 @@ mod tests {
     fn fx_integration(adguard_url: &str) -> Fx {
         let toml = integration_toml(adguard_url);
         fx_with(&toml, config::parse(&toml).unwrap())
+    }
+
+    #[tokio::test]
+    async fn editor_get_hides_passwords() {
+        let f = fx_integration(DEAD_URL);
+        let (s, v, _, body) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!body.contains("hunter2"), "{body}");
+        let c = &v["config"];
+        assert_eq!(c["obs"]["password"], Value::Null);
+        assert_eq!(c["obs"]["password_set"], true);
+        assert_eq!(c["adguard"]["password_set"], true);
+        assert_eq!(c["adguard"]["username"], "admin");
+    }
+
+    #[tokio::test]
+    async fn editor_put_keeps_unchanged_password() {
+        let f = fx_integration(DEAD_URL);
+        let saved = || std::fs::read_to_string(&f.cfg).unwrap();
+        let no_secret = |r: &Value| assert!(!r.to_string().contains("hunter2") && !r.to_string().contains("neu-pw"), "{r}");
+
+        let v = get_config(&f).await;
+        let (s, r) = put_config(&f, &v["rev"], &v["config"]).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        no_secret(&r);
+        assert!(saved().contains("password = \"hunter2-obs\"") && saved().contains("password = \"hunter2-ag\""), "{}", saved());
+
+        let v = get_config(&f).await;
+        no_secret(&v);
+        let mut config = v["config"].clone();
+        config["obs"]["clear_password"] = json!(true);
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        no_secret(&r);
+        assert!(!saved().contains("hunter2-obs") && saved().contains("hunter2-ag"), "{}", saved());
+
+        let v = get_config(&f).await;
+        assert_eq!(v["config"]["obs"]["password_set"], false);
+        let mut config = v["config"].clone();
+        config["adguard"]["password"] = json!("neu-pw");
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        no_secret(&r);
+        assert!(saved().contains("password = \"neu-pw\"") && !saved().contains("hunter2-ag"), "{}", saved());
+        no_secret(&get_config(&f).await);
+    }
+
+    #[tokio::test]
+    async fn editor_put_reconfigures_integrations() {
+        let f = fx_integration(DEAD_URL);
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["obs"]["url"] = json!("ws://127.0.0.1:4999");
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        assert_eq!(r["restart"], false);
+        let settings = f.obs.settings.borrow().clone().expect("obs configured");
+        assert_eq!(settings.url, "ws://127.0.0.1:4999");
+        assert_eq!(settings.password.as_deref(), Some("hunter2-obs"), "an unchanged password survives the save");
+    }
+
+    #[tokio::test]
+    async fn editor_put_rejects_action_without_section() {
+        let f = fx_integration(DEAD_URL);
+        let before = std::fs::read_to_string(&f.cfg).unwrap();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["obs"] = Value::Null;
+        config["pages"][0]["buttons"] = json!([{ "label": "Rec", "action": "obs_record" }]);
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(r["error"], "`obs_record` needs an [obs] section");
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), before);
+        assert!(!bak(&f).exists());
     }
 
     type ObsAnswer = tokio::sync::oneshot::Sender<Result<(), ObsError>>;

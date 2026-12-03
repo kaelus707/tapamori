@@ -157,7 +157,7 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
 .fields { display: flex; flex-direction: column; gap: 14px; }
 .field { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
 .field > legend { padding: 0; margin-bottom: 6px; }
-input[type="text"], input[type="number"], select {
+input[type="text"], input[type="number"], input[type="password"], select {
   width: 100%;
   height: 36px;
   padding: 0 10px;
@@ -168,9 +168,9 @@ input[type="text"], input[type="number"], select {
   caret-color: var(--accent-default);
   font: 400 14px/1 var(--font);
 }
-input[type="text"]::placeholder, input[type="number"]::placeholder { color: #80868f; }
-input[type="text"]:hover, input[type="number"]:hover, select:hover { border-color: #3d434c; }
-input[type="text"]:focus, input[type="number"]:focus, select:focus { outline: none; border-color: var(--accent-default); }
+input[type="text"]::placeholder, input[type="number"]::placeholder, input[type="password"]::placeholder { color: #80868f; }
+input[type="text"]:hover, input[type="number"]:hover, input[type="password"]:hover, select:hover { border-color: #3d434c; }
+input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus, select:focus { outline: none; border-color: var(--accent-default); }
 input:disabled { opacity: .4; }
 select { cursor: pointer; }
 select option { background: var(--key-top); color: var(--text); }
@@ -378,6 +378,19 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 .tile-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile-del { min-height: 30px; font-size: 12px; }
 .pick > .empty { padding: 20px; }
+
+/* Integrations: two settings groups side by side, the plain-text warning under both. */
+.integrations { width: min(640px, calc(100% - 32px)); }
+.int-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+}
+.int { display: flex; flex-direction: column; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.int > legend { padding: 0; margin-bottom: 12px; color: var(--text); font-size: 14px; font-weight: 600; }
+.int-body > .hint { grid-column: 1 / -1; margin: 0; }
 
 .ask {
   width: min(440px, calc(100% - 32px));

@@ -15,6 +15,7 @@
   <img class="mark" src="/icon.png" alt="" width="24" height="24">
   <h1>Edit buttons</h1>
   <p class="dirty" id="dirty" aria-live="polite"></p>
+  <button class="btn" id="integrations-open" type="button" aria-haspopup="dialog">Integrations</button>
   <label class="port">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric"></label>
   <button class="btn" id="discard" type="button">Discard</button>
   <button class="btn primary" id="save" type="button" disabled>Save</button>
@@ -79,9 +80,14 @@
           <option value="next">Next track</option>
           <option value="previous">Previous track</option>
           <option value="lock">Lock the PC</option>
+          <option value="obs_scene">OBS: switch scene</option>
+          <option value="obs_record">OBS: start or stop recording</option>
+          <option value="obs_stream">OBS: start or stop streaming</option>
+          <option value="obs_mute">OBS: mute or unmute a source</option>
+          <option value="adguard_protection">AdGuard Home: protection on or off</option>
         </select>
       </label>
-      <label class="field" data-field="target">Target <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
+      <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
       <label class="field" data-field="args">Arguments <input id="f-args" type="text" autocomplete="off" spellcheck="false"></label>
       <label class="field" data-field="keys">Keys <input id="f-keys" type="text" autocomplete="off" spellcheck="false" placeholder="ctrl+shift+m"></label>
       <label class="field" data-field="page">Page <select id="f-page"></select></label>
@@ -105,6 +111,36 @@
       <button class="btn primary" id="ask-ok" value="ok" type="submit"></button>
     </div>
   </form>
+</dialog>
+
+<dialog class="pick integrations" id="integrations" aria-labelledby="int-h">
+  <div class="pick-head">
+    <h2 id="int-h">Integrations</h2>
+    <button class="btn" id="int-close" type="button">Close</button>
+  </div>
+  <p class="pick-msg" id="int-msg" role="alert"></p>
+  <div class="int-body">
+    <fieldset class="int">
+      <legend>OBS</legend>
+      <label class="check"><input id="obs-on" type="checkbox"> Use OBS</label>
+      <div class="fields" id="obs-fields">
+        <label class="field">URL <input id="obs-url" type="text" autocomplete="off" spellcheck="false" placeholder="ws://127.0.0.1:4455"></label>
+        <label class="field">Password <input id="obs-pw" type="password" autocomplete="new-password"></label>
+        <label class="check" id="obs-clear-row"><input id="obs-clear" type="checkbox"> Clear password</label>
+      </div>
+    </fieldset>
+    <fieldset class="int">
+      <legend>AdGuard Home</legend>
+      <label class="check"><input id="ag-on" type="checkbox"> Use AdGuard Home</label>
+      <div class="fields" id="ag-fields">
+        <label class="field">URL <input id="ag-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.2:3000"></label>
+        <label class="field">User <input id="ag-user" type="text" autocomplete="off" spellcheck="false"></label>
+        <label class="field">Password <input id="ag-pw" type="password" autocomplete="new-password"></label>
+        <label class="check" id="ag-clear-row"><input id="ag-clear" type="checkbox"> Clear password</label>
+      </div>
+    </fieldset>
+    <p class="hint">Only http://. The password is stored as plain text in tapamori.toml.</p>
+  </div>
 </dialog>
 
 <dialog class="pick" id="pick" aria-labelledby="pick-h">
