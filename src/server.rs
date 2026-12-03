@@ -96,6 +96,48 @@ fn asset(ct: &'static str, body: &'static [u8]) -> Response {
     ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "no-cache")], body).into_response()
 }
 
+/// One `bytes=a-b` or `bytes=a-` range. `Err` means unsatisfiable (416); anything else
+/// unsupported (several ranges, suffix, `a > b`, other units) falls back to the whole file.
+fn byte_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some((a, b)) = header.and_then(|h| h.strip_prefix("bytes=")).and_then(|r| r.split_once('-')) else {
+        return Ok(None);
+    };
+    let Ok(a) = a.parse::<u64>() else { return Ok(None) };
+    let b = match b {
+        "" => u64::MAX,
+        b => match b.parse::<u64>() {
+            Ok(b) => b,
+            Err(_) => return Ok(None),
+        },
+    };
+    if a >= len {
+        return Err(());
+    }
+    if a > b {
+        return Ok(None);
+    }
+    Ok(Some((a, b.min(len - 1))))
+}
+
+/// Safari on iOS only plays a `<video>` from a server that answers `Range`.
+async fn keepawake(headers: HeaderMap) -> Response {
+    const VIDEO: &[u8] = include_bytes!("../web/keepawake.mp4");
+    let len = VIDEO.len() as u64;
+    let base = [(header::CONTENT_TYPE, "video/mp4".to_string()), (header::ACCEPT_RANGES, "bytes".to_string()), (header::CACHE_CONTROL, "no-cache".to_string())];
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    match byte_range(range, len) {
+        Ok(None) => (base, VIDEO).into_response(),
+        Ok(Some((a, b))) => (
+            StatusCode::PARTIAL_CONTENT,
+            base,
+            [(header::CONTENT_RANGE, format!("bytes {a}-{b}/{len}"))],
+            &VIDEO[a as usize..=b as usize],
+        )
+            .into_response(),
+        Err(()) => (StatusCode::RANGE_NOT_SATISFIABLE, base, [(header::CONTENT_RANGE, format!("bytes */{len}"))]).into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 struct PairReq {
     code: String,
@@ -836,6 +878,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/app.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/app.css")) }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/app.js")) }))
         .route("/icon.png", get(|| async { asset("image/png", include_bytes!("../web/icon.png")) }))
+        .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", include_bytes!("../web/manifest.webmanifest")) }))
+        .route("/icon-192.png", get(|| async { asset("image/png", include_bytes!("../web/icon-192.png")) }))
+        .route("/icon-512.png", get(|| async { asset("image/png", include_bytes!("../web/icon-512.png")) }))
+        .route("/keepawake.mp4", get(keepawake))
         .route("/editor.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/editor.css")) }))
         .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
         .route("/edit", get(edit_page))
@@ -1412,6 +1458,95 @@ mod tests {
         let (s, _, r) = call(&f, "GET", "/editor.css", None, None).await;
         assert_eq!(s, StatusCode::OK);
         assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
+        let (_, _, body) = get_raw(&f, "/", None).await;
+        let html = String::from_utf8(body).unwrap();
+        assert!(html.contains(r#"<link rel="manifest" href="/manifest.webmanifest">"#));
+        assert!(html.contains("apple-touch-icon"));
+    }
+
+    async fn get_raw(f: &Fx, uri: &str, range: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut b = Request::builder().uri(uri);
+        if let Some(r) = range {
+            b = b.header("range", r);
+        }
+        let res = f.app.clone().oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
+        let (parts, body) = res.into_parts();
+        (parts.status, parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
+    }
+
+    /// (width, height, color type) from the IHDR chunk.
+    fn png_info(b: &[u8]) -> (u32, u32, u8) {
+        let n = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap());
+        (n(16), n(20), b[25])
+    }
+
+    #[tokio::test]
+    async fn serves_manifest_without_token() {
+        let f = fx();
+        let (s, h, body) = get_raw(&f, "/manifest.webmanifest", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h["content-type"], "application/manifest+json");
+        let want = json!({ "name": "Tapamori", "short_name": "Tapamori", "start_url": "/", "scope": "/",
+            "display": "standalone", "background_color": "#0b0c0e", "theme_color": "#0b0c0e",
+            "icons": [ { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+                       { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" } ] });
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), want);
+    }
+
+    #[tokio::test]
+    async fn home_screen_icons_are_opaque_pngs() {
+        let f = fx();
+        for (uri, want) in [("/icon.png", (180, 180, 2)), ("/icon-192.png", (192, 192, 2)), ("/icon-512.png", (512, 512, 2))] {
+            let (s, h, body) = get_raw(&f, uri, None).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+            assert_eq!(h["content-type"], "image/png", "{uri}");
+            assert_eq!(png_info(&body), want, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn keepawake_video_is_tiny_mp4() {
+        let v = include_bytes!("../web/keepawake.mp4");
+        assert!(v.len() < 10_240);
+        assert_eq!(&v[4..8], b"ftyp");
+    }
+
+    #[tokio::test]
+    async fn keepawake_answers_ranges() {
+        let f = fx();
+        let all = include_bytes!("../web/keepawake.mp4");
+        let len = all.len();
+        let (s, h, body) = get_raw(&f, "/keepawake.mp4", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h["accept-ranges"], "bytes");
+        assert_eq!(h["content-type"], "video/mp4");
+        assert_eq!(h["cache-control"], "no-cache");
+        assert_eq!(body, all);
+
+        let (s, h, body) = get_raw(&f, "/keepawake.mp4", Some("bytes=0-1")).await;
+        assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(h["content-range"], format!("bytes 0-1/{len}").as_str());
+        assert_eq!(h["accept-ranges"], "bytes");
+        assert_eq!(body, &all[..2]);
+
+        let (s, _, body) = get_raw(&f, "/keepawake.mp4", Some("bytes=2-")).await;
+        assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(body, &all[2..]);
+
+        let (s, h, body) = get_raw(&f, "/keepawake.mp4", Some("bytes=0-99999")).await;
+        assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(h["content-range"], format!("bytes 0-{}/{len}", len - 1).as_str());
+        assert_eq!(body, all);
+
+        let (s, h, _) = get_raw(&f, "/keepawake.mp4", Some(&format!("bytes={len}-"))).await;
+        assert_eq!(s, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(h["content-range"], format!("bytes */{len}").as_str());
+
+        for r in ["bytes=0-1,4-5", "items=0-1", "bytes=-4", "bytes=5-2"] {
+            let (s, _, body) = get_raw(&f, "/keepawake.mp4", Some(r)).await;
+            assert_eq!(s, StatusCode::OK, "{r}");
+            assert_eq!(body, all, "{r}");
+        }
     }
 
     const LOCAL: [u8; 4] = [127, 0, 0, 1];
