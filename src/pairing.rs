@@ -1,5 +1,6 @@
 //! Pairing code, device tokens, brute-force lockout and the state file.
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -26,8 +27,25 @@ pub struct Pairing {
 
 const MAX_FAILURES: u32 = 5;
 
+fn os_bytes<const N: usize>() -> [u8; N] {
+    use rand::TryRng;
+    let mut b = [0u8; N];
+    rand::rngs::SysRng.try_fill_bytes(&mut b).expect("OS RNG unavailable");
+    b
+}
+
+/// Uniform 6-digit code from the OS RNG (rejection sampling avoids modulo bias).
+fn new_code_string() -> String {
+    loop {
+        let n = u32::from_le_bytes(os_bytes::<4>());
+        if n < 4_294_000_000 {
+            return format!("{:06}", n % 1_000_000);
+        }
+    }
+}
+
 fn new_state() -> State {
-    State { code: format!("{:06}", rand::random_range(0..1_000_000u32)), tokens: Vec::new() }
+    State { code: new_code_string(), tokens: Vec::new() }
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -39,7 +57,10 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 fn write_state(path: &Path, state: &State) -> std::io::Result<()> {
     // Write to a temp file and rename so a crash never leaves a half-written state.
     let tmp = with_suffix(path, ".tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(state)?)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(&serde_json::to_vec_pretty(state)?)?;
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, path)
 }
 
@@ -91,7 +112,7 @@ impl Pairing {
             }
             return PairResult::WrongCode;
         }
-        let token: String = rand::random::<[u8; 32]>().iter().map(|b| format!("{b:02x}")).collect();
+        let token: String = os_bytes::<32>().iter().map(|b| format!("{b:02x}")).collect();
         self.state.tokens.push(token.clone());
         if let Err(e) = write_state(&self.path, &self.state) {
             eprintln!("could not save pairing state: {e}");
@@ -108,7 +129,10 @@ impl Pairing {
     }
 
     pub fn new_code(&mut self) -> std::io::Result<()> {
-        let state = new_state();
+        let mut state = new_state();
+        while state.code == self.state.code {
+            state.code = new_code_string();
+        }
         write_state(&self.path, &state)?;
         self.state = state;
         Ok(())
@@ -216,9 +240,8 @@ mod tests {
         let code = pairing.code().to_string();
         let PairResult::Ok(t1) = pairing.try_pair(&code, now) else { panic!() };
         let PairResult::Ok(t2) = pairing.try_pair(&code, now) else { panic!() };
-        while pairing.code() == code {
-            pairing.new_code().unwrap();
-        }
+        pairing.new_code().unwrap();
+        assert_ne!(pairing.code(), code);
         assert!(!pairing.is_valid(&t1) && !pairing.is_valid(&t2));
         let reloaded = load(&p);
         assert!(!reloaded.is_valid(&t1) && !reloaded.is_valid(&t2));
@@ -236,5 +259,48 @@ mod tests {
         assert!(Path::new(&broken).exists());
         assert_eq!(pairing.code().len(), 6);
         assert_eq!(load(&p).code(), pairing.code());
+    }
+
+    #[test]
+    fn retry_after_rounds_up_fractions() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let now = Instant::now();
+        for _ in 0..5 {
+            pairing.try_pair("xxxxxx", now);
+        }
+        let r = pairing.try_pair(&code, now + Duration::from_millis(800));
+        assert_eq!(r, PairResult::Locked { retry_after_secs: 60 });
+    }
+
+    #[test]
+    fn attempt_at_expiry_is_evaluated() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let now = Instant::now();
+        for _ in 0..5 {
+            pairing.try_pair("xxxxxx", now);
+        }
+        assert!(matches!(pairing.try_pair(&code, now + Duration::from_secs(60)), PairResult::Ok(_)));
+    }
+
+    #[test]
+    fn success_in_escalated_round_resets_to_60s() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let mut now = Instant::now();
+        for _ in 0..5 {
+            pairing.try_pair("xxxxxx", now);
+        }
+        now += Duration::from_secs(61);
+        for _ in 0..5 {
+            pairing.try_pair("xxxxxx", now); // round 2: 120 s
+        }
+        now += Duration::from_secs(121);
+        assert!(matches!(pairing.try_pair(&code, now), PairResult::Ok(_)));
+        for _ in 0..5 {
+            pairing.try_pair("xxxxxx", now);
+        }
+        assert_eq!(pairing.try_pair(&code, now), PairResult::Locked { retry_after_secs: 60 });
     }
 }
