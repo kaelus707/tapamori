@@ -1185,7 +1185,7 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
         if !unchanged(&current) {
             return Ok(Saved::Conflict);
         }
-        // shortcut: a hand edit during this backup write and the rename is still lost; a real fix needs a file lock both sides honour.
+        // shortcut: only a hand edit outside Tapamori between this check and the rename is lost; every Tapamori write holds the deck lock.
         staged = true;
         fs::write(&staged_bak, &current)?;
         fs::rename(&temp, path)?;
@@ -1207,6 +1207,16 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bom_toml_loads() {
+        let with_bom = format!("\u{feff}{DEFAULT_TOML}");
+        assert_eq!(parse(&with_bom).unwrap(), parse(DEFAULT_TOML).unwrap());
+        assert_eq!(
+            parse_edit(&with_bom).unwrap(),
+            parse_edit(DEFAULT_TOML).unwrap()
+        );
+    }
 
     #[test]
     fn image_field_parses() {

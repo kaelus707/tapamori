@@ -237,6 +237,7 @@ impl Pairing {
                     let mut pairing = Pairing::fresh(path, state);
                     if pairing.state.reconcile_devices() {
                         if let Err(error) = pairing.save(unix_now()) {
+                            pairing.last_seen_dirty = true;
                             logln!("[pairing] could not save reconciled state: {error}");
                         }
                     }
@@ -476,6 +477,30 @@ mod tests {
         let contents = format!("{json}\n");
         std::fs::write(path, &contents).unwrap();
         contents
+    }
+
+    #[test]
+    fn reconcile_save_failure_is_flushed_later() {
+        let path = tmp();
+        let tokens = ["ab".repeat(32), "cd".repeat(32)];
+        let legacy = serde_json::json!({"code": "123456", "tokens": tokens}).to_string();
+        std::fs::write(&path, &legacy).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+
+        let result = Pairing::load_or_create(&path);
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        let (mut pairing, _) = result.unwrap();
+        let devices = pairing.devices();
+        assert_eq!(devices.len(), tokens.len());
+        assert!(devices.iter().all(|device| !device.id.is_empty()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
+
+        pairing.flush().unwrap();
+        assert_eq!(load(&path).devices(), devices);
+        std::fs::remove_file(path).unwrap();
     }
 
     fn pair_device(pairing: &mut Pairing, label: &str, unix: u64) -> String {
