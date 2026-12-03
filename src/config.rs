@@ -75,7 +75,6 @@ impl Deck {
         self.buttons().nth(id)
     }
 
-    #[allow(dead_code)] // The live server will use this in Task 3.
     pub fn page_for_app(&self, exe: &str) -> Option<&str> {
         let exe = exe.to_lowercase();
         self.pages
@@ -192,8 +191,8 @@ pub fn parse(src: &str) -> Result<Deck, String> {
         let columns = parse_columns(src, page.columns.as_ref(), columns)?;
         let mut apps = Vec::new();
         for raw_app in page.apps.as_deref().unwrap_or_default() {
-            let app = raw_app.get_ref().to_lowercase();
-            if app.contains(['\\', '/']) || !app.ends_with(".exe") {
+            let app = raw_app.get_ref().trim().to_lowercase();
+            if app.contains(['\\', '/']) || !app.ends_with(".exe") || app == ".exe" {
                 return Err(err(
                     raw_app.span(),
                     format!("app must be an EXE filename, got `{}`", raw_app.get_ref()),
@@ -496,11 +495,11 @@ apps = ["spotify.exe", "vlc.exe"]   # optional: Profil
 
     #[test]
     fn apps_rules() {
-        for app in [r"C:\obs\obs64.exe", "bin/obs64.exe", "obs64"] {
+        for app in [r"C:\obs\obs64.exe", "bin/obs64.exe", "obs64", ".exe", " .EXE "] {
             let e = parse(&format!("[[page]]\nname='OBS'\napps=['{app}']")).unwrap_err();
             assert!(e.starts_with("line 3:"), "{e}");
         }
-        let d = parse("[[page]]\nname='OBS'\napps=['OBS64.EXE']").unwrap();
+        let d = parse("[[page]]\nname='OBS'\napps=[' OBS64.EXE ']").unwrap();
         assert_eq!(d.pages[0].apps, ["obs64.exe"]);
         let e = parse(
             "[[page]]\nname='OBS'\napps=['obs64.exe']\n[[page]]\nname='Other'\napps=['OBS64.EXE']",
