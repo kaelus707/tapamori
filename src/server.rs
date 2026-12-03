@@ -345,7 +345,8 @@ async fn run_integration(st: &AppState, action: Action) -> Result<(), Failure> {
     };
     st.obs.request(cmd).await.map_err(|e| match e {
         ObsError::NotConnected => Failure::new(StatusCode::SERVICE_UNAVAILABLE, "OBS is not connected"),
-        ObsError::Failed(comment) => Failure::new(StatusCode::BAD_GATEWAY, &comment),
+        // OBS's comment can name the scene or source; replies and the log never carry targets.
+        ObsError::Failed(_) => Failure::new(StatusCode::BAD_GATEWAY, "OBS rejected the request"),
         ObsError::Timeout => Failure::new(StatusCode::GATEWAY_TIMEOUT, "OBS did not answer in time"),
     })
 }
@@ -2163,14 +2164,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn press_obs_error_is_502_with_comment() {
+    async fn press_obs_error_is_502_without_comment() {
         let mut f = fx_integration(DEAD_URL);
         let mut commands = take_commands(&mut f);
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
         let comment = "No source was found by the name of `Spiel`.";
         let (s, v, _) = press_obs(&f, &mut commands, &t, &rev, 0, Err(ObsError::Failed(comment.into()))).await;
-        assert_eq!((s, v), (StatusCode::BAD_GATEWAY, json!({ "error": comment })));
+        // OBS comments can name the scene or source, a target the deck never sends.
+        assert_eq!((s, v), (StatusCode::BAD_GATEWAY, json!({ "error": "OBS rejected the request" })));
     }
 
     #[tokio::test]
@@ -2402,6 +2404,17 @@ mod tests {
         assert_eq!((s, v), (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "Step 1 of 2 failed: OBS is not connected" })));
         assert_eq!(cmd, ObsCommand::ToggleRecord);
         assert!(calls(&f).is_empty(), "Next never ran");
+    }
+
+    #[tokio::test]
+    async fn macro_obs_error_hides_the_step_target() {
+        let mut f = fx_macro();
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let comment = "No source was found by the name of 'Gibt es nicht'.";
+        let (s, v, _) = press_obs(&f, &mut commands, &t, &rev, REC, Err(ObsError::Failed(comment.into()))).await;
+        assert_eq!((s, v), (StatusCode::BAD_GATEWAY, json!({ "error": "Step 1 of 2 failed: OBS rejected the request" })));
     }
 
     #[tokio::test(start_paused = true)]
