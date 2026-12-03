@@ -158,6 +158,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         images_dir: dir.join("images"),
         obs,
         adguard,
+        macro_lock: Default::default(),
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
 
