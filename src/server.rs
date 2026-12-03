@@ -1,7 +1,7 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::adguard::{self, AdguardError};
 use crate::audio::LiveState;
-use crate::config::{self, Action, Deck, EditConfig};
+use crate::config::{self, Action, Deck, EditConfig, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
 use crate::obs::{self, ObsCommand, ObsError};
@@ -47,6 +47,8 @@ pub struct AppState {
     pub images_dir: PathBuf,
     pub obs: obs::ObsHandle,
     pub adguard: adguard::AdguardHandle,
+    /// Held while a macro runs; a second macro press gets 429 instead of waiting.
+    pub macro_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Hands the deck's `[obs]` and `[adguard]` to the handles; equal settings keep the connection,
@@ -192,6 +194,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::ObsStream => Some("obs_stream"),
                         Action::ObsMute { .. } => Some("obs_mute"),
                         Action::AdguardProtection => Some("adguard_protection"),
+                        Action::Multi { .. } => Some("multi"),
                         _ => None,
                     };
                     let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
@@ -243,7 +246,7 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         return err(StatusCode::UNAUTHORIZED, "Not paired");
     }
 
-    let (label, action) = {
+    let (label, action, approved) = {
         let deck = st.deck.lock().unwrap();
         let rev_matches = headers
             .get("x-deck-rev")
@@ -260,7 +263,8 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         if matches!(button.action, Action::Page { .. }) {
             return err(StatusCode::BAD_REQUEST, "page buttons are handled by the client");
         }
-        (button.label.clone(), button.action.clone())
+        // The handles follow the deck under this lock, so they hold the settings this rev approved.
+        (button.label.clone(), button.action.clone(), (st.obs.settings(), st.adguard.settings()))
     };
     let action = match (action, req.value) {
         (Action::Volume { .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
@@ -280,55 +284,165 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             return err(StatusCode::BAD_REQUEST, "This button takes no value");
         }
     };
+    if let Action::Multi { steps } = action {
+        return press_macro(st, label, steps, approved).await;
+    }
     logln!("[press] {label}");
-    if matches!(
+    match run_action(&st, action, None).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(f) => {
+            logln!("[press] {label} failed: {}", f.log);
+            err(f.status, &f.reply)
+        }
+    }
+}
+
+/// A failed action: `reply` goes to the client, `log` to the console; both are value-free.
+struct Failure {
+    status: StatusCode,
+    reply: String,
+    log: String,
+}
+
+impl Failure {
+    fn new(status: StatusCode, text: &str) -> Self {
+        Failure { status, reply: text.to_owned(), log: text.to_owned() }
+    }
+}
+
+fn is_integration(action: &Action) -> bool {
+    matches!(
         action,
         Action::ObsScene { .. } | Action::ObsRecord | Action::ObsStream | Action::ObsMute { .. } | Action::AdguardProtection
-    ) {
-        return press_integration(&st, &label, action).await;
+    )
+}
+
+/// The OBS and AdGuard settings a press was accepted against.
+type Integrations = (Option<obs::ObsSettings>, Option<adguard::AdguardSettings>);
+
+/// Runs one action: OBS and AdGuard through their handles, everything else on the runner.
+/// With `approved`, a handle whose settings changed since the press stops with 409.
+async fn run_action(st: &AppState, action: Action, approved: Option<&Integrations>) -> Result<(), Failure> {
+    if is_integration(&action) {
+        return run_integration(st, action, approved).await;
     }
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
-        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
-        Ok(Err(e)) => {
-            logln!("[press] {label} failed: {e}");
-            err(StatusCode::INTERNAL_SERVER_ERROR, &e)
+        Ok(result) => result.map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, &e)),
+        Err(e) => Err(Failure { status: StatusCode::INTERNAL_SERVER_ERROR, reply: "Action panicked".into(), log: e.to_string() }),
+    }
+}
+
+const CONFIG_CHANGED: &str = "The configuration changed; the macro stopped";
+
+/// OBS and AdGuard actions; each handle bounds its own wait, so nothing here adds a timeout.
+async fn run_integration(st: &AppState, action: Action, approved: Option<&Integrations>) -> Result<(), Failure> {
+    if let Action::AdguardProtection = action {
+        return match st.adguard.toggle(approved.and_then(|a| a.1.as_ref())).await {
+            Ok(_) => Ok(()),
+            // The reply is fixed; the log gets AdGuard's own error text, which never carries a header or a URL.
+            Err(AdguardError::Unreachable(e)) => {
+                Err(Failure { status: StatusCode::SERVICE_UNAVAILABLE, reply: "AdGuard Home is not reachable".into(), log: e })
+            }
+            Err(AdguardError::Timeout) => Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "AdGuard Home did not answer in time")),
+            Err(AdguardError::Changed) => Err(Failure::new(StatusCode::CONFLICT, CONFIG_CHANGED)),
+        };
+    }
+    let cmd = match action {
+        Action::ObsScene { scene } => ObsCommand::SetScene(scene),
+        Action::ObsRecord => ObsCommand::ToggleRecord,
+        Action::ObsStream => ObsCommand::ToggleStream,
+        Action::ObsMute { input } => ObsCommand::ToggleMute(input),
+        _ => unreachable!("run_action only routes integration actions here"),
+    };
+    st.obs.request(cmd, approved.and_then(|a| a.0.as_ref())).await.map_err(|e| match e {
+        ObsError::NotConnected => Failure::new(StatusCode::SERVICE_UNAVAILABLE, "OBS is not connected"),
+        // OBS's comment can name the scene or source; replies and the log never carry targets.
+        ObsError::Failed(_) => Failure::new(StatusCode::BAD_GATEWAY, "OBS rejected the request"),
+        ObsError::Timeout => Failure::new(StatusCode::GATEWAY_TIMEOUT, "OBS did not answer in time"),
+        ObsError::Changed => Failure::new(StatusCode::CONFLICT, CONFIG_CHANGED),
+    })
+}
+
+/// A macro never holds the macro lock longer than this.
+const MACRO_DEADLINE: Duration = Duration::from_secs(20);
+
+enum MacroError {
+    /// `index` counts from 1.
+    Step { index: usize, total: usize, failure: Failure },
+    TooLong,
+}
+
+/// Runs the steps in order and stops at the first failure. Each step gets only the time left until
+/// `deadline`; a step cut off there ends the macro, even the last one (its blocking thread may run on).
+/// An OBS or AdGuard step fails once either connection differs from `approved`, so a saved change
+/// stops the macro; the handles check their own settings again where they take their session.
+async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, deadline: Duration) -> Result<(), MacroError> {
+    let start = tokio::time::Instant::now();
+    for (i, step) in steps.iter().enumerate() {
+        let left = deadline.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(MacroError::TooLong);
         }
+        let run = async {
+            match step {
+                Step::Wait(d) => {
+                    tokio::time::sleep(*d).await;
+                    Ok(())
+                }
+                Step::Run(action) => {
+                    if is_integration(action) {
+                        let (obs_now, adguard_now) = (st.obs.settings(), st.adguard.settings());
+                        if !obs::same_connection(approved.0.as_ref(), obs_now.as_ref()) || approved.1 != adguard_now {
+                            return Err(Failure::new(StatusCode::CONFLICT, CONFIG_CHANGED));
+                        }
+                    }
+                    run_action(st, action.clone(), Some(approved)).await
+                }
+            }
+        };
+        match tokio::time::timeout(left, run).await {
+            Ok(Ok(())) => {}
+            Ok(Err(failure)) => return Err(MacroError::Step { index: i + 1, total: steps.len(), failure }),
+            Err(_) => return Err(MacroError::TooLong),
+        }
+    }
+    Ok(())
+}
+
+fn macro_reply(e: &MacroError) -> (StatusCode, String) {
+    match e {
+        MacroError::Step { index, total, failure } => (failure.status, format!("Step {index} of {total} failed: {}", failure.reply)),
+        MacroError::TooLong => (StatusCode::GATEWAY_TIMEOUT, "The macro took too long; later steps were skipped".into()),
+    }
+}
+
+/// One macro at a time across all devices; the run is its own task, so an aborted request does not stop it.
+async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Integrations) -> Response {
+    let Ok(guard) = st.macro_lock.clone().try_lock_owned() else {
+        logln!("[press] {label} rejected: a macro is still running");
+        return err(StatusCode::TOO_MANY_REQUESTS, "A macro is still running");
+    };
+    logln!("[press] {label}");
+    let name = label.clone();
+    let task = tokio::spawn(async move {
+        let _guard = guard;
+        let result = run_steps(&st, &steps, &approved, MACRO_DEADLINE).await;
+        match &result {
+            Err(MacroError::Step { index, failure, .. }) => logln!("[press] {name} failed at step {index}: {}", failure.log),
+            Err(MacroError::TooLong) => logln!("[press] {name} failed: the macro took too long"),
+            Ok(()) => {}
+        }
+        result.map_err(|e| macro_reply(&e))
+    });
+    match task.await {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err((status, reply))) => err(status, &reply),
         Err(e) => {
             logln!("[press] {label} failed: {e}");
             err(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")
         }
     }
-}
-
-/// OBS and AdGuard presses; each handle bounds its own wait, so nothing here adds a timeout.
-async fn press_integration(st: &AppState, label: &str, action: Action) -> Response {
-    // (status, reply, log reason); the reply is the reason except for AdGuard's own error text.
-    let fail = |status, text: &str| (status, text.to_owned(), text.to_owned());
-    let (status, reply, reason) = if let Action::AdguardProtection = action {
-        match st.adguard.toggle().await {
-            Ok(_) => return Json(json!({ "ok": true })).into_response(),
-            // Never carries a header or a URL.
-            Err(AdguardError::Unreachable(e)) => (StatusCode::SERVICE_UNAVAILABLE, "AdGuard Home is not reachable".to_owned(), e),
-            Err(AdguardError::Timeout) => fail(StatusCode::GATEWAY_TIMEOUT, "AdGuard Home did not answer in time"),
-        }
-    } else {
-        let cmd = match action {
-            Action::ObsScene { scene } => ObsCommand::SetScene(scene),
-            Action::ObsRecord => ObsCommand::ToggleRecord,
-            Action::ObsStream => ObsCommand::ToggleStream,
-            Action::ObsMute { input } => ObsCommand::ToggleMute(input),
-            _ => unreachable!("press only routes integration actions here"),
-        };
-        match st.obs.request(cmd).await {
-            Ok(()) => return Json(json!({ "ok": true })).into_response(),
-            Err(ObsError::NotConnected) => fail(StatusCode::SERVICE_UNAVAILABLE, "OBS is not connected"),
-            Err(ObsError::Failed(comment)) => fail(StatusCode::BAD_GATEWAY, &comment),
-            Err(ObsError::Timeout) => fail(StatusCode::GATEWAY_TIMEOUT, "OBS did not answer in time"),
-        }
-    };
-    logln!("[press] {label} failed: {reason}");
-    err(status, &reply)
 }
 
 /// How long a live client has to send its token.
@@ -725,6 +839,11 @@ mod tests {
     }
 
     fn fx_with(toml: &str, deck: Deck) -> Fx {
+        fx_runner(toml, deck, Arc::new(|_| Ok(())))
+    }
+
+    /// `calls` records every action; `outcome` then decides its result.
+    fn fx_runner(toml: &str, deck: Deck, outcome: Runner) -> Fx {
         let dir = std::env::temp_dir().join(format!("tapamori-srv-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = dir.join("tapamori.toml");
@@ -734,7 +853,7 @@ mod tests {
         let rec = calls.clone();
         let runner: Runner = Arc::new(move |a| {
             rec.lock().unwrap().push(a.clone());
-            Ok(())
+            outcome(a)
         });
         let (live_tx, live) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
@@ -752,6 +871,7 @@ mod tests {
             images_dir: dir.join("images"),
             obs,
             adguard: adguard::spawn_with(adguard::Timing::FAST),
+            macro_lock: Default::default(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
@@ -854,6 +974,7 @@ mod tests {
             images_dir: f.cfg.with_file_name("images"),
             obs: f.state.obs.clone(),
             adguard: f.state.adguard.clone(),
+            macro_lock: Default::default(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -1984,14 +2105,14 @@ mod tests {
     type ObsAnswer = tokio::sync::oneshot::Sender<Result<(), ObsError>>;
 
     /// Moves the command side out of `f`, so a test can answer while a press still borrows `f`.
-    fn take_commands(f: &mut Fx) -> tokio::sync::mpsc::Receiver<(ObsCommand, ObsAnswer)> {
+    fn take_commands(f: &mut Fx) -> tokio::sync::mpsc::Receiver<(ObsCommand, Option<obs::ObsSettings>, ObsAnswer)> {
         std::mem::replace(&mut f.obs.commands, tokio::sync::mpsc::channel(1).1)
     }
 
     /// Presses button `id` while OBS answers its single command with `answer`.
     async fn press_obs(
         f: &Fx,
-        commands: &mut tokio::sync::mpsc::Receiver<(ObsCommand, ObsAnswer)>,
+        commands: &mut tokio::sync::mpsc::Receiver<(ObsCommand, Option<obs::ObsSettings>, ObsAnswer)>,
         t: &str,
         rev: &str,
         id: usize,
@@ -1999,7 +2120,7 @@ mod tests {
     ) -> (StatusCode, Value, ObsCommand) {
         let body = json!({ "id": id }).to_string();
         let ((s, v, _), cmd) = tokio::join!(press_with_revision(f, Some(t), &body, rev), async {
-            let (cmd, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("press reached OBS").expect("command");
+            let (cmd, _, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("press reached OBS").expect("command");
             let _ = reply.send(answer);
             cmd
         });
@@ -2066,14 +2187,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn press_obs_error_is_502_with_comment() {
+    async fn press_obs_error_is_502_without_comment() {
         let mut f = fx_integration(DEAD_URL);
         let mut commands = take_commands(&mut f);
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
         let comment = "No source was found by the name of `Spiel`.";
         let (s, v, _) = press_obs(&f, &mut commands, &t, &rev, 0, Err(ObsError::Failed(comment.into()))).await;
-        assert_eq!((s, v), (StatusCode::BAD_GATEWAY, json!({ "error": comment })));
+        // OBS comments can name the scene or source, a target the deck never sends.
+        assert_eq!((s, v), (StatusCode::BAD_GATEWAY, json!({ "error": "OBS rejected the request" })));
     }
 
     #[tokio::test]
@@ -2226,5 +2348,268 @@ mod tests {
             println!("AdGuard requests: {:?}", ag.seen());
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
+    }
+
+    const MACRO_TOML: &str = "[obs]\n[[page]]\nname='Main'\n\
+        [[page.button]]\nlabel='Go'\naction='multi'\nsteps = [ { action = 'volume_up' }, { wait = 1500 }, { action = 'mute' } ]\n\
+        [[page.button]]\nlabel='Other'\naction='multi'\nsteps = [ { action = 'next' } ]\n\
+        [[page.button]]\nlabel='Plain'\naction='mute'\n\
+        [[page.button]]\nlabel='Rec'\naction='multi'\nsteps = [ { action = 'obs_record' }, { action = 'next' } ]\n";
+    const GO: usize = 0;
+    const OTHER: usize = 1;
+    const PLAIN: usize = 2;
+    const REC: usize = 3;
+
+    fn fx_macro() -> Fx {
+        fx_with(MACRO_TOML, config::parse(MACRO_TOML).unwrap())
+    }
+
+    /// Presses `id` on its own task, like a request the client may give up on.
+    fn spawn_press(f: &Arc<Fx>, t: &str, rev: &str, id: usize) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+        let (f, t, rev) = (f.clone(), t.to_owned(), rev.to_owned());
+        tokio::spawn(async move {
+            let (s, v, _) = press_with_revision(&f, Some(&t), &json!({ "id": id }).to_string(), &rev).await;
+            (s, v)
+        })
+    }
+
+    async fn press_id(f: &Fx, t: &str, rev: &str, id: usize) -> (StatusCode, Value) {
+        let (s, v, _) = press_with_revision(f, Some(t), &json!({ "id": id }).to_string(), rev).await;
+        (s, v)
+    }
+
+    /// Yields until `cond` holds; never moves paused time, so it also works while a blocking runner holds it.
+    async fn until(cond: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !cond() {
+            assert!(start.elapsed() < Duration::from_secs(5), "condition never held");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn calls(f: &Fx) -> Vec<Action> {
+        f.calls.lock().unwrap().clone()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn macro_runs_steps_in_order_with_waits() {
+        let f = Arc::new(fx_macro());
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let start = tokio::time::Instant::now();
+        let press = spawn_press(&f, &t, &rev, GO);
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(calls(&f), [Action::VolumeUp]);
+        assert_eq!(press.await.unwrap(), (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(calls(&f), [Action::VolumeUp, Action::Mute]);
+        assert!(start.elapsed() >= Duration::from_millis(1500));
+    }
+
+    #[tokio::test]
+    async fn macro_stops_at_first_error() {
+        let toml = "[[button]]\nlabel='Bad'\naction='multi'\nsteps = [ { action = 'volume_up' }, { action = 'mute' }, { action = 'next' } ]\n";
+        let outcome: Runner = Arc::new(|a| if *a == Action::Mute { Err("boom".into()) } else { Ok(()) });
+        let f = fx_runner(toml, config::parse(toml).unwrap(), outcome);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, v) = press_id(&f, &t, &rev, 0).await;
+        assert_eq!((s, v), (StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "Step 2 of 3 failed: boom" })));
+        assert_eq!(calls(&f), [Action::VolumeUp, Action::Mute]);
+    }
+
+    #[tokio::test]
+    async fn macro_passes_step_status_through() {
+        let mut f = fx_macro();
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, v, cmd) = press_obs(&f, &mut commands, &t, &rev, REC, Err(ObsError::NotConnected)).await;
+        assert_eq!((s, v), (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "Step 1 of 2 failed: OBS is not connected" })));
+        assert_eq!(cmd, ObsCommand::ToggleRecord);
+        assert!(calls(&f).is_empty(), "Next never ran");
+    }
+
+    const REC_MACRO: &str = "[obs]\n[adguard]\nurl='http://127.0.0.1:1'\n[[button]]\nlabel='Rec'\naction='multi'\nsteps = [ { wait = 200 }, { action = 'obs_record' } ]\n";
+
+    #[tokio::test]
+    async fn obs_step_stops_when_adguard_settings_change() {
+        let mut f = fx_with(REC_MACRO, config::parse(REC_MACRO).unwrap());
+        let mut commands = take_commands(&mut f);
+        let f = Arc::new(f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let rec = spawn_press(&f, &t, &rev, 0);
+        until(|| f.state.macro_lock.try_lock().is_err()).await;
+        f.state.adguard.configure(Some(adguard::AdguardSettings { base: "http://127.0.0.1:2".into(), auth: None }));
+        let stopped = (StatusCode::CONFLICT, json!({ "error": "Step 2 of 2 failed: The configuration changed; the macro stopped" }));
+        assert_eq!(rec.await.unwrap(), stopped);
+        assert!(commands.try_recv().is_err(), "obs_record never reached OBS");
+    }
+
+    #[tokio::test]
+    async fn button_edit_keeps_a_running_macro() {
+        let mut f = fx_with(REC_MACRO, config::parse(REC_MACRO).unwrap());
+        let mut commands = take_commands(&mut f);
+        let f = Arc::new(f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let rec = spawn_press(&f, &t, &rev, 0);
+        until(|| f.state.macro_lock.try_lock().is_err()).await;
+        // A new obs_mute button changes the OBS input list, not the connection.
+        std::fs::write(&f.cfg, format!("{REC_MACRO}[[button]]\nlabel='Desk'\naction='obs_mute'\ntarget='Desk'\n")).unwrap();
+        deck_rev(&f, &t).await;
+        assert_eq!(f.obs.settings.borrow().as_ref().unwrap().inputs, ["Desk"]);
+        let (cmd, _, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("step reached OBS").unwrap();
+        assert_eq!(cmd, ObsCommand::ToggleRecord);
+        reply.send(Ok(())).unwrap();
+        assert_eq!(rec.await.unwrap(), (StatusCode::OK, json!({ "ok": true })));
+    }
+
+    #[tokio::test]
+    async fn macro_step_stops_when_adguard_settings_change() {
+        let old = adguard::fake::start("127.0.0.1:0", None).await;
+        let new = adguard::fake::start("127.0.0.1:0", None).await;
+        let toml = format!("[adguard]\nurl='{}'\n[[button]]\nlabel='Ads'\naction='multi'\nsteps = [ {{ wait = 300 }}, {{ action = 'adguard_protection' }} ]\n", old.url);
+        let f = Arc::new(fx_with(&toml, config::parse(&toml).unwrap()));
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let ads = spawn_press(&f, &t, &rev, 0);
+        until(|| f.state.macro_lock.try_lock().is_err()).await;
+        // A save moves the handle on after the press was approved (here without touching the deck).
+        f.state.adguard.configure(Some(adguard::AdguardSettings { base: new.url.clone(), auth: None }));
+        let stopped = (StatusCode::CONFLICT, json!({ "error": "Step 2 of 2 failed: The configuration changed; the macro stopped" }));
+        assert_eq!(ads.await.unwrap(), stopped);
+        for fake in [&old, &new] {
+            assert!(fake.seen().iter().all(|(method, ..)| method != "POST"), "{:?}", fake.seen());
+        }
+    }
+
+    #[tokio::test]
+    async fn macro_obs_error_hides_the_step_target() {
+        let mut f = fx_macro();
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let comment = "No source was found by the name of 'Gibt es nicht'.";
+        let (s, v, _) = press_obs(&f, &mut commands, &t, &rev, REC, Err(ObsError::Failed(comment.into()))).await;
+        assert_eq!((s, v), (StatusCode::BAD_GATEWAY, json!({ "error": "Step 1 of 2 failed: OBS rejected the request" })));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn second_macro_press_is_429() {
+        let f = Arc::new(fx_macro());
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let go = spawn_press(&f, &t, &rev, GO);
+        until(|| f.state.macro_lock.try_lock().is_err()).await;
+        let busy = (StatusCode::TOO_MANY_REQUESTS, json!({ "error": "A macro is still running" }));
+        assert_eq!(press_id(&f, &t, &rev, GO).await, busy);
+        assert_eq!(press_id(&f, &t, &rev, OTHER).await, busy);
+        assert_eq!(press_id(&f, &t, &rev, PLAIN).await.0, StatusCode::OK);
+        assert_eq!(go.await.unwrap().0, StatusCode::OK);
+        let calls = calls(&f);
+        assert!(!calls.contains(&Action::Next), "{calls:?}");
+        assert_eq!(calls.iter().filter(|a| **a == Action::Mute).count(), 2, "{calls:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn aborted_request_finishes_macro() {
+        let f = Arc::new(fx_macro());
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let go = spawn_press(&f, &t, &rev, GO);
+        until(|| calls(&f) == [Action::VolumeUp]).await;
+        go.abort();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(calls(&f), [Action::VolumeUp, Action::Mute]);
+        assert!(f.state.macro_lock.try_lock().is_ok());
+        assert_eq!(press_id(&f, &t, &rev, OTHER).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn macro_deadline_skips_later_steps() {
+        let f = fx_macro();
+        let wait = || Step::Wait(Duration::from_millis(800));
+        let steps = [wait(), wait(), Step::Run(Action::Mute)];
+        let e = run_steps(&f.state, &steps, &(None, None), Duration::from_secs(1)).await.err().expect("too long");
+        assert!(matches!(e, MacroError::TooLong));
+        assert!(calls(&f).is_empty());
+        assert_eq!(macro_reply(&e), (StatusCode::GATEWAY_TIMEOUT, "The macro took too long; later steps were skipped".to_owned()));
+        assert!(run_steps(&f.state, &steps, &(None, None), Duration::from_secs(2)).await.is_ok());
+        // The last step is cut off at the deadline too, so the macro did not finish.
+        let start = tokio::time::Instant::now();
+        let e = run_steps(&f.state, &[wait(), wait()], &(None, None), Duration::from_secs(1)).await.err().expect("too long");
+        assert!(matches!(e, MacroError::TooLong));
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stuck_step_frees_the_lock_at_the_deadline() {
+        let toml = "[[button]]\nlabel='Slow'\naction='multi'\nsteps = [ { action = 'volume_up' }, { action = 'mute' } ]\n";
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let outcome: Runner = Arc::new(move |a| {
+            if *a == Action::Mute {
+                let _ = gate.lock().unwrap().recv();
+            }
+            Ok(())
+        });
+        let f = Arc::new(fx_runner(toml, config::parse(toml).unwrap(), outcome));
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let slow = spawn_press(&f, &t, &rev, 0);
+        until(|| calls(&f) == [Action::VolumeUp, Action::Mute]).await;
+        // A running blocking task stops auto-advance, so move the clock by hand.
+        tokio::time::advance(MACRO_DEADLINE - Duration::from_millis(1)).await;
+        assert!(!slow.is_finished() && f.state.macro_lock.try_lock().is_err());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let reply = slow.await.unwrap();
+        assert_eq!(reply, (StatusCode::GATEWAY_TIMEOUT, json!({ "error": "The macro took too long; later steps were skipped" })));
+        assert!(f.state.macro_lock.try_lock().is_ok(), "the lock is free while the runner thread still blocks");
+        release.send(()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn deck_hides_text_link_and_steps() {
+        let toml = "[[page]]\nname='Main'\n\
+            [[page.button]]\nlabel='T'\naction='text'\ntext='MARK-1'\n\
+            [[page.button]]\nlabel='U'\naction='url'\ntarget='https://MARK-2.example/?t=MARK-3'\n\
+            [[page.button]]\nlabel='M'\naction='multi'\nsteps = [ { action = 'text', text = 'MARK-4' }, { action = 'launch', target = 'MARK-5' } ]\n";
+        let f = fx_with(toml, config::parse(toml).unwrap());
+        let t = pair(&f).await;
+        let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!v.to_string().contains("MARK"), "{v}");
+        let buttons = all_buttons(&v);
+        let kinds: Vec<_> = buttons.iter().map(|b| b["kind"].clone()).collect();
+        assert_eq!(kinds, [Value::Null, Value::Null, json!("multi")]);
+        for b in &buttons {
+            for key in ["target", "text", "steps"] {
+                assert!(b.get(key).is_none(), "{key} in {b}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rev_covers_steps() {
+        let f = fx_macro();
+        let t = pair(&f).await;
+        let old = deck_rev(&f, &t).await;
+        std::fs::write(&f.cfg, MACRO_TOML.replace("wait = 1500", "wait = 1600")).unwrap();
+        assert_ne!(deck_rev(&f, &t).await, old);
+    }
+
+    #[tokio::test]
+    async fn editor_put_round_trips_macro() {
+        let f = fx_macro();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][GO]["steps"].as_array_mut().expect("steps").push(json!({ "text": "Hi\n", "action": "text" }));
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        let saved = std::fs::read_to_string(&f.cfg).unwrap();
+        assert!(saved.contains("[[page.button.steps]]"), "{saved}");
+        let again = get_config(&f).await;
+        assert_eq!(again["config"]["pages"][0]["buttons"][GO]["steps"], config["pages"][0]["buttons"][GO]["steps"]);
     }
 }

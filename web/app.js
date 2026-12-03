@@ -6,6 +6,7 @@ var REPEAT_MS = 150;
 var RECONNECT_MS = 3000;
 var HEARTBEAT_MS = 5000; // a stopped PC shows as offline without waiting for a tap
 var FETCH_MS = 4000;     // deadline for every request
+var MACRO_MS = 25000;    // deadline for a macro key: the PC may run it up to 20 s
 var MIN_KEY_W = 44; // Apple's minimum touch target, in CSS px (= pt)
 var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch into slabs
 var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
@@ -185,14 +186,14 @@ function paintKey(el) {
 
 // Never throws. Returns { net: true, timeout } on a transport failure or missed deadline, else { status, data };
 // both carry the session and token they were sent with, so handlers can check stale(r) right before any side effect.
-async function api(method, path, body, deckRev) {
+async function api(method, path, body, deckRev, ms) {
   var sid = session, sent = token;
   var headers = {};
   if (sent) headers.Authorization = 'Bearer ' + sent;
   if (body) headers['Content-Type'] = 'application/json';
   if (deckRev) headers['X-Deck-Rev'] = deckRev;
   var ctl = new AbortController();
-  var timer = setTimeout(function () { ctl.abort(); }, FETCH_MS);
+  var timer = setTimeout(function () { ctl.abort(); }, ms || FETCH_MS);
   var res, data = {};
   try {
     res = await fetch(path, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store', signal: ctl.signal });
@@ -506,7 +507,10 @@ function makeKey(b) {
   btn.type = 'button';
   btn.className = 'key';
   btn.target = b.target;
+  btn.keyId = b.id;
+  btn.runKey = rev + ' ' + b.id;
   face(btn, b);
+  if (b.kind === 'multi' && pendingMacro === btn.runKey) btn.classList.add('is-running');
   if (b.kind === 'mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
@@ -739,26 +743,48 @@ async function pump() {
 // hold ticks skip while anything is queued and retry next tick.
 function press(btn, id, hold) {
   if (hold && inflight) return Promise.resolve(null);
-  var tap = { sid: session, gen: pressGen, rev: rev };
+  var tap = { sid: session, gen: pressGen, rev: rev, key: rev + ' ' + id };
+  if (btn.kind === 'multi') {
+    // The PC runs one macro at a time: any macro tap meanwhile would only earn a 429, or run twice once queued.
+    if (pendingMacro) { toast('Macro is still running'); return Promise.resolve(null); }
+    pendingMacro = tap.key;
+    btn.classList.add('is-running');
+  }
   inflight++;
   var p = pressQueue.then(function () { return send(btn, id, tap); });
   pressQueue = p.catch(function () {});
   return p;
 }
 
+// The macro press this device has queued or sent, as "rev id", or null. Only that rev's key pulses:
+// after a redraw with a new rev the same id may be another macro. Not persisted.
+var pendingMacro = null;
+
+function endRunning(btn, key) {
+  if (btn.kind !== 'multi') return;
+  if (pendingMacro === key) pendingMacro = null;
+  btn.classList.remove('is-running');
+  // The deck may have been redrawn since the tap: the key on screen is another element now.
+  Array.prototype.forEach.call(grid.children, function (el) { if (el.runKey === key) el.classList.remove('is-running'); });
+}
+
 async function send(btn, id, tap) {
   // Unpaired, offline or timed out while queued: drop it.
-  if (tap.sid !== session || tap.gen !== pressGen || pollTimer) { inflight--; return null; }
+  if (tap.sid !== session || tap.gen !== pressGen || pollTimer) { inflight--; endRunning(btn, tap.key); return null; }
   // The deck was redrawn meanwhile (a 409 or heartbeat): the id may mean another key now.
-  if (tap.rev !== rev) { inflight--; toast('Deck changed – tap again'); return false; }
-  var r = await api('POST', '/api/press', { id: id }, tap.rev);
+  if (tap.rev !== rev) { inflight--; endRunning(btn, tap.key); toast('Deck changed – tap again'); return false; }
+  var r = await api('POST', '/api/press', { id: id }, tap.rev, btn.kind === 'multi' ? MACRO_MS : undefined);
   inflight--;
+  endRunning(btn, tap.key);
   if (stale(r)) return null;
   // No retry: the PC may have run it already. A stopped PC is caught by the heartbeat.
   // The action may still be running, so later taps must not overtake it: drop the queue.
   if (r.timeout) { pressGen++; stopHold(); flash(btn, false); toast('No answer from the PC – the action may still have run'); return false; }
   if (r.net) { goOffline(); return false; }
-  if (r.status === 409) { toast('Deck changed – tap again'); loadDeck(); return false; }
+  // A macro stopped part way: earlier steps ran, so no "tap again"; show which step failed.
+  var stopped = r.status === 409 && typeof r.data.error === 'string' && r.data.error.indexOf('Step ') === 0;
+  if (r.status === 409 && !stopped) { toast('Deck changed – tap again'); loadDeck(); return false; }
+  if (stopped) heartbeat(); // redraws only if the deck changed, so the red flash usually stays
   var ok = r.status === 200;
   flash(btn, ok);
   if (!ok) toast(r.data.error || 'Request failed (HTTP ' + r.status + ')');

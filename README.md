@@ -61,6 +61,8 @@ Pages are on the left, the buttons of the chosen page in the middle, and the for
 - **Alt+Up / Alt+Down**: move the chosen button to the previous or next page.
 - **Esc**: cancel a drag.
 
+A `multi` button shows a step list under the action: each step has an action (or Wait), its fields, and buttons to move or remove it, with a counter for steps and waiting time.
+
 Nothing changes on disk until you save. After saving, reload the page on the iPad.
 
 Saving rewrites `tapamori.toml` **without its comments** and keeps the previous file as `tapamori.toml.bak`. If Windows cannot replace `.bak` (for example because it is open in another program), the previous file is kept as `tapamori.toml.bak.new` instead and the editor shows a warning. If the file changed on disk after the editor loaded it, for example by a hand edit, the editor refuses to save until you reload. Reloading drops your unsaved edits.
@@ -95,15 +97,20 @@ Each `[[button]]` (or `[[page.button]]`, see below) is one button, shown in file
 | `image` | File name of a picture in the `images\` folder, shown instead of the icon. Optional. See above. |
 | `color` | Accent color as `#rgb` or `#rrggbb`. Optional. |
 | `action` | What the button does. Required. See below. |
-| `target` | For `launch`: program, file, folder or URL. For `page`: the page name. Required. |
+| `target` | For `launch`: program, file, folder or URL. For `url`: the link. For `page`: the page name. Required. |
 | `args` | For `launch`: command-line arguments. Optional. |
 | `keys` | For `hotkey`: the key combination. Required. |
-| `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Not allowed on `volume`. |
+| `text` | For `text`: the text to type. Required. |
+| `steps` | For `multi`: the list of steps. Required. |
+| `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Not allowed on `volume`, `text`, `url` or `multi`. |
 
 ### Actions
 
 - `launch`: open a program, file, folder or URL. Needs `target`.
 - `hotkey`: press a key combination. Needs `keys`.
+- `text`: type a fixed text into the focused window. Needs `text`.
+- `url`: open a link in the default browser. Needs `target`.
+- `multi`: run a list of steps in order (a macro). Needs `steps`.
 - `volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`: media keys.
 - `lock`: lock the PC.
 - `page`: switch to another page by name. Needs `target`, takes no `repeat`.
@@ -113,9 +120,67 @@ Each `[[button]]` (or `[[page.button]]`, see below) is one button, shown in file
 - `obs_mute`: mute or unmute the OBS audio source named in `target`.
 - `adguard_protection`: toggle AdGuard Home protection.
 
-The integration actions take no `repeat`, and each needs its `[obs]` or `[adguard]` section (see Integrations).
+`text`, `url` and `multi` take no `repeat`. The integration actions take no `repeat` either, and each needs its `[obs]` or `[adguard]` section (see Integrations).
 
 `mute`, `play_pause`, `volume_up` and `volume_down` show live state: mute and play/pause light up while on, and the volume keys show the current level.
+
+### Text, links and macros
+
+```toml
+[[button]]
+label = "Mail"
+icon = "✉️"
+action = "text"
+text = "max@example.com"
+
+[[button]]
+label = "Docs"
+icon = "📖"
+action = "url"
+target = "https://docs.rs"
+
+[[button]]
+label = "Go live"
+icon = "🔴"
+action = "multi"
+
+[[button.steps]]
+action = "obs_scene"
+target = "Starting"
+
+[[button.steps]]
+wait = 1500
+
+[[button.steps]]
+action = "obs_stream"
+
+[[button.steps]]
+action = "text"
+text = "We are live!\n"
+```
+
+(On a deck with pages, write `[[page.button.steps]]` instead.)
+
+**`text`**
+- 1 to 500 characters. Only tab and line break are allowed as control characters. A line break is typed as Enter, a tab as Tab.
+- Tapamori types it with Unicode input, so it does not depend on the keyboard layout. Umlauts and emoji work.
+
+**`url`**
+- Only `http://` and `https://` links with a host, at most 2048 characters, no spaces.
+
+**`multi`**
+- 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
+- `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
+- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS and AdGuard actions. `lock` may only be the last step. `multi`, `page` and `volume` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `image` or `color`. A `volume_up` step fires once.
+- Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
+- The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
+
+Notes:
+- Text, like hotkeys, does not reach windows that run as administrator.
+- Some games and remote-desktop windows ignore Unicode input, so typed text may not arrive there.
+- Only one macro runs at a time. A second press, from any device, is rejected with "A macro is still running". On the iPad, while a macro press is still waiting or running, every macro key ignores taps, and the pressed key's edge pulses. If `[obs]` or `[adguard]` change while a macro runs, its next OBS or AdGuard step stops it with "The configuration changed; the macro stopped".
+- A macro has 20 seconds in total. Each step runs within the time that is left. A step still running at 20 seconds is cut off, and the macro ends with "The macro took too long" and frees the lock. A blocking step, such as a slow program launch, may still finish in the background afterwards.
+- Closing or reloading the iPad page does not stop a running macro.
 
 ### Example
 
@@ -255,9 +320,11 @@ Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start and 
 
 Tapamori reads the name of the foreground program on the PC to pick a page, but it sends only the name of the matching page to the iPad, never program or window names.
 
+The text of `text` buttons, the links of `url` buttons and the steps of macros never leave the PC. They are not sent to the iPad, and error messages and the log do not contain them. The log names only the button label. The `launch` error message no longer names its target either.
+
 OBS and AdGuard passwords never leave the PC. The scene and source names of your own buttons go to the iPad; other names do not.
 
-`tapamori.toml` holds no pairing secrets, but its `target` and `args` values may contain private paths or URLs, so check it before sharing. `tapamori-state.json` holds the pairing code and device keys. Never share it.
+`tapamori.toml` holds no pairing secrets, but its `target`, `args` and `text` values may contain private paths or URLs, so check it before sharing. `tapamori-state.json` holds the pairing code and device keys. Never share it.
 
 ## License
 
