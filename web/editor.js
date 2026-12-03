@@ -43,6 +43,7 @@ let dirty = false;
 let sel = { p: 0, b: -1 }; // b === -1: no key chosen
 let broken = false; // the file on disk does not parse; Save stays locked
 let saving = false;
+let checkShown = false; // the bar shows a check() finding, so typing re-checks it
 let loading = false; // a reload is pending; the editor is inert so no edit can be lost to it
 // Page key -> the page object it opens. Renames follow this binding, never the name, so a
 // name that collides with another page for a moment cannot capture that page's links.
@@ -137,6 +138,7 @@ const imageUsed = (name) => cfg.pages.some((pg) => pg.buttons.some((k) => k.imag
 
 /** Bar under the top bar; an empty msg hides it. action: { label, run }. */
 function showBar(msg, kind, action) {
+  checkShown = false;
   const bar = $("bar"), act = $("bar-act");
   bar.hidden = !msg;
   bar.className = "bar " + (kind === "info" ? "info" : "error");
@@ -284,18 +286,20 @@ async function save() {
   const found = check(cfg);
   if (found) {
     showBar(found.msg, "error");
+    checkShown = true;
     if (found.dialog) return openIntegrations(found.msg);
+    if ($("integrations").open) $("integrations").close();
     sel = { p: found.p, b: found.b };
     render();
     if (found.step !== undefined) focusStep(found.step);
     return;
   }
+  saving = true; // also covers the first-save notice, so a second Ctrl+S cannot open another
+  renderTop();
   if (!savedBefore()) {
-    if (!(await ask(NOTICE, "Save"))) return;
+    if (!(await ask(NOTICE, "Save"))) { saving = false; renderTop(); return; }
     try { localStorage.setItem(SAVED_KEY, "1"); } catch (e) { /* no storage: the notice comes again next time */ }
   }
-  saving = true;
-  renderTop();
   const sent = edits;
   const secrets = sentSecrets();
   const { status, data } = await api("PUT", "/api/editor/config", { rev, config: cfg });
@@ -305,8 +309,8 @@ async function save() {
     dirty = edits !== sent;
     settleSecrets(secrets);
     // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
-    const notes = [data.warning, data.restart && "Restart Tapamori to use the new port"].filter(Boolean);
-    showBar(notes.join(" "), data.warning ? "error" : "info");
+    showBar(data.warning || "", "error");
+    if (data.restart) $("restart").hidden = false; // only a page reload hides it
   } else {
     errorBar(status, data, status === 409);
   }
@@ -321,6 +325,10 @@ async function discard() {
 function changed() {
   edits++;
   dirty = true;
+  if (checkShown) {
+    const f = check(cfg);
+    if (f) { showBar(f.msg, "error"); checkShown = true; } else showBar("");
+  }
   render();
 }
 
@@ -441,9 +449,12 @@ function devFail(status, data) {
   $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 ? EXPIRED : (data && data.error) || "Tapamori answered with an error (" + status + ").";
 }
 
-async function loadDevices(keepMsg) {
+async function loadDevices(keepMsg, after) {
   const { status, data } = await api("GET", "/api/editor/devices");
-  if (status !== 200 || !Array.isArray(data)) return errorBar(status, data, false);
+  if (status !== 200 || !Array.isArray(data)) {
+    $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (" + status + ").";
+    return;
+  }
   if (keepMsg !== true) $("dev-msg").textContent = "";
   const list = $("dev-list"), now = Math.floor(Date.now() / 1000);
   // Keyed in-place update: a row that survives is never detached or moved, so an open rename input keeps focus and draft.
@@ -458,10 +469,12 @@ async function loadDevices(keepMsg) {
     prev = li;
   }
   $("dev-empty").hidden = data.length > 0;
+  if (after) after();
 }
 
 function deviceRow(first, now) {
   let d = first; // the latest server copy; an open input compares against `orig` instead
+  const list = $("dev-list");
   const li = document.createElement("li");
   li.dataset.id = d.id;
   const main = document.createElement("div");
@@ -500,13 +513,13 @@ function deviceRow(first, now) {
     input.autocomplete = "off";
     let done = false;
     li.dropDraft = () => { done = true; }; // the device is gone: its removal must not save
-    const finish = async (save) => {
+    const finish = async (save, byKey) => {
       if (done) return;
       const label = input.value;
       done = true;
       if (!save || label === orig) { input.replaceWith(name); if (!save) name.focus(); return; }
       const { status, data } = await api("PATCH", "/api/editor/devices/" + encodeURIComponent(d.id), { label });
-      if (status === 200) { input.replaceWith(name); return loadDevices(); }
+      if (status === 200) { input.replaceWith(name); return loadDevices(false, byKey && (() => list.querySelector('li[data-id="' + CSS.escape(d.id) + '"] .dev-name').focus())); }
       if (status === 400) { // keep the field open
         done = false;
         $("dev-msg").textContent = (data && data.error) || "Could not rename.";
@@ -517,7 +530,7 @@ function deviceRow(first, now) {
       devFail(status, data);
     };
     input.onkeydown = (e) => {
-      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      if (e.key === "Enter") { e.preventDefault(); finish(true, true); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
     };
     input.onblur = () => finish(true);
@@ -528,7 +541,13 @@ function deviceRow(first, now) {
   del.onclick = async () => {
     if (!(await ask("Unpair " + d.label + "? It must enter the pairing code again.", "Unpair"))) return;
     const { status, data } = await api("DELETE", "/api/editor/devices/" + encodeURIComponent(d.id));
-    if (status === 204) return loadDevices();
+    if (status === 204) {
+      const rows = [...list.children], at = rows.indexOf(li);
+      return loadDevices(false, () => {
+        const now = [...list.children];
+        (now[at] || now[at - 1]) ? (now[at] || now[at - 1]).querySelector(".dev-name").focus() : $("dev-close").focus();
+      });
+    }
     devFail(status, data);
   };
   li.update(d, now);
