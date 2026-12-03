@@ -465,7 +465,8 @@ struct RawButton {
     keys: Option<Spanned<String>>,
     repeat: Option<bool>,
     text: RawField,
-    wait: Option<Spanned<i64>>,
+    // Untyped, so a wrong type is reported with its step number (toml would only give a line).
+    wait: RawField,
     steps: Option<Vec<Spanned<RawButton>>>,
 }
 
@@ -879,10 +880,11 @@ fn parse_step(
         (Some(_), Some(_)) => Err(err("use either `wait` or `action`".into())),
         (None, None) => Err(err("needs `action` or `wait`".into())),
         (None, Some(wait)) => {
-            let ms = *wait.get_ref();
-            if !(1..=MAX_WAIT_MS).contains(&ms) {
-                return Err(err("`wait` must be 1 to 10000 ms".into()));
-            }
+            let ms = wait
+                .get_ref()
+                .as_integer()
+                .filter(|ms| (1..=MAX_WAIT_MS).contains(ms))
+                .ok_or_else(|| err("`wait` must be 1 to 10000 ms".into()))?;
             if s.target.is_some() || s.args.is_some() || s.keys.is_some() || s.text.is_some() {
                 return Err(err("`wait` takes no other fields".into()));
             }
@@ -2229,9 +2231,18 @@ action='lock'
     }
 
     #[test]
+    fn readme_macro_example_parses() {
+        let readme = include_str!("../README.md").replace("\r\n", "\n");
+        let block = readme.split("### Text, links and macros\n\n```toml\n").nth(1).expect("README example");
+        let d = parse(&format!("[obs]\n{}", block.split("```").next().unwrap())).unwrap();
+        let Action::Multi { steps } = &d.button(2).unwrap().action else { panic!("Go live is a macro") };
+        assert_eq!(steps.last(), Some(&Step::Run(Action::Text { text: "We are live!\n".into() })));
+    }
+
+    #[test]
     fn wait_rules() {
         assert!(steps_deck("{wait=10000}").is_ok());
-        for w in ["0", "10001", "-1"] {
+        for w in ["0", "10001", "-1", "'1500'", "1.5"] {
             let e = steps_deck(&format!("{{wait={w}}}")).unwrap_err();
             assert!(e.ends_with("step 1: `wait` must be 1 to 10000 ms"), "{e}");
         }
@@ -2239,6 +2250,8 @@ action='lock'
         let e = parse(&format!("{SECTIONS}[[button]]\nlabel='G'\naction='multi'\n[[button.steps]]\nwait=6000\n[[button.steps]]\nwait=4001\n")).unwrap_err();
         let line = format!("{SECTIONS}[[button]]\nlabel='G'\naction='multi'\n[[button.steps]]\nwait=6000\n").matches('\n').count() + 1;
         assert_eq!(e, format!("line {line}: step 2: waits add up to more than 10000 ms"));
+        let e = steps_deck("{action='mute'},{wait='1500'}").unwrap_err();
+        assert!(e.ends_with("step 2: `wait` must be 1 to 10000 ms"), "{e}");
     }
 
     #[test]

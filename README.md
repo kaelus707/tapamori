@@ -156,8 +156,7 @@ action = "obs_stream"
 
 [[button.steps]]
 action = "text"
-text = "We are live!
-"
+text = "We are live!\n"
 ```
 
 (On a deck with pages, write `[[page.button.steps]]` instead.)
