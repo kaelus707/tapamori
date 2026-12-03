@@ -131,8 +131,11 @@ fn keyboard_input(vk: VIRTUAL_KEY, down: bool, extended: bool) -> INPUT {
 fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
     let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     if (sent as usize) < inputs.len() {
+        let error = std::io::Error::last_os_error();
         return Err(format!(
-            "SendInput sent {sent} of {} events. Windows may block input to an administrator window (UIPI).",
+            "SendInput sent {sent} of {} events (Win32 error: {error}). \
+             Windows may block input to an administrator window (UIPI). \
+             The input desktop may be locked or secure (lock screen or UAC prompt).",
             inputs.len()
         ));
     }

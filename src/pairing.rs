@@ -135,6 +135,9 @@ impl Pairing {
         }
         write_state(&self.path, &state)?;
         self.state = state;
+        self.failures = 0;
+        self.round = 0;
+        self.locked_until = None;
         Ok(())
     }
 }
@@ -246,6 +249,27 @@ mod tests {
         let reloaded = load(&p);
         assert!(!reloaded.is_valid(&t1) && !reloaded.is_valid(&t2));
         assert_eq!(reloaded.code(), pairing.code());
+    }
+
+    #[test]
+    fn new_code_clears_lockout() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let now = Instant::now();
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(pairing.try_pair("xxxxxx", now), PairResult::WrongCode);
+        }
+        assert_eq!(
+            pairing.try_pair(&code, now),
+            PairResult::Locked { retry_after_secs: 60 }
+        );
+
+        pairing.new_code().unwrap();
+        let code = pairing.code().to_string();
+        let round = pairing.round;
+        let result = pairing.try_pair(&code, now);
+        assert!(matches!(result, PairResult::Ok(_)), "{result:?}");
+        assert_eq!(round, 0);
     }
 
     #[test]
