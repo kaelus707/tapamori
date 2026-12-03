@@ -192,7 +192,9 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 /* Preview: the deck's own keys */
 .grid {
   display: grid;
-  grid-template-columns: repeat(var(--cols, 5), minmax(0, 1fr));
+  /* --cols columns while keys stay at least 64px wide, else fewer (they wrap, as on the iPad).
+     The .1px keeps rounding from dropping a column when they fit exactly. */
+  grid-template-columns: repeat(auto-fill, minmax(max(64px, calc((100% - (var(--cols, 5) - 1) * var(--gap)) / var(--cols, 5) - .1px)), 1fr));
   gap: var(--gap);
 }
 .key {

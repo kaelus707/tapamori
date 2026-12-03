@@ -147,7 +147,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         port,
         config_port,
         live: live_rx,
-        editor_secret: pairing::random_hex(),
+        editor_secret: editor_secret(),
         images_dir: dir.join("images"),
     });
 
@@ -231,6 +231,15 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     // Exit without waiting for in-flight connections or key presses.
     runtime.shutdown_background();
     result.map_err(|error| format!("Could not start the Tapamori tray icon: {error}"))
+}
+
+/// Debug builds take `TAPAMORI_EDITOR_SECRET` so browser tests can open the editor; release builds ignore it.
+fn editor_secret() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(secret) = std::env::var("TAPAMORI_EDITOR_SECRET") {
+        return secret;
+    }
+    pairing::random_hex()
 }
 
 /// The secret rides in the fragment: browsers never send it, and it stays out of the log.

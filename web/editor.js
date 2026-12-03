@@ -26,6 +26,9 @@ let dirty = false;
 let sel = { p: 0, b: -1 }; // b === -1: no key chosen
 let broken = false; // the file on disk does not parse; Save stays locked
 let saving = false;
+// Page key -> the page object it opens. Renames follow this binding, never the name, so a
+// name that collides with another page for a moment cannot capture that page's links.
+let linkOf = new WeakMap();
 let edits = 0; // counts changes, so an edit made while a save is in flight stays unsaved
 
 const $ = (id) => document.getElementById(id);
@@ -88,6 +91,11 @@ async function load() {
   if (status === 200) {
     cfg = data.config;
     rev = data.rev;
+    linkOf = new WeakMap();
+    // The server rejects duplicate page names, so each loaded target names exactly one page.
+    cfg.pages.forEach((pg) => pg.buttons.forEach((k) => {
+      if (k.action === "page" && k.target) linkOf.set(k, cfg.pages.find((t) => sameName(t.name, k.target)));
+    }));
     dirty = false;
     broken = false;
     if (!cfg.pages[sel.p]) sel = { p: 0, b: -1 };
@@ -297,15 +305,15 @@ function renderForm() {
   none.value = "";
   none.textContent = k.target ? "Missing page: " + k.target : "Choose a page";
   pick.append(none);
-  let chosen = "";
-  cfg.pages.forEach((pg) => {
+  let linked = cfg.pages.indexOf(linkOf.get(k));
+  if (linked < 0 && k.target) linked = cfg.pages.findIndex((pg) => sameName(pg.name, k.target));
+  cfg.pages.forEach((pg, i) => {
     const o = document.createElement("option");
-    o.value = pg.name.trim();
+    o.value = String(i);
     o.textContent = pg.name.trim() || "Untitled";
     pick.append(o);
-    if (k.target && sameName(pg.name, k.target)) chosen = o.value;
   });
-  if (k.action === "page") pick.value = chosen;
+  if (k.action === "page") pick.value = linked >= 0 ? String(linked) : "";
 
   $("f-repeat-row").hidden = NO_REPEAT.includes(k.action);
   $("f-repeat").checked = k.repeat ?? REPEAT_DEFAULT.includes(k.action);
@@ -330,24 +338,23 @@ function wire() {
     $("page-name").focus();
     $("page-name").select();
   };
-  // Renaming carries every page key that pointed here along; collected on focus so a name
-  // passing through another page's name while typing never captures that page's keys.
-  let renameRefs = [];
-  $("page-name").addEventListener("focus", () => {
-    const pg = page();
-    renameRefs = [];
-    cfg.pages.forEach((other) => other.buttons.forEach((k) => {
-      if (k.action === "page" && k.target && sameName(k.target, pg.name)) renameRefs.push(k);
-    }));
-  });
+  // Renaming carries along every page key bound to this page object.
   $("page-name").addEventListener("input", (e) => {
-    page().name = e.target.value;
-    renameRefs.forEach((k) => { k.target = e.target.value.trim(); });
+    const pg = page();
+    pg.name = e.target.value;
+    cfg.pages.forEach((other) => other.buttons.forEach((k) => {
+      if (linkOf.get(k) === pg) k.target = pg.name.trim();
+    }));
     changed();
   });
   $("page-cols").addEventListener("input", (e) => {
+    if (e.target.validity.badInput) return; // "1e" reads as "", which must not reset to the default
     page().columns = e.target.value === "" ? null : Number(e.target.value);
     changed();
+  });
+  $("page-cols").addEventListener("change", (e) => {
+    const c = page().columns;
+    e.target.value = c == null ? "" : String(c); // drop text the number field could not read
   });
   $("page-apps").addEventListener("input", (e) => {
     page().apps = e.target.value.split(",").map((a) => a.trim()).filter(Boolean);
@@ -389,16 +396,24 @@ function wire() {
   });
   $("f-action").addEventListener("change", (e) => {
     Object.assign(button(), { action: e.target.value, target: null, args: null, keys: null, repeat: null });
+    linkOf.delete(button());
     changed();
   });
-  $("f-page").addEventListener("change", (e) => { button().target = e.target.value || null; changed(); });
+  $("f-page").addEventListener("change", (e) => {
+    const pg = cfg.pages[e.target.value];
+    if (pg) linkOf.set(button(), pg); else linkOf.delete(button());
+    button().target = pg ? pg.name.trim() : null;
+    changed();
+  });
   $("f-repeat").addEventListener("change", (e) => {
     const k = button();
     k.repeat = e.target.checked === REPEAT_DEFAULT.includes(k.action) ? null : e.target.checked;
     changed();
   });
   $("b-dup").onclick = () => {
-    page().buttons.splice(sel.b + 1, 0, Object.assign({}, button()));
+    const copy = Object.assign({}, button());
+    if (linkOf.has(button())) linkOf.set(copy, linkOf.get(button()));
+    page().buttons.splice(sel.b + 1, 0, copy);
     sel.b++;
     changed();
   };
