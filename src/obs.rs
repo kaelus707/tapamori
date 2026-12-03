@@ -284,6 +284,13 @@ fn apply_event(state: &mut ObsState, d: &Value) -> bool {
             };
             state.inputs_muted.insert(name.to_owned(), muted) != Some(muted)
         }
+        // A new name that is configured is queried again by `serve`.
+        Some("InputRemoved") => data["inputName"]
+            .as_str()
+            .is_some_and(|name| state.inputs_muted.remove(name).is_some()),
+        Some("InputNameChanged") => data["oldInputName"]
+            .as_str()
+            .is_some_and(|name| state.inputs_muted.remove(name).is_some()),
         _ => false,
     }
 }
@@ -616,10 +623,17 @@ async fn serve(
                         match message["op"].as_u64() {
                             Some(7) => requests.respond(d, state, secrets),
                             Some(5) => {
-                                if d["eventType"] == "InputMuteStateChanged"
-                                    && !d["eventData"]["inputName"].as_str().is_some_and(|name| inputs.contains(name))
-                                {
-                                    continue;
+                                let configured = d["eventData"]["inputName"].as_str().filter(|name| inputs.contains(name));
+                                match (d["eventType"].as_str(), configured) {
+                                    (Some("InputMuteStateChanged"), None) => continue,
+                                    // A source that now carries a configured name: read its mute state.
+                                    (Some("InputCreated" | "InputNameChanged"), Some(name)) => {
+                                        let query = Query::InputMute(name.to_owned());
+                                        let (kind, data) = query.request();
+                                        let message = requests.message(kind, data, Pending::Query(query));
+                                        before_deadline(deadline, socket.send(message)).await?;
+                                    }
+                                    _ => {}
                                 }
                                 state.send_if_modified(|current| {
                                     current.as_mut().is_some_and(|current| apply_event(current, d))
@@ -675,6 +689,7 @@ pub mod fake {
     };
     use tokio::{
         net::TcpListener,
+        sync::broadcast,
         task::{JoinHandle, JoinSet},
     };
     use tokio_tungstenite::{
@@ -688,6 +703,7 @@ pub mod fake {
         drops: watch::Sender<()>,
         refuse: Arc<AtomicBool>,
         silent: watch::Sender<bool>,
+        events: broadcast::Sender<Value>,
         listener: JoinHandle<()>,
     }
 
@@ -714,11 +730,13 @@ pub mod fake {
         let (drops, _) = watch::channel(());
         let (silent, silent_rx) = watch::channel(false);
         let refuse = Arc::new(AtomicBool::new(false));
+        let (events, _) = broadcast::channel(16);
         let expected_auth = password.map(|p| auth_string(p, "salt", "challenge"));
         let listener = tokio::spawn({
             let shared = shared.clone();
             let drops = drops.clone();
             let refuse = refuse.clone();
+            let events = events.clone();
             async move {
                 let mut sessions = JoinSet::new();
                 loop {
@@ -733,11 +751,12 @@ pub mod fake {
                             let mut dropped = drops.subscribe();
                             let silent = silent_rx.clone();
                             let expected_auth = expected_auth.clone();
+                            let events = events.subscribe();
                             sessions.spawn(async move {
                                 tokio::select! {
                                     biased;
                                     _ = dropped.changed() => {}
-                                    _ = session(stream, shared, expected_auth, silent) => {}
+                                    _ = session(stream, shared, expected_auth, silent, events) => {}
                                 }
                             });
                         }
@@ -752,6 +771,7 @@ pub mod fake {
             drops,
             refuse,
             silent,
+            events,
             listener,
         }
     }
@@ -780,6 +800,20 @@ pub mod fake {
         pub fn set_silent(&self, silent: bool) {
             self.silent.send_replace(silent);
         }
+
+        /// Adds (`Some(muted)`) or removes (`None`) an input in the fake's OBS.
+        pub fn set_input(&self, name: &str, muted: Option<bool>) {
+            let inputs = &mut self.shared.lock().unwrap().state.inputs_muted;
+            match muted {
+                Some(muted) => inputs.insert(name.into(), muted),
+                None => inputs.remove(name),
+            };
+        }
+
+        /// Sends an event to every identified session.
+        pub fn event(&self, kind: &str, data: Value) {
+            let _ = self.events.send(event(8, kind, data));
+        }
     }
 
     impl Drop for FakeObs {
@@ -793,6 +827,7 @@ pub mod fake {
         shared: Arc<Mutex<Shared>>,
         expected_auth: Option<String>,
         mut silent: watch::Receiver<bool>,
+        mut events: broadcast::Receiver<Value>,
     ) -> Option<()> {
         wait_until_resumed(&mut silent).await?;
         let mut socket = accept_async(stream).await.ok()?;
@@ -822,7 +857,15 @@ pub mod fake {
             .await
             .ok()?;
 
-        while let Some(message) = next_text(&mut socket, &mut silent).await {
+        loop {
+            let message = tokio::select! {
+                biased;
+                Ok(event) = events.recv() => {
+                    socket.send(Message::text(event.to_string())).await.ok()?;
+                    continue;
+                }
+                message = next_text(&mut socket, &mut silent) => message?,
+            };
             if message["op"] != 6 {
                 continue;
             }
@@ -860,7 +903,6 @@ pub mod fake {
                 socket.send(Message::text(event.to_string())).await.ok()?;
             }
         }
-        Some(())
     }
 
     async fn wait_until_resumed(silent: &mut watch::Receiver<bool>) -> Option<()> {
@@ -1087,6 +1129,21 @@ mod tests {
     }
 
     #[test]
+    fn removed_or_renamed_inputs_leave_the_mute_cache() {
+        let mut state = ObsState {
+            inputs_muted: BTreeMap::from([("Mic".into(), true), ("Desk".into(), true)]),
+            ..ObsState::default()
+        };
+        let renamed = json!({"eventType": "InputNameChanged",
+            "eventData": {"oldInputName": "Mic", "inputName": "Mic 2"}});
+        assert!(apply_event(&mut state, &renamed));
+        assert!(!apply_event(&mut state, &renamed));
+        let removed = json!({"eventType": "InputRemoved", "eventData": {"inputName": "Desk"}});
+        assert!(apply_event(&mut state, &removed));
+        assert!(state.inputs_muted.is_empty());
+    }
+
+    #[test]
     fn request_error_reads_comment() {
         assert_eq!(
             request_error(
@@ -1259,6 +1316,31 @@ mod tests {
                 let result = obs.request(ObsCommand::SetScene(scene.into())).await;
                 assert_eq!(result, Err(ObsError::Failed("***".into())), "{scene}");
             }
+        }
+
+        #[tokio::test]
+        async fn input_lifecycle_refreshes_mute_state() {
+            let (fake, obs) = connected().await;
+            fake.set_input("Mic", None);
+            fake.set_input("Mic 2", Some(true));
+            fake.event("InputNameChanged", json!({"oldInputName": "Mic", "inputName": "Mic 2"}));
+            wait_state(&obs, |s| s.is_some_and(|s| !s.inputs_muted.contains_key("Mic"))).await;
+
+            fake.set_input("Mic", Some(false));
+            fake.event("InputCreated", json!({"inputName": "Mic"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.inputs_muted.get("Mic") == Some(&false))).await;
+
+            fake.set_input("Mic", None);
+            fake.event("InputRemoved", json!({"inputName": "Mic"}));
+            wait_state(&obs, |s| s.is_some_and(|s| !s.inputs_muted.contains_key("Mic"))).await;
+
+            // A muted source renamed onto the configured name lights it again.
+            fake.set_input("Mic 2", None);
+            fake.set_input("Mic", Some(true));
+            fake.event("InputNameChanged", json!({"oldInputName": "Mic 2", "inputName": "Mic"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.inputs_muted.get("Mic") == Some(&true))).await;
+            // Names nobody configured are never queried.
+            assert!(!fake.requests().iter().any(|r| r["requestData"]["inputName"] == "Mic 2"));
         }
 
         #[tokio::test]
