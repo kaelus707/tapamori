@@ -227,7 +227,9 @@ async function save() {
   if (status === 200) {
     rev = data.rev;
     dirty = edits !== sent;
-    showBar(data.restart ? "Restart Tapamori to use the new port" : "", "info");
+    // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
+    const notes = [data.warning, data.restart && "Restart Tapamori to use the new port"].filter(Boolean);
+    showBar(notes.join(" "), data.warning ? "error" : "info");
   } else {
     errorBar(status, data, status === 409);
   }
@@ -249,7 +251,8 @@ function render() {
   $("editor").hidden = !cfg;
   renderTop();
   renderPages();
-  renderGrid();
+  // A pressed key may still become a drag and needs its element; endDrag redraws the grid on release.
+  if (drag) drag.redraw = true; else renderGrid();
   renderForm();
 }
 
@@ -428,7 +431,7 @@ async function uploadImage(file) {
   if (status !== 200 || !data || typeof data.name !== "string") return errorBar(status, data, false);
   showBar("");
   // The button that started the upload, even if another one is selected now, while it is still in the draft.
-  if (k && cfg.pages.some((pg) => pg.buttons.includes(k))) { k.image = data.name; changed(); }
+  if (k && cfg && cfg.pages.some((pg) => pg.buttons.includes(k))) { k.image = data.name; changed(); }
 }
 
 /** The image picker: one tile per file in images\. */
@@ -577,6 +580,7 @@ function wireDrag() {
 function endDrag(drop) {
   const d = drag;
   drag = null;
+  if (d && d.redraw) renderGrid();
   if (!d || !d.on) return;
   if (d.ghost) d.ghost.remove();
   if (d.mark) d.mark.remove();
