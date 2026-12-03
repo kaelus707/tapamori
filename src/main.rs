@@ -125,12 +125,16 @@ async fn start(dir: &Path) -> Result<(), String> {
         logln!("{warning}");
     }
 
+    // Sender stays alive for the server's lifetime; Task 8 hands it to the audio poller.
+    let (_live_tx, live_rx) = tokio::sync::watch::channel(audio::LiveState::default());
     let state = Arc::new(AppState {
         config_path,
         deck: Mutex::new(deck),
         pairing: Mutex::new(pairing),
         runner: Arc::new(actions::run),
         last_error: Mutex::new(last_error),
+        port,
+        live: live_rx,
     });
 
     println!("Tapamori v{}", env!("CARGO_PKG_VERSION"));

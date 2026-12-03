@@ -1,4 +1,7 @@
-use qrcode::{render::unicode::Dense1x2, QrCode};
+use qrcode::{
+    render::{svg, unicode::Dense1x2},
+    QrCode,
+};
 use std::{
     collections::HashSet,
     net::{IpAddr, Ipv4Addr},
@@ -68,6 +71,16 @@ pub fn qr_text(url: &str) -> String {
         .build()
 }
 
+/// Inline SVG (no XML prolog) with black modules on white for reliable scanning.
+pub fn qr_svg(url: &str) -> String {
+    let svg = QrCode::new(url)
+        .expect("LAN URL fits in a QR code")
+        .render::<svg::Color>()
+        .min_dimensions(240, 240)
+        .build();
+    svg[svg.find("<svg").unwrap_or(0)..].to_owned()
+}
+
 #[cfg(windows)]
 pub fn read_key() -> char {
     extern "C" {
@@ -100,6 +113,12 @@ mod tests {
         let q = qr_text("http://192.168.1.20:7878");
         assert!(q.lines().count() > 10);
         assert!(q.contains('\u{2588}') || q.contains('\u{2580}') || q.contains('\u{2584}'));
+    }
+
+    #[test]
+    fn qr_svg_is_inline_svg() {
+        let svg = qr_svg("http://192.168.1.20:7878");
+        assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"));
     }
 
     #[test]

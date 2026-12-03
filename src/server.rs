@@ -1,5 +1,6 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::config::{self, Action, Deck};
+use crate::console::{lan_urls, qr_svg};
 use crate::pairing::{PairResult, Pairing};
 use axum::{
     extract::{ConnectInfo, FromRequest, Request, State},
@@ -26,6 +27,10 @@ pub struct AppState {
     pub runner: Runner,
     /// Last config error printed, so reloads do not repeat the same console line.
     pub last_error: Mutex<Option<String>>,
+    /// Listening port; `/connect` only answers a `Host` naming it.
+    pub port: u16,
+    #[allow(dead_code)] // read by the live WebSocket (Task 7)
+    pub live: tokio::sync::watch::Receiver<crate::audio::LiveState>,
 }
 
 type Shared = Arc<AppState>;
@@ -125,6 +130,8 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct PressReq {
     id: usize,
+    /// Slider position; only a `volume` button takes it, and it must be an integer 0-100.
+    value: Option<serde_json::Value>,
 }
 
 async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -> Response {
@@ -156,6 +163,24 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         };
         (button.label.clone(), button.action.clone())
     };
+    let action = match (action, req.value) {
+        (Action::Volume { .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
+            Some(level) => Action::Volume { level: Some(level as u8) },
+            None => {
+                logln!("[press] rejected: invalid value {value} for {label}");
+                return err(StatusCode::BAD_REQUEST, "Value must be a whole number from 0 to 100");
+            }
+        },
+        (Action::Volume { .. }, None) => {
+            logln!("[press] rejected: missing value for {label}");
+            return err(StatusCode::BAD_REQUEST, "Missing value");
+        }
+        (action, None) => action,
+        (_, Some(_)) => {
+            logln!("[press] rejected: value for {label}");
+            return err(StatusCode::BAD_REQUEST, "This button takes no value");
+        }
+    };
     logln!("[press] {label}");
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
@@ -171,6 +196,48 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
     }
 }
 
+/// Local connect page with the pairing code: only for this PC, so loopback peer and loopback Host (blocks DNS rebinding).
+async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let port = st.port;
+    let host_ok = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| {
+        [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")]
+            .iter()
+            .any(|allowed| h.eq_ignore_ascii_case(allowed))
+    });
+    if !addr.ip().is_loopback() || !host_ok {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let code = st.pairing.lock().unwrap().code().to_owned();
+    let urls = lan_urls(port);
+    let address = match urls.first() {
+        Some(first) => format!(
+            "<div class=\"qr\">{}</div><ul>{}</ul><ol><li>Scan with the iPad camera, then enter the code</li><li>iPad and PC must be on the same network</li></ol>",
+            qr_svg(first),
+            urls.iter().map(|u| format!("<li>{u}</li>")).collect::<String>()
+        ),
+        None => "<p class=\"warn\">No network found. Connect this PC to your local network.</p>".to_owned(),
+    };
+    let html = format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tapamori: connect</title><style>
+:root {{ color-scheme: dark; }}
+body {{ margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0b0c0e; color: #e8eaed; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }}
+main {{ width: 100%; max-width: 360px; padding: 32px 16px; text-align: center; }}
+h1 {{ margin: 0; font-size: 20px; font-weight: 600; }}
+.ver {{ color: #9aa0a8; font-size: 13px; }}
+.qr {{ margin: 24px auto 16px; width: 240px; max-width: 100%; padding: 12px; background: #fff; border-radius: 14px; box-sizing: border-box; }}
+.qr svg {{ display: block; width: 100%; height: auto; }}
+ul {{ list-style: none; margin: 0 0 24px; padding: 0; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }}
+ul li:first-child {{ color: #7fb4ff; }}
+.label {{ color: #9aa0a8; font-size: 13px; margin: 0; }}
+.code {{ margin: 4px 0 24px; font-size: 48px; font-weight: 600; letter-spacing: .2em; font-variant-numeric: tabular-nums; }}
+ol {{ text-align: left; color: #9aa0a8; padding-left: 20px; margin: 0 0 24px; }}
+.warn {{ color: #ff5d5d; margin: 24px 0; }}
+</style></head><body><main><h1>Tapamori</h1><div class="ver">v{version}</div>{address}<p class="label">Pairing code</p><div class="code">{code}</div></main></body></html>"#,
+        version = env!("CARGO_PKG_VERSION"),
+    );
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], html).into_response()
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(|| async { asset("text/html; charset=utf-8", include_bytes!("../web/index.html")) }))
@@ -180,6 +247,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/pair", post(pair))
         .route("/api/deck", get(get_deck))
         .route("/api/press", post(press))
+        .route("/connect", get(connect))
         .with_state(state)
 }
 
@@ -220,6 +288,8 @@ mod tests {
             pairing: Mutex::new(pairing),
             runner,
             last_error: Mutex::new(None),
+            port: 7878,
+            live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
         });
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         Fx { app, state, calls, cfg }
@@ -314,6 +384,8 @@ mod tests {
             pairing: Mutex::new(Pairing::load_or_create(&f.cfg.with_file_name("s2.json")).unwrap().0),
             runner,
             last_error: Mutex::new(None),
+            port: 7878,
+            live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -499,6 +571,88 @@ mod tests {
         f.state.pairing.lock().unwrap().new_code().unwrap();
         let (s, _, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    fn button_id(f: &Fx, action: &Action) -> usize {
+        f.state.deck.lock().unwrap().buttons.iter().position(|b| &b.action == action).unwrap()
+    }
+
+    #[tokio::test]
+    async fn press_volume_with_value_runs_runner_with_level() {
+        let f = fx();
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let id = button_id(&f, &Action::Volume { level: None });
+        let (s, v, _) = press_with_revision(&f, Some(&t), &json!({ "id": id, "value": 42 }).to_string(), &rev).await;
+        assert_eq!((s, &v["ok"]), (StatusCode::OK, &json!(true)));
+        assert_eq!(*f.calls.lock().unwrap(), [Action::Volume { level: Some(42) }]);
+    }
+
+    #[tokio::test]
+    async fn press_value_rules_give_400() {
+        let f = fx();
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let volume = button_id(&f, &Action::Volume { level: None });
+        let mute = button_id(&f, &Action::Mute);
+        let bodies = [
+            json!({ "id": volume }),
+            json!({ "id": volume, "value": 101 }),
+            json!({ "id": volume, "value": -1 }),
+            json!({ "id": volume, "value": 4.5 }),
+            json!({ "id": volume, "value": "42" }),
+            json!({ "id": volume, "value": null }),
+            json!({ "id": mute, "value": 42 }),
+        ];
+        for body in bodies {
+            let (s, v, _) = press_with_revision(&f, Some(&t), &body.to_string(), &rev).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+            assert!(v["error"].is_string(), "{body}");
+        }
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    async fn get_connect(app: &Router, host: &str) -> (StatusCode, Option<String>, String) {
+        let req = Request::builder().uri("/connect").header("host", host).body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let cache = res.headers().get("cache-control").map(|v| v.to_str().unwrap().to_owned());
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, cache, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn connect_serves_code_to_loopback() {
+        let f = fx();
+        let port = f.state.port;
+        let code = f.state.pairing.lock().unwrap().code().to_owned();
+        let (s, cache, body) = get_connect(&f.app, &format!("127.0.0.1:{port}")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert!(body.contains(&code));
+        assert!(body.contains("<svg"));
+        for host in [format!("LOCALHOST:{port}"), format!("[::1]:{port}")] {
+            let (s, _, _) = get_connect(&f.app, &host).await;
+            assert_eq!(s, StatusCode::OK, "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_rejects_foreign_host_and_remote_peer() {
+        let f = fx();
+        let port = f.state.port;
+        let code = f.state.pairing.lock().unwrap().code().to_owned();
+        let remote = router(f.state.clone()).layer(MockConnectInfo(SocketAddr::from(([192, 168, 1, 5], 5555))));
+        for (app, host) in [
+            (&f.app, format!("evil.example:{port}")),
+            (&remote, format!("localhost:{port}")),
+            (&f.app, "localhost:1".to_owned()),
+            (&f.app, "localhost".to_owned()),
+        ] {
+            let (s, _, body) = get_connect(app, &host).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{host}");
+            assert!(!body.contains(&code), "{host}");
+        }
     }
 
     #[tokio::test]
