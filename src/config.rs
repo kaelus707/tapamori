@@ -413,7 +413,9 @@ fn check_url(
     wrong_prefix: &str,
 ) -> Result<(), String> {
     let value = url.get_ref();
-    if value.contains('@') {
+    // Only the authority can hold a login; `@` in a path or query is allowed.
+    let after_scheme = value.split_once("://").map_or(value.as_str(), |(_, rest)| rest);
+    if after_scheme.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@')) {
         return Err(line_error(
             src,
             url.span(),
@@ -1290,6 +1292,23 @@ url = 'http://x'
     }
 
     #[test]
+    fn default_integration_samples_parse_when_uncommented() {
+        let mut on = false;
+        let src: String = DEFAULT_TOML
+            .lines()
+            .map(|line| {
+                on = line == "# [obs]" || (on && line.starts_with('#'));
+                let line = if on { line.trim_start_matches('#').trim_start() } else { line };
+                format!("{line}
+")
+            })
+            .collect();
+        let d = parse(&src).unwrap();
+        assert_eq!((d.port, d.pages.len()), (7878, 2));
+        assert!(d.obs.is_some() && d.adguard.is_some());
+    }
+
+    #[test]
     fn default_deck_parses() {
         let d = parse(DEFAULT_TOML).unwrap();
         assert_eq!(d.port, 7878);
@@ -1606,12 +1625,24 @@ action='lock'
             ("obs", "wss://user:geheim@host:1/x", "user name or password"),
             ("adguard", "http://user:geheim@host:1", "user name or password"),
             ("adguard", "user:geheim@host:1", "user name or password"),
+            ("adguard", "http://user:geheim@host:1/agh@home", "user name or password"),
         ];
         for (section, url, needle) in cases {
             let e = parse(&format!("port = 7878\n\n[{section}]\nurl = \"{url}\"\n")).unwrap_err();
             assert!(e.starts_with("line 4: "), "{e}");
             assert!(e.contains(needle), "{e}");
             assert!(!e.contains("geheim"), "password leaked: {e}");
+        }
+        // `@` outside the authority is part of a path or query, not a login.
+        for (section, url) in [
+            ("obs", "ws://host:4455/x@y"),
+            ("adguard", "http://host/adguard@home"),
+            ("adguard", "http://host?u=a@b"),
+            ("adguard", "http://host#a@b"),
+        ] {
+            parse(&format!("[{section}]
+url = \"{url}\"
+")).unwrap();
         }
     }
 
@@ -1621,11 +1652,11 @@ action='lock'
             ("[obs]\nurl = \"wss://sekr3t:1\"\n", "sekr3t"),
             ("[obs]\nurl = \"http://sekr3t\"\n", "sekr3t"),
             ("[obs]\nurl = \"sekr3t\"\n", "sekr3t"),
-            ("[obs]\nurl = \"ws://host/x@sekr3t\"\n", "sekr3t"),
+            ("[obs]\nurl = \"ws://sekr3t@host/x\"\n", "sekr3t"),
             ("[obs]\nurl = \"wss://user:sekr3t@host\"\n", "sekr3t"),
             ("[adguard]\nurl = \"https://sekr3t\"\n", "sekr3t"),
             ("[adguard]\nurl = \"sekr3t:3000\"\n", "sekr3t"),
-            ("[adguard]\nurl = \"http://host/?u=me@sekr3t\"\n", "sekr3t"),
+            ("[adguard]\nurl = \"http://me:sekr3t@host/?u=me@x\"\n", "sekr3t"),
             ("[adguard]\nurl = \"user:sekr3t@host\"\n", "sekr3t"),
             // Deserialization errors inside the sections.
             ("[obs]\npassword = 987654\n", "987654"),
