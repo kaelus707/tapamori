@@ -63,7 +63,7 @@ Pages are on the left, the buttons of the chosen page in the middle, and the for
 
 Nothing changes on disk until you save. After saving, reload the page on the iPad.
 
-Saving rewrites `tapamori.toml` **without its comments** and keeps the previous file as `tapamori.toml.bak`. If the file changed on disk after the editor loaded it, for example by a hand edit, the editor refuses to save until you reload. Reloading drops your unsaved edits.
+Saving rewrites `tapamori.toml` **without its comments** and keeps the previous file as `tapamori.toml.bak`. If Windows cannot replace `.bak` (for example because it is open in another program), the previous file is kept as `tapamori.toml.bak.new` instead and the editor shows a warning. If the file changed on disk after the editor loaded it, for example by a hand edit, the editor refuses to save until you reload. Reloading drops your unsaved edits.
 
 ### Images
 
