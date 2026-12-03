@@ -1,1 +1,294 @@
-/* placeholder */
+/*
+  Tapamori art direction
+
+  Scene: an iPad propped beside a PC on a desk, often in a dim room, glanced
+  at mid-game or mid-stream and hit without looking long. Dark is earned by
+  the room, not the category.
+
+  Thesis: a bank of matte hardware keys, not a web page of cards. The surface
+  recedes; a key lights from its edge only when it does something.
+
+  Color (restrained): near-black field #0b0c0e, key faces a shade lifted
+  (#16181c to #111316, a faint top-down falloff like a moulded keycap),
+  hairline #2a2e35. One default accent, pale ice #7fb4ff; a button's own
+  `color` replaces it. The accent shows as a thin full edge at half strength
+  and only goes to full strength while pressed. State colors: ok #3ddc84,
+  error #ff5d5d. No glows, no gradients on text, no glass.
+
+  Type: system stack only (SF Pro on iPad). Labels 600, sentence case as the
+  user wrote them, never tracked caps. Icons are the user's emoji or short
+  text, sized from the key (JS sets --icon). Pairing digits use tabular
+  numerals with wide tracking.
+
+  Compatibility floor: iPadOS 13 (first Safari with Pointer Events), so no
+  `inset`, flex `gap` or color-mix.
+
+  Space: 12px gutters on iPad, 8px on phones, safe-area insets on every edge.
+  Keys fill the screen when the rows fit, otherwise keep a 96px floor and
+  scroll vertically. Radius 18px (14px on phones).
+
+  Motion: one moment. Press = the key brightens and its face takes an accent
+  wash within 60ms (never a transform: the layout rect must stay the hit area
+  for the release-inside check); release resolves to ok green (700ms) or error red
+  (1400ms) and fades out over 400ms. Toast slides up 8px. Reduced motion keeps
+  the color states and drops movement.
+*/
+
+:root {
+  --bg: #0b0c0e;
+  --key-top: #16181c;
+  --key-bottom: #111316;
+  --line: #2a2e35;
+  --text: #e8eaed;
+  --muted: #9aa0a8;
+  --accent-default: #7fb4ff;
+  --ok: #3ddc84;
+  --err: #ff5d5d;
+  --gap: 12px;
+  --radius: 18px;
+  --key-min: 96px;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+  overscroll-behavior: none;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  top: 0; right: 0; bottom: 0; left: 0;
+}
+
+[hidden] { display: none !important; }
+
+::selection { background: var(--accent-default); color: var(--bg); }
+
+:focus-visible { outline: 2px solid var(--accent-default); outline-offset: 2px; }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+/* Config error bar */
+.bar {
+  flex: none;
+  padding: calc(env(safe-area-inset-top) + 10px) calc(env(safe-area-inset-right) + 16px) 10px calc(env(safe-area-inset-left) + 16px);
+  background: #2a1214;
+  border-bottom: 1px solid #5c2328;
+  color: #ffd2d2;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.bar::before { content: "Config error: "; font-weight: 600; color: var(--err); }
+
+/* Deck */
+.deck {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: calc(env(safe-area-inset-top) + var(--gap)) calc(env(safe-area-inset-right) + var(--gap)) calc(env(safe-area-inset-bottom) + var(--gap)) calc(env(safe-area-inset-left) + var(--gap));
+  scrollbar-width: none;
+}
+.deck::-webkit-scrollbar { display: none; }
+.bar:not([hidden]) + .deck { padding-top: var(--gap); }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 5), minmax(0, 1fr));
+  grid-auto-rows: var(--row, var(--key-min));
+  gap: var(--gap);
+}
+
+.key {
+  --accent: var(--accent-default);
+  --state: var(--accent);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 10px 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: linear-gradient(var(--key-top), var(--key-bottom));
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  isolation: isolate;
+}
+/* Edge and wash are layers so any #rgb/#rrggbb accent gets alpha without color-mix (old iPadOS). */
+.key::before, .key::after {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: opacity .4s ease-out, border-color .4s ease-out, background-color .4s ease-out;
+}
+.key > * { position: relative; z-index: 1; } /* content stays above the wash */
+.key::before { border: 1px solid var(--state); opacity: .5; }
+.key::after { background: var(--state); opacity: 0; }
+
+@media (hover: hover) { .key:hover::before { opacity: .8; } }
+.key.is-down { filter: brightness(1.25); }
+.key.is-down::before { opacity: 1; transition-duration: .06s; }
+.key.is-down::after { opacity: .2; transition-duration: .06s; }
+.key.is-ok { --state: var(--ok); }
+.key.is-err { --state: var(--err); }
+.key.is-ok::before, .key.is-err::before { opacity: 1; transition-duration: .1s; }
+.key.is-ok::after, .key.is-err::after { opacity: .16; transition-duration: .1s; }
+
+.icon {
+  font-size: var(--icon, 40px);
+  line-height: 1.1;
+  font-weight: 700;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.icon.is-text { font-size: calc(var(--icon, 40px) * .6); letter-spacing: -.01em; }
+.label {
+  max-width: 100%;
+  margin-top: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  text-align: center;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.key.is-down .label, .key.is-ok .label, .key.is-err .label { color: var(--text); }
+
+.empty {
+  max-width: 36ch;
+  margin: 18vh auto 0;
+  color: var(--muted);
+  text-align: center;
+}
+code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--text); }
+
+/* Pairing */
+.pair {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: calc(env(safe-area-inset-top) + 24px) calc(env(safe-area-inset-right) + 24px) calc(env(safe-area-inset-bottom) + 24px) calc(env(safe-area-inset-left) + 24px);
+  text-align: center;
+}
+.pair-mark { display: block; margin: 0 0 20px; border-radius: 13px; }
+.pair-title { margin: 0 0 8px; font-size: 26px; font-weight: 700; letter-spacing: -.01em; }
+.pair-hint { margin: 0 0 28px; max-width: 32ch; color: var(--muted); }
+.code {
+  width: min(100%, 320px);
+  height: 72px;
+  padding: 0 0 0 .3em; /* nudges digits to optical center despite the trailing letter-spacing */
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--key-bottom);
+  color: var(--text);
+  caret-color: var(--accent-default);
+  font: 600 34px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .5em;
+  text-align: center;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.code::placeholder { color: #4a4f57; }
+.code:focus { outline: none; border-color: var(--accent-default); }
+.pair-msg { min-height: 1.35em; margin: 14px 0; color: var(--err); font-size: 15px; }
+.pair-go {
+  min-width: 160px;
+  height: 52px;
+  border: 1px solid var(--accent-default);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--accent-default);
+  font: 600 17px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+.pair-go:active { background: #7fb4ff22; }
+.pair-go:disabled { opacity: .45; }
+
+/* Offline overlay */
+.offline {
+  position: fixed;
+  top: 0; right: 0; bottom: 0; left: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(11, 12, 14, .86);
+}
+.offline p {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 14px 22px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--key-top);
+  font-size: 17px;
+  font-weight: 600;
+}
+.pulse { margin-right: 12px; width: 10px; height: 10px; border-radius: 50%; background: var(--err); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+
+/* Toast */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 20px);
+  z-index: 20;
+  max-width: min(560px, calc(100% - 32px));
+  padding: 12px 18px;
+  border: 1px solid #5c2328;
+  border-radius: 14px;
+  background: #2a1214;
+  color: #ffd2d2;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
+  opacity: 0;
+  transform: translate(-50%, 8px);
+  transition: opacity .2s ease-out, transform .2s cubic-bezier(.2, .8, .2, 1);
+  pointer-events: none;
+}
+.toast.is-shown { opacity: 1; transform: translate(-50%, 0); }
+
+@media (max-width: 600px) {
+  :root { --gap: 8px; --radius: 14px; --key-min: 88px; }
+  .key { padding: 8px 3px; }
+  .label { font-size: 11px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast, .toast.is-shown { transform: translate(-50%, 0); }
+  .pulse { animation: none; }
+}
