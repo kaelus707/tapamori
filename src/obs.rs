@@ -548,8 +548,10 @@ impl Requests {
         let error = request_error(d);
         match pending {
             Pending::Command(response) => {
-                let _ =
-                    response.send(error.map_or(Ok(()), |comment| Err(ObsError::Failed(comment))));
+                // The comment reaches the log and the paired device.
+                let _ = response.send(error.map_or(Ok(()), |comment| {
+                    Err(ObsError::Failed(redact(&comment, secrets).to_owned()))
+                }));
             }
             Pending::Query(query) => {
                 if let Some(comment) = error {
@@ -1225,6 +1227,19 @@ mod tests {
             assert!(
                 matches!(result, Err(ObsError::Failed(comment)) if comment.contains("Gibt es nicht"))
             );
+        }
+
+        #[tokio::test]
+        async fn obs_error_comment_never_echoes_auth_values() {
+            let fake = fake::start("127.0.0.1:0", Some("secret")).await;
+            let obs = spawn_with(Timing::FAST);
+            obs.configure(Some(settings(&fake, Some("secret"), &[])));
+            wait_state(&obs, |s| s.is_some()).await;
+            let echo = format!("x {} y", auth_string("secret", "salt", "challenge"));
+            for scene in ["a secret b", "salt", "challenge", echo.as_str()] {
+                let result = obs.request(ObsCommand::SetScene(scene.into())).await;
+                assert_eq!(result, Err(ObsError::Failed("***".into())), "{scene}");
+            }
         }
 
         #[tokio::test]
