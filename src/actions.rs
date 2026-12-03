@@ -66,7 +66,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::VolumeUp => tap_media_key(VK_VOLUME_UP),
         Action::VolumeDown => tap_media_key(VK_VOLUME_DOWN),
         Action::Mute => tap_media_key(VK_VOLUME_MUTE),
-        Action::PlayPause => tap_media_key(VK_MEDIA_PLAY_PAUSE),
+        Action::PlayPause | Action::NowPlaying => tap_media_key(VK_MEDIA_PLAY_PAUSE),
         Action::Next => tap_media_key(VK_MEDIA_NEXT_TRACK),
         Action::Previous => tap_media_key(VK_MEDIA_PREV_TRACK),
         Action::Volume { level: Some(level) } => audio::set_volume(*level),
@@ -105,6 +105,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::Url { url } => shell_open(url, None)
             .map_err(|reason| format!("Could not open the link ({reason})")),
         Action::Multi { .. } => Err("macros are run by the server".into()),
+        Action::Stat { .. } => Err("Display tiles do nothing".into()),
         Action::Lock => unsafe { LockWorkStation() }
             .map_err(|error| format!("could not lock workstation: {error}")),
     }
