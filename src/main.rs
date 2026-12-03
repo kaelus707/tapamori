@@ -1,10 +1,12 @@
 mod actions;
 mod audio;
+mod autostart;
 mod config;
 mod console;
 mod keys;
 mod pairing;
 mod server;
+mod tray;
 
 use std::{
     fs,
