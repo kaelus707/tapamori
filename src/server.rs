@@ -107,13 +107,23 @@ fn image_ref(images_dir: &Path, name: &str) -> Option<String> {
     images::version(images_dir, name).map(|v| format!("{name}?v={v}"))
 }
 
+/// One `image_ref` per button in id order: a single snapshot of the image versions.
+fn image_refs(deck: &Deck, images_dir: &Path) -> Vec<Option<String>> {
+    deck.buttons().map(|b| image_ref(images_dir, b.image.as_deref()?)).collect()
+}
+
 /// Covers the image versions too, so a press against a deck showing an old picture is rejected.
-fn deck_revision(deck: &Deck, images_dir: &Path) -> String {
+/// Takes the refs the response sends, so a file replaced mid-request cannot split URL and rev.
+fn revision_with(deck: &Deck, refs: &[Option<String>]) -> String {
     let mut text = format!("{deck:?}");
-    for image in deck.buttons().filter_map(|b| image_ref(images_dir, b.image.as_deref()?)) {
-        text.push_str(&image);
+    for image in refs.iter().flatten() {
+        text.push_str(image);
     }
     fnv_hex(text.as_bytes())
+}
+
+fn deck_revision(deck: &Deck, images_dir: &Path) -> String {
+    revision_with(deck, &image_refs(deck, images_dir))
 }
 
 async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
@@ -140,6 +150,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
             Some(e)
         }
     };
+    let refs = image_refs(&deck, &st.images_dir);
     let mut id = 0;
     let pages: Vec<_> = deck
         .pages
@@ -159,8 +170,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Page { .. } => Some("page"),
                         _ => None,
                     };
-                    let image = b.image.as_deref().and_then(|name| image_ref(&st.images_dir, name));
-                    let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "image": image, "color": b.color, "repeat": b.repeat, "kind": kind });
+                    let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
                     if let Action::Page { page } = b.action {
                         button["page"] = json!(page);
                     }
@@ -175,7 +185,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
     Json(json!({
         "pages": pages,
         "error": error,
-        "rev": deck_revision(&deck, &st.images_dir),
+        "rev": revision_with(&deck, &refs),
     }))
     .into_response()
 }
@@ -1513,6 +1523,19 @@ mod tests {
         }
         assert_eq!(buttons[1]["image"], Value::Null);
         assert_eq!(buttons[2]["image"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn deck_rev_matches_the_image_urls_it_sends() {
+        let f = fx_images();
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let sent: Vec<Option<String>> = all_buttons(&v).iter().map(|b| b["image"].as_str().map(str::to_owned)).collect();
+        let deck = f.state.deck.lock().unwrap().clone();
+        assert_eq!(v["rev"], revision_with(&deck, &sent));
+        assert_eq!(revision_with(&deck, &sent), deck_revision(&deck, &f.state.images_dir));
+        let other: Vec<_> = sent.iter().map(|r| r.as_ref().map(|r| format!("{r}0"))).collect();
+        assert_ne!(revision_with(&deck, &other), revision_with(&deck, &sent));
     }
 
     #[tokio::test]
