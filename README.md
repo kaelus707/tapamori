@@ -37,7 +37,7 @@ If the PC goes away, the iPad shows "PC offline – reconnecting…" and reconne
 
 Buttons live in `tapamori.toml` next to the EXE. Edit it with any text editor. Then reload the page on the iPad. You don't need to restart. Only a change of `port` needs a restart.
 
-If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. Unknown fields are rejected, so a typo is reported instead of ignored.
+If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. If the file is already invalid at first start, Tapamori still starts, with an empty deck, and the error bar names the error. Unknown fields are rejected, so a typo is reported instead of ignored.
 
 ### Top-level fields
 
@@ -108,11 +108,11 @@ Examples: `win+d`, `ctrl+shift+esc`, `alt+f4`.
 - The connection is plain HTTP and not encrypted. Use it only on a network you trust, such as your home network.
 - Hotkeys do not reach windows that run as administrator, unless Tapamori runs as administrator too.
 - Safari's Wake Lock needs HTTPS, so the iPad can still go to sleep. Turn off Auto-Lock in the iPad settings while you use Tapamori.
-- Only Safari on iPadOS has been tested.
+- Safari on iPadOS is the supported client. Other browsers may work but are not supported.
 
 ## Privacy
 
-`tapamori.toml` is safe to share. `tapamori-state.json` holds the tokens of your paired devices, so never share it.
+`tapamori.toml` holds no pairing secrets, but its `target` and `args` values may contain private paths or URLs, so check it before sharing. `tapamori-state.json` holds the pairing code and device keys. Never share it.
 
 ## License
 
