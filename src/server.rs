@@ -484,20 +484,25 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
     };
     // The deck lock also serializes saves; save_with_backup uses fixed temp names. No await below.
     let mut deck = st.deck.lock().unwrap();
-    match config::save_with_backup(&st.config_path, &toml, |current| fnv_hex(current) == req.rev) {
-        Ok(true) => {}
-        Ok(false) => return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor"),
+    let warning = match config::save_with_backup(&st.config_path, &toml, |current| fnv_hex(current) == req.rev) {
+        Ok(config::Saved::Done) => None,
+        Ok(config::Saved::BackupAt(kept)) => {
+            let kept = kept.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            logln!("[editor] could not replace tapamori.toml.bak; the previous file is kept as {kept}");
+            Some(format!("Saved, but tapamori.toml.bak could not be replaced. The previous file is kept as {kept}."))
+        }
+        Ok(config::Saved::Conflict) => return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor"),
         Err(e) => {
             let message = format!("Could not save tapamori.toml: {e}");
             logln!("[editor] {message}");
             return err(StatusCode::INTERNAL_SERVER_ERROR, &message);
         }
-    }
+    };
     let restart = new.port != st.config_port;
     *deck = new;
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
-    Json(json!({ "rev": fnv_hex(toml.as_bytes()), "restart": restart })).into_response()
+    Json(json!({ "rev": fnv_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
 }
 
 /// Image bytes typed from their first bytes, never by name, and never sniffed by the browser.
@@ -1317,6 +1322,34 @@ mod tests {
         assert_eq!(r, json!({ "error": "tapamori.toml changed on disk; reload the editor" }));
         assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), by_hand);
         assert!(!bak(&f).exists());
+    }
+
+    #[tokio::test]
+    async fn editor_put_after_the_file_was_deleted_is_409() {
+        let f = fx();
+        let config = get_config(&f).await["config"].clone();
+        std::fs::write(&f.cfg, "").unwrap();
+        let empty = get_config(&f).await;
+        std::fs::remove_file(&f.cfg).unwrap();
+        let (s, r) = put_config(&f, &empty["rev"], &config).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(r, json!({ "error": "tapamori.toml changed on disk; reload the editor" }));
+        assert!(!f.cfg.exists());
+    }
+
+    #[tokio::test]
+    async fn editor_put_keeps_the_previous_file_when_the_backup_cannot_be_replaced() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        std::fs::create_dir(bak(&f)).unwrap();
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        let warning = r["warning"].as_str().unwrap();
+        assert!(warning.contains("tapamori.toml.bak.new"), "{warning}");
+        assert!(std::fs::read_to_string(&f.cfg).unwrap().contains("Files"));
+        assert_eq!(std::fs::read_to_string(f.cfg.with_extension("toml.bak.new")).unwrap(), config::DEFAULT_TOML);
     }
 
     #[tokio::test]
