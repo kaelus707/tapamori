@@ -3,7 +3,10 @@ use crate::config::{self, Action, Deck};
 use crate::console::{lan_urls, qr_svg};
 use crate::pairing::{PairResult, Pairing};
 use axum::{
-    extract::{ConnectInfo, FromRequest, Request, State},
+    extract::{
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+        ConnectInfo, FromRequest, Request, State,
+    },
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -15,7 +18,7 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub type Runner = Arc<dyn Fn(&Action) -> Result<(), String> + Send + Sync>;
@@ -29,7 +32,6 @@ pub struct AppState {
     pub last_error: Mutex<Option<String>>,
     /// Listening port; `/connect` only answers a `Host` naming it.
     pub port: u16,
-    #[allow(dead_code)] // read by the live WebSocket (Task 7)
     pub live: tokio::sync::watch::Receiver<crate::audio::LiveState>,
 }
 
@@ -39,14 +41,16 @@ fn err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
+fn token_ok(state: &Shared, t: &str) -> bool {
+    t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && state.pairing.lock().unwrap().is_valid(t)
+}
+
 fn authorized(state: &Shared, headers: &HeaderMap) -> bool {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| {
-            t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && state.pairing.lock().unwrap().is_valid(t)
-        })
+        .is_some_and(|t| token_ok(state, t))
 }
 
 fn asset(ct: &'static str, body: &'static [u8]) -> Response {
@@ -202,6 +206,65 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
     }
 }
 
+/// How long a live client has to send its token.
+#[cfg(not(test))]
+const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_millis(200);
+/// A live socket rechecks its token at least this often, so a new pairing code closes idle sockets too.
+const LIVE_RECHECK: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize)]
+struct TokenMsg {
+    token: String,
+}
+
+async fn live(State(st): State<Shared>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| live_socket(st, socket))
+}
+
+/// Live state push: first message is `{"token"}`, then the state now and on every change while the token stays valid.
+async fn live_socket(st: Shared, mut socket: WebSocket) {
+    let token = match tokio::time::timeout(LIVE_TOKEN_TIMEOUT, socket.recv()).await {
+        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<TokenMsg>(&text).ok().map(|m| m.token),
+        _ => None,
+    };
+    let Some(token) = token.filter(|t| token_ok(&st, t)) else {
+        return not_paired(socket).await;
+    };
+    let mut live = st.live.clone();
+    let mut recheck = tokio::time::interval(LIVE_RECHECK);
+    let mut send_state = true;
+    loop {
+        if !token_ok(&st, &token) {
+            return not_paired(socket).await;
+        }
+        if send_state {
+            let state = *live.borrow_and_update();
+            if socket.send(Message::Text(json!(state).to_string().into())).await.is_err() {
+                return;
+            }
+        }
+        tokio::select! {
+            changed = live.changed() => {
+                if changed.is_err() {
+                    return; // poller gone; the client reconnects
+                }
+                send_state = true;
+            }
+            _ = recheck.tick() => send_state = false,
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(_)) => send_state = false,
+            },
+        }
+    }
+}
+
+async fn not_paired(mut socket: WebSocket) {
+    let _ = socket.send(Message::Close(Some(CloseFrame { code: 4001, reason: "Not paired".into() }))).await;
+}
+
 /// Local connect page with the pairing code: only for this PC, so loopback peer and loopback Host (blocks DNS rebinding).
 async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
     let port = st.port;
@@ -258,6 +321,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/deck", get(get_deck))
         .route("/api/press", post(press))
         .route("/connect", get(connect))
+        .route("/api/live", get(live))
         .with_state(state)
 }
 
@@ -278,6 +342,7 @@ mod tests {
         state: Arc<AppState>,
         calls: Arc<Mutex<Vec<Action>>>,
         cfg: PathBuf,
+        live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
     }
 
     fn fx_with(toml: &str, deck: Deck) -> Fx {
@@ -292,6 +357,7 @@ mod tests {
             rec.lock().unwrap().push(a.clone());
             Ok(())
         });
+        let (live_tx, live) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
             deck: Mutex::new(deck),
@@ -299,10 +365,10 @@ mod tests {
             runner,
             last_error: Mutex::new(None),
             port: 7878,
-            live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
+            live,
         });
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, cfg }
+        Fx { app, state, calls, cfg, live_tx }
     }
 
     fn fx() -> Fx {
@@ -699,5 +765,97 @@ mod tests {
         assert_eq!(r.headers()["content-type"], "image/png");
         let (_, _, r) = call(&f, "GET", "/app.js", None, None).await;
         assert!(r.headers()["content-type"].to_str().unwrap().contains("javascript"));
+    }
+
+    type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    async fn live_server(f: &Fx) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(f.state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    }
+
+    async fn live_connect(addr: SocketAddr, token: Option<&str>) -> Ws {
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/live")).await.unwrap();
+        if let Some(t) = token {
+            ws.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
+        }
+        ws
+    }
+
+    async fn next_msg(ws: &mut Ws) -> WsMsg {
+        tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await.expect("no message in time").expect("stream ended").expect("ws error")
+    }
+
+    fn assert_not_paired(msg: WsMsg) {
+        match msg {
+            WsMsg::Close(Some(frame)) => {
+                assert_eq!(u16::from(frame.code), 4001);
+                assert_eq!(frame.reason.as_str(), "Not paired");
+            }
+            other => panic!("expected close 4001, got {other:?}"),
+        }
+    }
+
+    fn live_json(msg: WsMsg) -> Value {
+        match msg {
+            WsMsg::Text(t) => serde_json::from_str(&t).unwrap(),
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn live_rejects_bad_token_with_4001() {
+        let f = fx();
+        let _ = pair(&f).await;
+        let addr = live_server(&f).await;
+        for bad in ["0".repeat(64), "bogus".to_owned(), "A".repeat(64)] {
+            let mut ws = live_connect(addr, Some(&bad)).await;
+            assert_not_paired(next_msg(&mut ws).await);
+        }
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/live")).await.unwrap();
+        ws.send(WsMsg::text("not json")).await.unwrap();
+        assert_not_paired(next_msg(&mut ws).await);
+    }
+
+    #[tokio::test]
+    async fn live_sends_state_after_token() {
+        let f = fx();
+        let t = pair(&f).await;
+        let first = crate::audio::LiveState { volume: Some(30), muted: Some(false), playing: None };
+        f.live_tx.send(first).unwrap();
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null }));
+        f.live_tx.send(crate::audio::LiveState { volume: Some(42), muted: Some(true), playing: Some(true) }).unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true }));
+    }
+
+    #[tokio::test]
+    async fn live_closes_all_sockets_after_new_code() {
+        let f = fx();
+        let t1 = pair(&f).await;
+        let t2 = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut a = live_connect(addr, Some(&t1)).await;
+        let mut b = live_connect(addr, Some(&t2)).await;
+        live_json(next_msg(&mut a).await);
+        live_json(next_msg(&mut b).await);
+        f.state.pairing.lock().unwrap().new_code().unwrap();
+        f.live_tx.send(crate::audio::LiveState { volume: Some(1), ..Default::default() }).unwrap();
+        assert_not_paired(next_msg(&mut a).await);
+        assert_not_paired(next_msg(&mut b).await);
+    }
+
+    #[tokio::test]
+    async fn live_times_out_without_token() {
+        let f = fx();
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, None).await;
+        assert_not_paired(next_msg(&mut ws).await);
     }
 }
