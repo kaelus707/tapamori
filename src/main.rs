@@ -3,6 +3,7 @@
 #[macro_use]
 mod log;
 mod actions;
+mod adguard;
 mod audio;
 mod autostart;
 mod config;
