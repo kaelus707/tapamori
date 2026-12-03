@@ -182,6 +182,9 @@ body {
 .key.is-err { --state: var(--err); }
 .key.is-ok::before, .key.is-err::before { opacity: 1; transition-duration: .1s; }
 .key.is-ok::after, .key.is-err::after { opacity: .16; transition-duration: .1s; }
+/* Macro running: the edge breathes. is-ok and is-err (declared below the keyframes' reach) win via the :not guard. */
+@keyframes run-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+.key.is-running:not(.is-ok):not(.is-err)::before { animation: run-pulse 1.6s ease-in-out infinite; }
 
 .icon {
   font-size: var(--icon, 40px);
@@ -448,6 +451,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 @media (prefers-reduced-motion: reduce) {
   .toast, .toast.is-shown { transform: translate(-50%, 0); }
   .pulse { animation: none; }
+  .key.is-running:not(.is-ok):not(.is-err)::before { animation: none; opacity: 1; }
   .level-fill, .slider > .fill { transition: none; }
   .grid.slide-next, .grid.slide-prev { animation: none; }
 }
