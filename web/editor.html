@@ -9,7 +9,91 @@
 <title>Tapamori: edit buttons</title>
 </head>
 <body>
-<main id="editor"></main>
+<p id="nosecret" class="nosecret" hidden>Open the editor from the Tapamori tray menu (Edit buttons).</p>
+
+<header class="top" id="top" hidden>
+  <img class="mark" src="/icon.png" alt="" width="24" height="24">
+  <h1>Edit buttons</h1>
+  <p class="dirty" id="dirty" aria-live="polite"></p>
+  <label class="port">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric"></label>
+  <button class="btn" id="discard" type="button">Discard</button>
+  <button class="btn primary" id="save" type="button" disabled>Save</button>
+</header>
+
+<div class="bar" id="bar" role="alert" hidden><span id="bar-msg"></span><button class="btn" id="bar-act" type="button" hidden></button></div>
+
+<main class="layout" id="editor" hidden>
+  <section class="col pages-col" aria-labelledby="pages-h">
+    <h2 id="pages-h">Pages</h2>
+    <ul class="page-list" id="page-list"></ul>
+    <button class="btn add" id="page-add" type="button">+ Page</button>
+    <div class="fields" id="page-fields">
+      <label class="field">Name <input id="page-name" type="text" maxlength="24" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Columns <input id="page-cols" type="number" min="1" max="12" step="1"></label>
+      <label class="field">Apps <input id="page-apps" type="text" autocomplete="off" spellcheck="false" placeholder="obs64.exe, discord.exe"></label>
+      <p class="hint">Apps that open this page when they come to the front.</p>
+      <div class="row">
+        <button class="btn" id="page-up" type="button" aria-label="Move page up">Up</button>
+        <button class="btn" id="page-down" type="button" aria-label="Move page down">Down</button>
+      </div>
+      <button class="btn danger" id="page-del" type="button">Delete page</button>
+    </div>
+  </section>
+
+  <section class="col preview-col" aria-labelledby="preview-h">
+    <h2 id="preview-h"></h2>
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <section class="col form-col" aria-labelledby="form-h">
+    <h2 id="form-h">Button</h2>
+    <p class="empty" id="form-empty">Select a button, or add one with + Button.</p>
+    <div class="fields" id="form" hidden>
+      <label class="field">Label <input id="f-label" type="text" autocomplete="off"></label>
+      <label class="field">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
+      <fieldset class="field color">
+        <legend>Color</legend>
+        <input id="f-color" type="color" aria-label="Button color">
+        <label class="check"><input id="f-nocolor" type="checkbox"> None</label>
+      </fieldset>
+      <label class="field">Action
+        <select id="f-action">
+          <option value="launch">Launch a program, file or URL</option>
+          <option value="hotkey">Hotkey</option>
+          <option value="page">Go to page</option>
+          <option value="volume">Volume slider</option>
+          <option value="volume_up">Volume up</option>
+          <option value="volume_down">Volume down</option>
+          <option value="mute">Mute</option>
+          <option value="play_pause">Play or pause</option>
+          <option value="next">Next track</option>
+          <option value="previous">Previous track</option>
+          <option value="lock">Lock the PC</option>
+        </select>
+      </label>
+      <label class="field" data-field="target">Target <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
+      <label class="field" data-field="args">Arguments <input id="f-args" type="text" autocomplete="off" spellcheck="false"></label>
+      <label class="field" data-field="keys">Keys <input id="f-keys" type="text" autocomplete="off" spellcheck="false" placeholder="ctrl+shift+m"></label>
+      <label class="field" data-field="page">Page <select id="f-page"></select></label>
+      <label class="check" id="f-repeat-row"><input id="f-repeat" type="checkbox"> Repeat while held</label>
+      <div class="row">
+        <button class="btn" id="b-dup" type="button">Duplicate</button>
+        <button class="btn danger" id="b-del" type="button">Delete</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog class="ask" id="ask">
+  <form method="dialog">
+    <p id="ask-text"></p>
+    <div class="row end">
+      <button class="btn" value="" type="submit">Cancel</button>
+      <button class="btn primary" id="ask-ok" value="ok" type="submit"></button>
+    </div>
+  </form>
+</dialog>
+
 <script src="/editor.js"></script>
 </body>
 </html>
