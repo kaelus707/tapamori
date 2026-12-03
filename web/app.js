@@ -6,7 +6,6 @@ var REPEAT_MS = 150;
 var RECONNECT_MS = 3000;
 var HEARTBEAT_MS = 5000; // a stopped PC shows as offline without waiting for a tap
 var FETCH_MS = 4000;     // deadline for every request
-var IMAGE_TRIES = 3;     // heartbeat retries per image URL
 var MIN_KEY_W = 44; // Apple's minimum touch target, in CSS px (= pt)
 var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch into slabs
 var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
@@ -52,7 +51,7 @@ var returnPage = null, autoPage = null; // page names: where a profile switch ca
 var livePending = null; // a live page this deck does not have yet (another client edited it); applied when a deck with it arrives
 var livePage;         // last live `page` of this socket; undefined until its first message
 var swipe = null;     // the one swipe candidate: { pointerId, x0, y0 }
-var imageFails = {}; // key image path -> failed fetches, for retryImages
+var imageWait = {};  // key image path -> { ms, until }: backoff after a failed fetch, cleared by a success
 var images = {};      // key image path (name?v=version) -> { src: blob URL | null, p: Promise }
 
 function show(view) {
@@ -406,12 +405,11 @@ function attachImage(el, path, ic) {
   });
 }
 
-// A failed fetch leaves no entry; an unchanged deck is not redrawn, so the keys on screen try again here,
-// a few times per URL, so a file the PC never serves (too large, unreadable) is not polled forever.
+// A failed fetch leaves no entry; an unchanged deck is not redrawn, so the keys on screen try again here.
 function retryImages() {
   Array.prototype.forEach.call(grid.children, function (el) {
     var path = el.imagePath;
-    if (path && !images[path] && (imageFails[path] || 0) < IMAGE_TRIES) attachImage(el, path, el.querySelector('.icon'));
+    if (path && !images[path]) attachImage(el, path, el.querySelector('.icon'));
   });
 }
 
@@ -429,6 +427,9 @@ function imgEl(src) {
 function loadImage(path) {
   var e = images[path];
   if (e) return e.p;
+  // Every caller (redraws too) waits out the URL's backoff: 5 s, doubling up to 5 min, never giving up.
+  var wait = imageWait[path];
+  if (wait && Date.now() < wait.until) return Promise.resolve(null);
   e = images[path] = { src: null };
   var sid = session, sent = token;
   e.p = (async function () {
@@ -443,7 +444,14 @@ function loadImage(path) {
       try { await imgEl(src).decode(); } catch (x) { URL.revokeObjectURL(src); src = null; e.bad = true; }
     }
     if (src && (sid !== session || images[path] !== e)) { URL.revokeObjectURL(src); src = null; } // old session or pruned meanwhile
-    if (src) e.src = src; else if (images[path] === e && !e.bad) { delete images[path]; imageFails[path] = (imageFails[path] || 0) + 1; }
+    if (src) {
+      e.src = src;
+      delete imageWait[path];
+    } else if (images[path] === e && !e.bad) {
+      delete images[path];
+      var ms = wait ? Math.min(wait.ms * 2, 300000) : 5000;
+      imageWait[path] = { ms: ms, until: Date.now() + ms };
+    }
     return src;
   })();
   return e.p;
@@ -458,7 +466,7 @@ function pruneImages(pages) {
     if (images[k].src) URL.revokeObjectURL(images[k].src);
     delete images[k];
   });
-  Object.keys(imageFails).forEach(function (k) { if (!used[k]) delete imageFails[k]; });
+  Object.keys(imageWait).forEach(function (k) { if (!used[k]) delete imageWait[k]; });
 }
 
 function makeKey(b) {
