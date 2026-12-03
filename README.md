@@ -24,7 +24,8 @@ Right-click the tray icon. A left click shows the connect page.
 
 - **Show address / QR code**: open the connect page.
 - **New pairing code…**: see below.
-- **Edit buttons**: open `tapamori.toml`.
+- **Edit buttons**: open the button editor in the PC's browser. See below.
+- **Edit tapamori.toml**: open `tapamori.toml` in your text editor.
 - **Open log**: open `tapamori.log`.
 - **Start with Windows**: start Tapamori when you sign in. It is checked while on. See below.
 - **Quit**: stop Tapamori.
@@ -48,9 +49,31 @@ After 5 wrong codes, pairing is locked for 60 seconds. Each further lockout doub
 
 If the PC goes away, the iPad shows "PC offline – reconnecting…" and reconnects by itself.
 
+## Editing buttons
+
+Choose **Edit buttons** in the tray menu. The editor opens in the PC's browser and works only on the PC. The link carries a one-time secret in its address (after the `#`), so opening `/edit` by hand only shows a hint to use the tray menu. The iPad and other devices cannot reach the editor.
+
+Pages are on the left, the buttons of the chosen page in the middle, and the form for the chosen button on the right. Drag a button to reorder it, or onto a page in the list to move it there. Shortcuts:
+
+- **Ctrl+S**: save (also while typing in a field).
+- **Delete**: delete the chosen button, after a confirmation.
+- **Alt+Left / Alt+Right**: move the chosen button one place.
+- **Alt+Up / Alt+Down**: move the chosen button to the previous or next page.
+- **Esc**: cancel a drag.
+
+Nothing changes on disk until you save. After saving, reload the page on the iPad.
+
+Saving rewrites `tapamori.toml` **without its comments** and keeps the previous file as `tapamori.toml.bak`. If the file changed on disk after the editor loaded it, for example by a hand edit, the editor refuses to save until you reload. Reloading drops your unsaved edits.
+
+### Images
+
+A button can show a picture instead of its icon. In the form, choose **Upload…** or pick one that is already there. Uploads must be PNG, JPEG or WebP, up to 1 MiB. They are stored in the `images\` folder next to the EXE. The image picker also has **Delete image**, which works only for images no button uses.
+
+You can also place files in `images\` by hand and set `image = "name.png"` in the TOML. Files placed by hand are served up to 8 MiB, but keep them small: they load on the iPad over Wi-Fi.
+
 ## Your own buttons
 
-Buttons live in `tapamori.toml` next to the EXE. Choose **Edit buttons** in the tray menu, or open it with any text editor. Then reload the page on the iPad. You don't need to restart. Only a change of `port` needs a restart.
+Buttons live in `tapamori.toml` next to the EXE. Edit it with the button editor (see above), or choose **Edit tapamori.toml** in the tray menu to use any text editor. Then reload the page on the iPad. You don't need to restart. Only a change of `port` needs a restart.
 
 If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. If the file is already invalid at first start, Tapamori still starts, with an empty deck, and the error bar names the error. Unknown fields are rejected, so a typo is reported instead of ignored.
 
@@ -69,6 +92,7 @@ Each `[[button]]` (or `[[page.button]]`, see below) is one button, shown in file
 |---|---|
 | `label` | Text under the icon. Required. |
 | `icon` | An emoji or short text. Optional. |
+| `image` | File name of a picture in the `images\` folder, shown instead of the icon. Optional. See above. |
 | `color` | Accent color as `#rgb` or `#rrggbb`. Optional. |
 | `action` | What the button does. Required. See below. |
 | `target` | For `launch`: program, file, folder or URL. For `page`: the page name. Required. |
