@@ -20,4 +20,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" target/x86_64-pc-windows-msvc/release/tapamori.exe --generate-notes
+        run: |
+          exe=target/x86_64-pc-windows-msvc/release/tapamori.exe
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$exe" --clobber
+          else
+            prerelease=()
+            [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease=(--prerelease)
+            gh release create "$GITHUB_REF_NAME" "$exe" --generate-notes "${prerelease[@]}"
+          fi

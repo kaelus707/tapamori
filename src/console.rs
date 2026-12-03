@@ -37,9 +37,15 @@ fn ranked_lan_urls(mut interfaces: Vec<(Ipv4Addr, String)>, port: u16) -> Vec<St
             "tailscale",
             "zerotier",
             "docker",
+            "wireguard",
+            "openvpn",
+            "tap-",
+            "wintun",
+            "vpn",
         ]
         .iter()
-        .any(|marker| name.contains(marker));
+        .any(|marker| name.contains(marker))
+            || name.starts_with("wg");
 
         (is_virtual, subnet_rank)
     });
@@ -132,6 +138,7 @@ mod tests {
             ([10, 0, 0, 5], "Ethernet"),
             ([192, 168, 56, 1], "VirtualBox Host-Only Network"),
             ([192, 168, 2, 113], "WSL"),
+            ([192, 168, 2, 115], "wg0"),
             ([192, 168, 2, 114], "vEtHeRnEt"),
             ([192, 168, 2, 112], "Wi-Fi"),
             ([192, 168, 2, 114], "Ethernet"),
@@ -153,6 +160,7 @@ mod tests {
                 "http://100.127.255.254:8080",
                 "http://192.168.56.1:8080",
                 "http://192.168.2.113:8080",
+                "http://192.168.2.115:8080",
             ]
         );
     }
