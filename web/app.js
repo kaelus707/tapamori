@@ -508,8 +508,9 @@ function makeKey(b) {
   btn.className = 'key';
   btn.target = b.target;
   btn.keyId = b.id;
+  btn.runKey = rev + ' ' + b.id;
   face(btn, b);
-  if (b.kind === 'multi' && running[b.id]) btn.classList.add('is-running');
+  if (b.kind === 'multi' && running[btn.runKey]) btn.classList.add('is-running');
   if (b.kind === 'mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
@@ -742,38 +743,39 @@ async function pump() {
 // hold ticks skip while anything is queued and retry next tick.
 function press(btn, id, hold) {
   if (hold && inflight) return Promise.resolve(null);
+  var tap = { sid: session, gen: pressGen, rev: rev, key: rev + ' ' + id };
   if (btn.kind === 'multi') {
     // The PC runs one macro at a time: a second tap of this key would only earn a 429.
-    if (running[id]) { toast('Macro is still running'); return Promise.resolve(null); }
-    running[id] = true;
+    if (running[tap.key]) { toast('Macro is still running'); return Promise.resolve(null); }
+    running[tap.key] = true;
     btn.classList.add('is-running');
   }
-  var tap = { sid: session, gen: pressGen, rev: rev };
   inflight++;
   var p = pressQueue.then(function () { return send(btn, id, tap); });
   pressQueue = p.catch(function () {});
   return p;
 }
 
-// Keys of kind multi whose press this device has queued or sent, by id. Not persisted.
+// Keys of kind multi whose press this device has queued or sent, by "rev id": after a redraw
+// with a new rev the same id may be another macro, which must not inherit the pending state. Not persisted.
 var running = {};
 
-function endRunning(btn, id) {
+function endRunning(btn, key) {
   if (btn.kind !== 'multi') return;
-  delete running[id];
+  delete running[key];
   btn.classList.remove('is-running');
   // The deck may have been redrawn since the tap: the key on screen is another element now.
-  Array.prototype.forEach.call(grid.children, function (el) { if (el.keyId === id) el.classList.remove('is-running'); });
+  Array.prototype.forEach.call(grid.children, function (el) { if (el.runKey === key) el.classList.remove('is-running'); });
 }
 
 async function send(btn, id, tap) {
   // Unpaired, offline or timed out while queued: drop it.
-  if (tap.sid !== session || tap.gen !== pressGen || pollTimer) { inflight--; endRunning(btn, id); return null; }
+  if (tap.sid !== session || tap.gen !== pressGen || pollTimer) { inflight--; endRunning(btn, tap.key); return null; }
   // The deck was redrawn meanwhile (a 409 or heartbeat): the id may mean another key now.
-  if (tap.rev !== rev) { inflight--; endRunning(btn, id); toast('Deck changed – tap again'); return false; }
+  if (tap.rev !== rev) { inflight--; endRunning(btn, tap.key); toast('Deck changed – tap again'); return false; }
   var r = await api('POST', '/api/press', { id: id }, tap.rev, btn.kind === 'multi' ? MACRO_MS : undefined);
   inflight--;
-  endRunning(btn, id);
+  endRunning(btn, tap.key);
   if (stale(r)) return null;
   // No retry: the PC may have run it already. A stopped PC is caught by the heartbeat.
   // The action may still be running, so later taps must not overtake it: drop the queue.
