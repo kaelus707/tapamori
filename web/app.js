@@ -12,7 +12,6 @@ var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
 var SLIDE_MS = 100;  // slider: at most one value per this while dragging
 var STEP = 5;        // slider: arrow key step
 var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
-var SETTLE_MS = 500; // slider: after the last send, two server polls (250 ms) before the live value shows again
 
 var $ = function (id) { return document.getElementById(id); };
 var bar = $('bar'), deck = $('deck'), grid = $('grid'), empty = $('empty');
@@ -41,7 +40,7 @@ var liveTimer = 0, liveDelay = LIVE_MIN_MS;
 var liveState = null; // { volume, muted, playing } from the open socket; null = neutral
 var drag = null;      // the one slider gesture: { sl, pointerId, x0, y0, axis: null|'x'|'y', sid, rev, halt: null|'stop'|'deck' }
 // The one slider sender; all sliders set the same PC volume, so the newest value of any of them wins.
-var out = { want: null, busy: false, last: 0, timer: 0, ok: false, settleTimer: 0 }; // want: { g, v }
+var out = { want: null, cur: null, last: 0, timer: 0 }; // want: { g, v } waiting; cur: the gesture on the wire
 var lastDown = 0, toastTimer = 0;
 
 function show(view) {
@@ -105,6 +104,8 @@ function setLive(s) {
     muted: bool(s.muted),
     playing: bool(s.playing)
   };
+  // Fresh live news: a slider that is no longer being set may show it again.
+  Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
   repaint();
 }
 
@@ -125,7 +126,9 @@ function paintKey(el) {
     el.setAttribute('aria-label', el.label + ', Volume ' + v + '%');
   } else if (k === 'volume') {
     var sl = el.sl;
-    if (sl.value !== null && idle()) sl.value = null; // released and settled: the live value takes over again
+    // Its own value stays until it is no longer being set and live news came after its last send
+    // (until then the sent value is the best known one, also as the arrow-key baseline).
+    if (sl.value !== null && !busy(sl) && (sl.release || !liveState)) sl.value = null;
     paintSlider(sl);
   }
 }
@@ -359,7 +362,7 @@ function makeSlider(b) {
   el.setAttribute('aria-label', b.label);
   el.setAttribute('aria-valuemin', '0');
   el.setAttribute('aria-valuemax', '100');
-  var sl = el.sl = { el: el, id: b.id, value: null };
+  var sl = el.sl = { el: el, id: b.id, value: null, release: false };
   sl.fill = span(el, 'fill');
   sl.fill.setAttribute('aria-hidden', 'true');
   face(el, b);
@@ -401,7 +404,10 @@ function paintSlider(sl) {
   sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : v + '%');
 }
 
-function idle() { return !drag && !out.busy && out.want === null; }
+// This slider is being dragged, or a value of its own waits or is on the wire.
+function busy(sl) {
+  return (drag !== null && drag.sl === sl) || (out.want !== null && out.want.g.sl === sl) || (out.cur !== null && out.cur.sl === sl);
+}
 
 function dragging(e) { return drag !== null && e.pointerId === drag.pointerId; }
 
@@ -447,32 +453,34 @@ function slideTo(g, v) {
 // at most one send per SLIDE_MS while dragging, none after a failure until release.
 async function pump() {
   clearTimeout(out.timer);
-  if (out.busy) return;
+  if (out.cur) return;
   var w = out.want;
-  if (w === null) {
-    // Settled: show the live value again once the PC has had time to report the new volume.
-    if (!drag) { clearTimeout(out.settleTimer); out.settleTimer = setTimeout(repaint, out.ok && liveState ? SETTLE_MS : 0); }
-    return;
-  }
+  if (w === null) { repaint(); return; } // nothing left to send: sliders that are done may show live again
   var wait = out.last + SLIDE_MS - Date.now();
   if (w.g === drag && wait > 0) { out.timer = setTimeout(pump, wait); return; }
   out.want = null;
-  out.ok = false;
-  if (w.g.sid !== session || pollTimer) { pump(); return; } // unpaired or offline meanwhile
-  out.busy = true;
+  var sl = w.g.sl;
+  if (w.g.sid !== session || pollTimer) { sl.release = true; pump(); return; } // unpaired or offline meanwhile
+  out.cur = w.g;
   out.last = Date.now();
-  var r = await api('POST', '/api/press', { id: w.g.sl.id, value: w.v }, w.g.rev);
-  out.busy = false;
-  if (!stale(r)) {
-    out.ok = r.status === 200 && !r.net;
-    if (!out.ok) {
+  sl.release = false; // live news from before this send may predate it
+  var r = await api('POST', '/api/press', { id: sl.id, value: w.v }, w.g.rev);
+  out.cur = null;
+  if (!stale(r) && (r.net || r.status !== 200)) {
+    sl.release = true; // the value did not (surely) take: show live again
+    if (r.net || r.status === 409) {
+      // The PC or the deck is gone: everything queued is void, and the finger still down waits for release.
       out.want = null;
-      var g = drag; // the finger still down, if any, stops sending until it lifts
-      if (g) g.halt = 'stop';
-      if (r.timeout) { flash(w.g.sl.el, false); toast('No answer from the PC – the volume may still have changed'); }
+      if (drag) drag.halt = r.status === 409 ? 'deck' : 'stop';
+      if (r.timeout) { flash(sl.el, false); toast('No answer from the PC – the volume may still have changed'); }
       else if (r.net) goOffline();
-      else if (r.status === 409) { if (g) g.halt = 'deck'; else { toast('Deck changed – tap again'); loadDeck(); } }
-      else { flash(w.g.sl.el, false); toast(r.data.error || 'Request failed (HTTP ' + r.status + ')'); }
+      else if (!drag) { toast('Deck changed – tap again'); loadDeck(); }
+    } else {
+      // Only this gesture failed: drop its own work, a newer gesture keeps going.
+      if (out.want !== null && out.want.g === w.g) out.want = null;
+      if (drag === w.g) drag.halt = 'stop';
+      flash(sl.el, false);
+      toast(r.data.error || 'Request failed (HTTP ' + r.status + ')');
     }
   }
   pump();
