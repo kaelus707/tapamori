@@ -435,26 +435,28 @@ function seenText(d, nowSec) {
   return "Last seen " + DATE.format(new Date(d.last_seen * 1000));
 }
 
-/** Result of a device call: a 404 with a message means the device is gone, so refresh; else the usual bar. */
+/** Result of a device call. Shown in the dialog (the page bar sits behind its backdrop). A 404 with a message means the device is gone, so refresh; a bare 404 is the guard (expired session). */
 function devFail(status, data) {
   if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
-  errorBar(status, data, false);
+  $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 ? EXPIRED : (data && data.error) || "Tapamori answered with an error (" + status + ").";
 }
 
-let devStale = false; // a refresh waited for an open rename field; that field reloads when it closes
 async function loadDevices(keepMsg) {
   const { status, data } = await api("GET", "/api/editor/devices");
   if (status !== 200 || !Array.isArray(data)) return errorBar(status, data, false);
   if (keepMsg !== true) $("dev-msg").textContent = "";
   const list = $("dev-list"), now = Math.floor(Date.now() / 1000);
-  if (list.querySelector("input")) { devStale = true; return; } // never drop a rename in progress
-  devStale = false;
-  list.replaceChildren(...data.map((d) => deviceRow(d, now)));
+  // A row being renamed keeps its element (input and draft); a device that is gone loses its draft.
+  const editing = [...list.children].find((li) => li.querySelector("input"));
+  const hadFocus = editing && editing.contains(document.activeElement);
+  list.replaceChildren(...data.map((d) => (editing && editing.dataset.id === d.id ? editing : deviceRow(d, now))));
+  if (hadFocus && editing.isConnected) editing.querySelector("input").focus();
   $("dev-empty").hidden = data.length > 0;
 }
 
 function deviceRow(d, now) {
   const li = document.createElement("li");
+  li.dataset.id = d.id;
   const main = document.createElement("div");
   main.className = "dev-main";
   const name = document.createElement("button");
@@ -474,8 +476,7 @@ function deviceRow(d, now) {
       if (done) return;
       const label = input.value;
       done = true;
-      const close = () => { input.replaceWith(name); if (devStale) return loadDevices(true); };
-      if (!save || label === d.label) { const r = close(); if (!save) name.focus(); return r; }
+      if (!save || label === d.label) { input.replaceWith(name); if (!save) name.focus(); return; }
       const { status, data } = await api("PATCH", "/api/editor/devices/" + encodeURIComponent(d.id), { label });
       if (status === 200) { input.replaceWith(name); return loadDevices(); }
       if (status === 400) { // keep the field open
@@ -484,7 +485,7 @@ function deviceRow(d, now) {
         input.focus();
         return;
       }
-      close();
+      input.replaceWith(name);
       devFail(status, data);
     };
     input.onkeydown = (e) => {
@@ -515,8 +516,7 @@ function deviceRow(d, now) {
     if (!(await ask("Unpair " + d.label + "? It must enter the pairing code again.", "Unpair"))) return;
     const { status, data } = await api("DELETE", "/api/editor/devices/" + encodeURIComponent(d.id));
     if (status === 204) return loadDevices();
-    if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
-    $("dev-msg").textContent = (data && data.error) || "Could not unpair.";
+    devFail(status, data);
   };
   li.append(main, del);
   return li;

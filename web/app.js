@@ -116,7 +116,7 @@ function keepAwake(on, gesture) {
   if (on) {
     if (!wakePlayed && !gesture) return;
     var p = wakeVideo.play();
-    if (p && p.then) p.then(function () { wakePlayed = true; }, function () {}); // handled here; the caller still sees the rejection
+    if (p && p.then) p.then(function () { wakePlayed = true; }, function (e) { if (!e || e.name !== 'NotAllowedError') wakePlayed = true; }); // only the gesture policy needs a new tap // handled here; the caller still sees the rejection
     return p;
   }
   wakeVideo.pause();
