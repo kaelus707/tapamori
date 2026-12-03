@@ -42,6 +42,56 @@ pub enum Action {
         input: String,
     },
     AdguardProtection,
+    /// Typed on the PC like a keyboard.
+    Text {
+        text: String,
+    },
+    /// Opened in the default browser.
+    Url {
+        url: String,
+    },
+    Multi {
+        steps: Vec<Step>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Wait(std::time::Duration),
+    Run(Action),
+}
+
+pub const MAX_TEXT_CHARS: usize = 500;
+pub const MAX_LINK_CHARS: usize = 2048;
+
+/// Normalizes `\r\n` and checks a `text` value; messages never contain it.
+fn check_text(raw: &str) -> Result<String, &'static str> {
+    let text = raw.replace("\r\n", "\n");
+    if !(1..=MAX_TEXT_CHARS).contains(&text.chars().count()) {
+        return Err("`text` must be 1 to 500 characters");
+    }
+    if text.chars().any(|c| (c < ' ' && c != '\t' && c != '\n') || c == '\u{7f}') {
+        return Err("`text` may only contain tab and line break as control characters");
+    }
+    Ok(text)
+}
+
+fn check_link(link: &str) -> Result<(), &'static str> {
+    let rest = ["http://", "https://"].iter().find_map(|p| {
+        link.get(..p.len())
+            .filter(|head| head.eq_ignore_ascii_case(p))
+            .map(|_| &link[p.len()..])
+    });
+    if rest.is_none_or(|r| r.starts_with(['/', '?', '#']) || r.is_empty()) {
+        return Err("`url` needs an http:// or https:// link");
+    }
+    if link.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("`url` link must not contain spaces or control characters");
+    }
+    if link.chars().count() > MAX_LINK_CHARS {
+        return Err("`url` link must be at most 2048 characters");
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -299,6 +349,9 @@ pub struct EditButton {
     pub keys: Option<String>,
     #[serde(default)]
     pub repeat: Option<bool>,
+    /// Raw, as in the file.
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -373,10 +426,30 @@ struct RawButton {
     image: Option<Spanned<String>>,
     color: Option<Spanned<String>>,
     action: Option<Spanned<String>>,
-    target: Option<String>,
+    // Untyped: a toml type error would quote the value (a text, link or launch target).
+    target: RawField,
     args: Option<String>,
     keys: Option<Spanned<String>>,
     repeat: Option<bool>,
+    text: RawField,
+}
+
+fn raw_string(
+    src: &str,
+    span: &Range<usize>,
+    field: &RawField,
+    name: &str,
+    prefix: &str,
+) -> Result<Option<String>, String> {
+    match field.as_ref().map(|f| f.get_ref()) {
+        None => Ok(None),
+        Some(toml::Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(line_error(
+            src,
+            span.clone(),
+            format!("{prefix}`{name}` must be a string"),
+        )),
+    }
 }
 
 fn line_of(src: &str, span: Range<usize>) -> usize {
@@ -647,24 +720,21 @@ fn parse_columns(src: &str, columns: Option<&Spanned<u32>>, fallback: u32) -> Re
     }
 }
 
-fn parse_button(
+/// One action of a button (or macro step); every message is `line N: {prefix}{message}`.
+/// `repeat` is checked by the caller, because steps forbid it altogether.
+fn parse_action(
     src: &str,
-    button: Spanned<RawButton>,
+    span: Range<usize>,
+    b: &RawButton,
     ctx: &Ctx,
-) -> Result<(Button, EditButton), String> {
-    let err = |span, message| line_error(src, span, message);
-    let span = button.span();
-    let b = button.into_inner();
-    let label = b
-        .label
-        .ok_or_else(|| err(span.clone(), "button is missing `label`".into()))?;
-    let act = b
-        .action
-        .ok_or_else(|| err(span.clone(), "button is missing `action`".into()))?;
-    let action = match act.get_ref().as_str() {
+    prefix: &str,
+) -> Result<Action, String> {
+    let err = |span, message: String| line_error(src, span, format!("{prefix}{message}"));
+    let act = b.action.as_ref().ok_or_else(|| err(span.clone(), "button is missing `action`".into()))?;
+    let target = raw_string(src, &span, &b.target, "target", prefix)?;
+    Ok(match act.get_ref().as_str() {
         "launch" => Action::Launch {
-            target: b
-                .target
+            target: target
                 .clone()
                 .ok_or_else(|| err(span.clone(), "`launch` needs `target`".into()))?,
             args: b.args.clone(),
@@ -686,17 +756,10 @@ fn parse_button(
         "previous" => Action::Previous,
         "lock" => Action::Lock,
         "volume" => {
-            if b.repeat.is_some() {
-                return Err(err(span.clone(), "`volume` does not take `repeat`".into()));
-            }
             Action::Volume { level: None }
         }
         "page" => {
-            if b.repeat.is_some() {
-                return Err(err(span.clone(), "`page` does not take `repeat`".into()));
-            }
-            let target = b
-                .target
+            let target = target
                 .as_deref()
                 .ok_or_else(|| err(span.clone(), "`page` needs `target`".into()))?;
             let page = ctx
@@ -718,11 +781,8 @@ fn parse_button(
                     format!("`{name}` needs an [{section}] section"),
                 ));
             }
-            if b.repeat.is_some() {
-                return Err(err(span.clone(), format!("`{name}` does not take `repeat`")));
-            }
             let target = || {
-                b.target
+                target
                     .clone()
                     .filter(|target| !target.is_empty())
                     .ok_or_else(|| err(span.clone(), format!("`{name}` needs `target`")))
@@ -735,8 +795,38 @@ fn parse_button(
                 _ => Action::AdguardProtection,
             }
         }
+        "text" => {
+            let text = raw_string(src, &span, &b.text, "text", prefix)?
+                .ok_or_else(|| err(span.clone(), "`text` needs `text`".into()))?;
+            Action::Text { text: check_text(&text).map_err(|m| err(span.clone(), m.into()))? }
+        }
+        "url" => {
+            let url = target.ok_or_else(|| err(span.clone(), "`url` needs `target`".into()))?;
+            check_link(&url).map_err(|m| err(span.clone(), m.into()))?;
+            Action::Url { url }
+        }
         other => return Err(err(act.span(), format!("unknown action `{other}`"))),
-    };
+    })
+}
+
+fn parse_button(
+    src: &str,
+    button: Spanned<RawButton>,
+    ctx: &Ctx,
+) -> Result<(Button, EditButton), String> {
+    let err = |span, message| line_error(src, span, message);
+    let span = button.span();
+    let b = button.into_inner();
+    let label = b
+        .label
+        .clone()
+        .ok_or_else(|| err(span.clone(), "button is missing `label`".into()))?;
+    let act = b
+        .action
+        .clone()
+        .ok_or_else(|| err(span.clone(), "button is missing `action`".into()))?;
+    let action = parse_action(src, span.clone(), &b, ctx, "")?;
+    let target = raw_string(src, &span, &b.target, "target", "")?;
     if let Some(c) = &b.color {
         if !is_hex_color(c.get_ref()) {
             return Err(err(
@@ -756,6 +846,22 @@ fn parse_button(
             ));
         }
     }
+    if b.repeat.is_some()
+        && matches!(
+            action,
+            Action::Volume { .. }
+                | Action::Page { .. }
+                | Action::ObsScene { .. }
+                | Action::ObsRecord
+                | Action::ObsStream
+                | Action::ObsMute { .. }
+                | Action::AdguardProtection
+                | Action::Text { .. }
+                | Action::Url { .. }
+        )
+    {
+        return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
+    }
     let repeat = b
         .repeat
         .unwrap_or(matches!(action, Action::VolumeUp | Action::VolumeDown));
@@ -765,10 +871,11 @@ fn parse_button(
         image: b.image.map(Spanned::into_inner),
         color: b.color.map(Spanned::into_inner),
         action: act.into_inner(),
-        target: b.target,
+        target,
         args: b.args,
         keys: b.keys.map(Spanned::into_inner),
         repeat: b.repeat,
+        text: raw_string(src, &span, &b.text, "text", "")?,
     };
     let button = Button {
         label: edit.label.clone(),
@@ -1039,6 +1146,16 @@ args = "--name \"a b\"\n--x"
 label = "Task Manager"
 action = "hotkey"
 keys = "Ctrl+Shift+Esc"
+
+[[page.button]]
+label = "Typed"
+action = "text"
+text = "Grüße,\n\t\"Max\" 😀 # kein Kommentar"
+
+[[page.button]]
+label = "Link"
+action = "url"
+target = "https://example.com/a?b=1&c=%20#d"
 
 [[page.button]]
 label = "Mute"
@@ -1691,6 +1808,94 @@ action='lock'
 
     fn one_button(fields: &str) -> Result<Deck, String> {
         parse(&format!("{SECTIONS}[[button]]\nlabel='x'\n{fields}"))
+    }
+
+    #[test]
+    fn text_action_parses() {
+        let d = one_button("action='text'\ntext='max@example.com'\n").unwrap();
+        let b = d.button(0).unwrap();
+        assert_eq!(b.action, Action::Text { text: "max@example.com".into() });
+        assert!(!b.repeat);
+        let d = one_button("action='text'\ntext = \"a\\r\\nb\\tc\"\n").unwrap();
+        assert_eq!(d.button(0).unwrap().action, Action::Text { text: "a\nb\tc".into() });
+    }
+
+    #[test]
+    fn text_rules() {
+        let text = |t: &str| one_button(&format!("action='text'\ntext = \"{t}\"\n"));
+        assert!(text(&"ä".repeat(500)).is_ok());
+        assert!(text(&"😀".repeat(500)).is_ok());
+        let long = "`text` must be 1 to 500 characters";
+        for t in ["ä".repeat(501), String::new()] {
+            let e = text(&t).unwrap_err();
+            assert!(e.starts_with("line ") && e.ends_with(long), "{e}");
+        }
+        let e = one_button("action='text'\n").unwrap_err();
+        assert!(e.ends_with("`text` needs `text`"), "{e}");
+        for t in ["a\\u0007", "a\\u001b", "a\\u007f", "a\\rb"] {
+            let e = text(t).unwrap_err();
+            assert!(e.ends_with("`text` may only contain tab and line break as control characters"), "{e}");
+        }
+        let e = one_button("action='text'\ntext = 4711\n").unwrap_err();
+        assert!(e.starts_with("line ") && e.ends_with("`text` must be a string"), "{e}");
+    }
+
+    #[test]
+    fn url_rules_for_links() {
+        let url = |u: &str| one_button(&format!("action='url'\ntarget = \"{u}\"\n"));
+        for ok in ["https://docs.rs", "HTTP://EXAMPLE.com/x?y=1#z", "http://host:8080", &format!("https://{}", "a".repeat(2040))] {
+            assert_eq!(url(ok).unwrap().button(0).unwrap().action, Action::Url { url: ok.into() });
+        }
+        let too_long = format!("https://{}", "a".repeat(2041));
+        let cases = [
+            ("`url` needs an http:// or https:// link", vec!["ftp://x", "javascript:alert(1)", "file:///C:/x", "https://", "http:///pfad", "https://?q=1", "docs.rs"]),
+            ("`url` link must not contain spaces or control characters", vec!["https://a b", "https://a\\tb"]),
+            ("`url` link must be at most 2048 characters", vec![too_long.as_str()]),
+        ];
+        for (msg, links) in cases {
+            for l in links {
+                let e = url(l).unwrap_err();
+                assert!(e.starts_with("line ") && e.ends_with(msg), "{e}");
+            }
+        }
+        let e = one_button("action='url'\n").unwrap_err();
+        assert!(e.ends_with("`url` needs `target`"), "{e}");
+    }
+
+    #[test]
+    fn text_url_take_no_repeat() {
+        for repeat in ["true", "false"] {
+            let e = one_button(&format!("action='text'\ntext='x'\nrepeat={repeat}\n")).unwrap_err();
+            assert!(e.ends_with("`text` does not take `repeat`"), "{e}");
+            let e = one_button(&format!("action='url'\ntarget='https://x'\nrepeat={repeat}\n")).unwrap_err();
+            assert!(e.ends_with("`url` does not take `repeat`"), "{e}");
+        }
+    }
+
+    #[test]
+    fn text_url_errors_never_echo_values() {
+        let long_text = format!("sekr3t{}", "x".repeat(500));
+        let long_link = format!("https://sekr3t{}", "a".repeat(2048));
+        let cases = [
+            (format!("action='text'\ntext='{long_text}'\n"), "sekr3t"),
+            ("action='text'\ntext=\"sekr3t\\u0007\"\n".to_owned(), "sekr3t"),
+            ("action='text'\ntext=\"sekr3t\\r\"\n".to_owned(), "sekr3t"),
+            ("action='text'\ntext = 987654\n".to_owned(), "987654"),
+            ("action='text'\ntext = [\"sekr3t\"]\n".to_owned(), "sekr3t"),
+            ("action='url'\ntarget='ftp://sekr3t'\n".to_owned(), "sekr3t"),
+            ("action='url'\ntarget='javascript:sekr3t'\n".to_owned(), "sekr3t"),
+            ("action='url'\ntarget='https://sekr3t x'\n".to_owned(), "sekr3t"),
+            (format!("action='url'\ntarget='{long_link}'\n"), "sekr3t"),
+            ("action='url'\ntarget='https://?sekr3t'\n".to_owned(), "sekr3t"),
+            // Ruling K: a toml type error must not quote a non-string target.
+            ("action='url'\ntarget = 1234\n".to_owned(), "1234"),
+            ("action='launch'\ntarget = 1234\n".to_owned(), "1234"),
+        ];
+        for (fields, value) in cases {
+            let e = one_button(&fields).unwrap_err();
+            assert!(e.starts_with("line "), "{e}");
+            assert!(!e.contains(value), "value leaked: {e}");
+        }
     }
 
     #[test]

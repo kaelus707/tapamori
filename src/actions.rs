@@ -57,6 +57,8 @@ pub fn run(action: &Action) -> Result<(), String> {
         | Action::ObsStream
         | Action::ObsMute { .. }
         | Action::AdguardProtection => Err("integration buttons are handled by the server".into()),
+        Action::Text { .. } | Action::Url { .. } => Err("not supported yet".into()),
+        Action::Multi { .. } => Err("macros are run by the server".into()),
         Action::Lock => unsafe { LockWorkStation() }
             .map_err(|error| format!("could not lock workstation: {error}")),
     }
