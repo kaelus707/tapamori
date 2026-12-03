@@ -212,6 +212,7 @@ const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_millis(200);
 /// A live socket rechecks its token at least this often, so a new pairing code closes idle sockets too.
+/// Also bounds each write, so a client that stops reading cannot hold a revoked socket open.
 const LIVE_RECHECK: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
@@ -220,7 +221,8 @@ struct TokenMsg {
 }
 
 async fn live(State(st): State<Shared>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| live_socket(st, socket))
+    // The token message is ~80 bytes and nothing larger ever comes in; cap before auth.
+    ws.max_frame_size(1024).max_message_size(1024).on_upgrade(move |socket| live_socket(st, socket))
 }
 
 /// Live state push: first message is `{"token"}`, then the state now and on every change while the token stays valid.
@@ -241,7 +243,7 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
         }
         if send_state {
             let state = *live.borrow_and_update();
-            if socket.send(Message::Text(json!(state).to_string().into())).await.is_err() {
+            if !send_bounded(&mut socket, Message::Text(json!(state).to_string().into())).await {
                 return;
             }
         }
@@ -262,7 +264,12 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
 }
 
 async fn not_paired(mut socket: WebSocket) {
-    let _ = socket.send(Message::Close(Some(CloseFrame { code: 4001, reason: "Not paired".into() }))).await;
+    send_bounded(&mut socket, Message::Close(Some(CloseFrame { code: 4001, reason: "Not paired".into() }))).await;
+}
+
+/// False on error or timeout; the caller then drops the socket.
+async fn send_bounded(socket: &mut WebSocket, msg: Message) -> bool {
+    matches!(tokio::time::timeout(LIVE_RECHECK, socket.send(msg)).await, Ok(Ok(())))
 }
 
 /// Local connect page with the pairing code: only for this PC, so loopback peer and loopback Host (blocks DNS rebinding).
@@ -849,6 +856,23 @@ mod tests {
         f.live_tx.send(crate::audio::LiveState { volume: Some(1), ..Default::default() }).unwrap();
         assert_not_paired(next_msg(&mut a).await);
         assert_not_paired(next_msg(&mut b).await);
+    }
+
+    #[tokio::test]
+    async fn live_rejects_oversized_first_message() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/live")).await.unwrap();
+        // A valid token padded past 1 KiB: only the size cap stops it from being served.
+        let _ = ws.send(WsMsg::text(json!({ "token": t, "pad": "x".repeat(2048) }).to_string())).await;
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await.expect("socket stayed open") {
+                Some(Ok(WsMsg::Text(text))) => panic!("served state: {text}"),
+                Some(Ok(WsMsg::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
     }
 
     #[tokio::test]
