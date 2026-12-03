@@ -10,16 +10,22 @@ const ACTIONS = {
   launch: ["target", "args"],
   hotkey: ["keys"],
   page: ["page"],
+  text: ["text"], url: ["target"], multi: ["steps"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
   obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [], adguard_protection: [],
 };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection", "text", "url", "multi"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
+  url: ["Link", "https://example.com"],
   obs_scene: ["Scene", "Scene name in OBS"],
   obs_mute: ["Audio source", "Audio source name in OBS"],
 };
+const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"];
+const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
+// Counts like the server: characters, with CRLF as one.
+const chars = (s) => [...s.replace(/\r\n/g, "\n")].length;
 const REPEAT_DEFAULT = ["volume_up", "volume_down"];
 const MAX_PAGES = 20;
 const MAX_IMAGE = 1048576;
@@ -185,6 +191,56 @@ async function load() {
   render();
 }
 
+/** Mirrors the server's check_link. */
+function linkOk(s) {
+  if (chars(s) > 2048 || /[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/.test(s)) return false;
+  const m = /^https?:\/\/([^/?#]*)/i.exec(s);
+  return !!m && m[1] !== "";
+}
+
+/** The message for a key or a step that cannot be saved, or null. */
+function actionProblem(k, c, names) {
+  const a = k.action;
+  if (a === "launch" && !k.target) return "Launch needs a target: a program, file or URL.";
+  if (a === "hotkey" && !k.keys) return "Hotkey needs keys, for example ctrl+shift+m.";
+  if (a === "page" && !(k.target && names.some((n) => sameName(n, k.target)))) return "Choose the page this button opens.";
+  if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first";
+  if (a === "adguard_protection" && !c.adguard) return "Set up AdGuard Home under Integrations first";
+  if (a === "obs_scene" && !k.target) return "Enter a scene name";
+  if (a === "obs_mute" && !k.target) return "Enter an audio source name";
+  if (a === "text") {
+    const t = (k.text || "").replace(/\r\n/g, "\n");
+    if (!t) return "Enter the text to type.";
+    if (chars(t) > MAX_TEXT) return "Text can be at most " + MAX_TEXT + " characters.";
+    if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(t)) return "Text can only contain tab and line break as control characters.";
+  }
+  if (a === "url" && !linkOk(k.target || "")) return "Enter an http:// or https:// link.";
+  return null;
+}
+
+/** A macro's own findings, with the step to focus. */
+function stepsProblem(k, c, names) {
+  const steps = k.steps || [];
+  if (!steps.length) return "Add at least one step.";
+  if (steps.length > MAX_STEPS) return "A macro can have at most " + MAX_STEPS + " steps.";
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i], n = i + 1;
+    let msg = null;
+    if (s.wait !== undefined) {
+      if (!(Number.isInteger(s.wait) && s.wait >= 1 && s.wait <= MAX_WAIT)) msg = "Step " + n + ": wait must be 1 to " + MAX_WAIT + " ms.";
+    } else if ((msg = actionProblem(s, c, names))) {
+      msg = "Step " + n + ": " + msg;
+    } else if (s.action === "lock" && i < steps.length - 1) {
+      msg = "Step " + n + ": Lock must be the last step.";
+    }
+    if (msg) return { text: msg, step: i };
+  }
+  if (waitTotal(steps) > MAX_WAIT) {
+    return { text: "Waits can add up to at most " + MAX_WAIT / 1000 + " s.", step: steps.findIndex((s) => s.wait !== undefined) };
+  }
+  return null;
+}
+
 function check(c) {
   // URL findings open the Integrations dialog instead of choosing a key.
   if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://", dialog: true };
@@ -205,15 +261,8 @@ function check(c) {
     for (let b = 0; b < buttons.length; b++) {
       const k = buttons[b];
       if (!k.label.trim()) return { p, b, msg: "This button needs a label." };
-      if (k.action === "launch" && !k.target) return { p, b, msg: "Launch needs a target: a program, file or URL." };
-      if (k.action === "hotkey" && !k.keys) return { p, b, msg: "Hotkey needs keys, for example ctrl+shift+m." };
-      if (k.action === "page" && !(k.target && names.some((n) => sameName(n, k.target)))) {
-        return { p, b, msg: "Choose the page this button opens." };
-      }
-      if (k.action.startsWith("obs_") && !c.obs) return { p, b, msg: "Set up OBS under Integrations first" };
-      if (k.action === "adguard_protection" && !c.adguard) return { p, b, msg: "Set up AdGuard Home under Integrations first" };
-      if (k.action === "obs_scene" && !k.target) return { p, b, msg: "Enter a scene name" };
-      if (k.action === "obs_mute" && !k.target) return { p, b, msg: "Enter an audio source name" };
+      const msg = actionProblem(k, c, names) || (k.action === "multi" ? stepsProblem(k, c, names) : null);
+      if (msg) return { p, b, msg: msg.text || msg, step: msg.step };
     }
   }
   return null;
@@ -231,6 +280,7 @@ async function save() {
     if (found.dialog) return openIntegrations(found.msg);
     sel = { p: found.p, b: found.b };
     render();
+    if (found.step !== undefined) focusStep(found.step);
     return;
   }
   if (!savedBefore()) {
@@ -505,6 +555,9 @@ function renderForm() {
   setVal($("f-target"), k.target || "");
   setVal($("f-args"), k.args || "");
   setVal($("f-keys"), k.keys || "");
+  setVal($("f-text"), k.text || "");
+  showCount($("f-text-count"), k.text || "");
+  renderSteps();
 
   const pick = $("f-page");
   pick.textContent = "";
@@ -524,6 +577,158 @@ function renderForm() {
 
   $("f-repeat-row").hidden = NO_REPEAT.includes(k.action);
   $("f-repeat").checked = k.repeat ?? REPEAT_DEFAULT.includes(k.action);
+}
+
+const waitTotal = (steps) => steps.reduce((t, s) => t + (Number.isInteger(s.wait) ? s.wait : 0), 0);
+const seconds = (ms) => String(ms / 1000);
+
+function showCount(el, t) {
+  const n = chars(t);
+  el.textContent = n + " / " + MAX_TEXT;
+  el.classList.toggle("over", n > MAX_TEXT);
+}
+
+let stepsOf = null;   // the key whose list is built
+let stepsShape = "";  // its steps' actions, in order
+let stepFocus = null; // [index, button class] to focus after the next build
+
+function stepEl(i) { return $("f-steps").children[i]; }
+
+function focusStep(i) {
+  const row = stepEl(i);
+  if (row) row.querySelector("select").focus();
+}
+
+function stepRow(k, s, i) {
+  const n = i + 1, li = document.createElement("li");
+  li.className = "step";
+  const head = document.createElement("div");
+  head.className = "step-head";
+  const sel = document.createElement("select");
+  sel.setAttribute("aria-label", "Step " + n + " action");
+  const labels = {};
+  for (const o of $("f-action").options) labels[o.value] = o.textContent;
+  for (const a of STEP_ACTIONS.concat("wait")) {
+    const o = document.createElement("option");
+    o.value = a;
+    o.textContent = a === "wait" ? "Wait" : labels[a];
+    sel.append(o);
+  }
+  sel.value = s.wait !== undefined ? "wait" : s.action;
+  sel.onchange = () => {
+    k.steps[i] = sel.value === "wait" ? { wait: 500 } : { action: sel.value };
+    changed();
+  };
+  head.append(sel);
+  const tool = (cls, glyph, label, off, run) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn step-btn " + cls;
+    b.textContent = glyph;
+    b.title = label;
+    b.setAttribute("aria-label", label + " (step " + n + ")");
+    b.disabled = off;
+    b.onclick = run;
+    head.append(b);
+  };
+  const move = (d, cls) => () => {
+    k.steps.splice(i + d, 0, k.steps.splice(i, 1)[0]);
+    stepFocus = [i + d, cls];
+    changed();
+  };
+  tool("up", "\u2191", "Move up", i === 0, move(-1, "up"));
+  tool("down", "\u2193", "Move down", i === k.steps.length - 1, move(1, "down"));
+  tool("rm", "\u00d7", "Remove", false, () => {
+    k.steps.splice(i, 1);
+    stepFocus = [Math.min(i, k.steps.length - 1), "sel"];
+    changed();
+  });
+  li.append(head);
+
+  const field = (name, input) => {
+    const l = document.createElement("label");
+    l.className = "field";
+    l.append(name + " ", input);
+    li.append(l);
+  };
+  const textInput = (key, placeholder) => {
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.autocomplete = "off";
+    inp.spellcheck = false;
+    inp.placeholder = placeholder || "";
+    inp.value = s[key] || "";
+    inp.oninput = () => {
+      if (inp.value) s[key] = inp.value; else delete s[key];
+      changed();
+    };
+    return inp;
+  };
+  const a = s.action;
+  if (s.wait !== undefined) {
+    const inp = document.createElement("input");
+    inp.type = "number";
+    inp.min = 1; inp.max = MAX_WAIT; inp.step = 1;
+    inp.setAttribute("inputmode", "numeric");
+    inp.value = s.wait;
+    inp.oninput = () => {
+      s.wait = inp.valueAsNumber;
+      if (Number.isNaN(s.wait)) s.wait = 0; // empty: reads as invalid at save
+      changed();
+    };
+    field("Milliseconds", inp);
+    return li;
+  }
+  const fields = ACTIONS[a] || [];
+  if (fields.includes("target")) {
+    const [name, hint] = TARGET_FIELD[a] || TARGET_FIELD.launch;
+    field(name, textInput("target", hint));
+  }
+  if (fields.includes("args")) field("Arguments", textInput("args"));
+  if (fields.includes("keys")) field("Keys", textInput("keys", "ctrl+shift+m"));
+  if (fields.includes("text")) {
+    const ta = document.createElement("textarea");
+    ta.rows = 3;
+    ta.spellcheck = false;
+    ta.value = s.text || "";
+    const count = document.createElement("span");
+    count.className = "count";
+    count.setAttribute("aria-live", "polite");
+    showCount(count, ta.value);
+    ta.oninput = () => {
+      if (ta.value) s.text = ta.value; else delete s.text;
+      showCount(count, ta.value);
+      changed();
+    };
+    field("Text", ta);
+    li.lastChild.append(count);
+  }
+  return li;
+}
+
+/** Rebuilds the list only when its shape changes, so typing in a step keeps its focus. */
+function renderSteps() {
+  const k = button();
+  if (!k || k.action !== "multi") { stepsOf = null; return; }
+  const steps = k.steps || (k.steps = []);
+  const shape = steps.map((s) => (s.wait !== undefined ? "wait" : s.action)).join(",");
+  if (k !== stepsOf || shape !== stepsShape) {
+    stepsOf = k;
+    stepsShape = shape;
+    const list = $("f-steps");
+    list.textContent = "";
+    steps.forEach((s, i) => list.append(stepRow(k, s, i)));
+  }
+  $("step-add").disabled = steps.length >= MAX_STEPS;
+  $("f-steps-sum").textContent = steps.length + " of " + MAX_STEPS + " steps \u00b7 " + seconds(waitTotal(steps)) + " s of " + seconds(MAX_WAIT) + " s waiting";
+  if (stepFocus) {
+    const [i, cls] = stepFocus;
+    stepFocus = null;
+    const row = stepEl(i);
+    if (!row) return $("step-add").focus();
+    const btn = cls !== "sel" && row.querySelector("." + cls + ":not(:disabled)") || row.querySelector(".step-btn:not(:disabled)");
+    (cls === "sel" ? row.querySelector("select") : btn).focus();
+  }
 }
 
 async function deleteButton() {
@@ -808,14 +1013,30 @@ function wire() {
   text("f-target", "target");
   text("f-args", "args");
   text("f-keys", "keys");
+  $("f-text").addEventListener("input", (e) => {
+    button().text = e.target.value || null;
+    changed();
+  });
+  $("step-add").onclick = () => {
+    const k = button();
+    k.steps.push({ action: "mute" });
+    stepFocus = [k.steps.length - 1, "sel"];
+    changed();
+  };
   $("f-color").addEventListener("input", (e) => { button().color = e.target.value; changed(); });
   $("f-nocolor").addEventListener("change", (e) => {
     button().color = e.target.checked ? null : $("f-color").value;
     changed();
   });
-  $("f-action").addEventListener("change", (e) => {
-    Object.assign(button(), { action: e.target.value, target: null, args: null, keys: null, repeat: null });
-    linkOf.delete(button());
+  $("f-action").addEventListener("change", async (e) => {
+    const k = button(), next = e.target.value;
+    const n = k.steps ? k.steps.length : 0;
+    if (k.action === "multi" && n && next !== "multi" && !(await ask("Remove " + n + (n === 1 ? " step?" : " steps?"), "Remove"))) {
+      e.target.value = "multi";
+      return;
+    }
+    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, steps: next === "multi" ? [] : null, repeat: null });
+    linkOf.delete(k);
     changed();
   });
   $("f-page").addEventListener("change", (e) => {
@@ -831,6 +1052,7 @@ function wire() {
   });
   $("b-dup").onclick = () => {
     const copy = Object.assign({}, button());
+    if (copy.steps) copy.steps = copy.steps.map((s) => Object.assign({}, s));
     if (linkOf.has(button())) linkOf.set(copy, linkOf.get(button()));
     page().buttons.splice(sel.b + 1, 0, copy);
     sel.b++;
