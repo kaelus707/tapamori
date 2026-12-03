@@ -1,2 +1,38 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Tapamori</title><link rel="stylesheet" href="/app.css"></head><body><script src="/app.js"></script></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Tapamori">
+<meta name="theme-color" content="#0b0c0e">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/app.css">
+<title>Tapamori</title>
+</head>
+<body>
+<div id="bar" class="bar" role="alert" hidden></div>
+
+<main id="deck" class="deck" hidden>
+  <div id="grid" class="grid"></div>
+  <p id="empty" class="empty" hidden>No buttons to show. Add or fix <code>[[button]]</code> entries in <code>tapamori.toml</code> on your PC, then reload this page.</p>
+</main>
+
+<form id="pair" class="pair" hidden novalidate>
+  <img class="pair-mark" src="/icon.png" width="56" height="56" alt="">
+  <h1 class="pair-title">Pair this device</h1>
+  <p class="pair-hint">Enter the 6-digit code shown in the Tapamori window on your PC.</p>
+  <label class="sr-only" for="code">Pairing code</label>
+  <input id="code" class="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="6" placeholder="000000" spellcheck="false" autocapitalize="off">
+  <p id="pair-msg" class="pair-msg" role="status" aria-live="polite"></p>
+  <button id="pair-go" class="pair-go" type="submit">Pair</button>
+</form>
+
+<div id="offline" class="offline" role="status" aria-live="polite" hidden><p><span class="pulse" aria-hidden="true"></span>PC offline – reconnecting…</p></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/app.js"></script>
+</body>
+</html>
