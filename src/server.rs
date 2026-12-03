@@ -1207,7 +1207,7 @@ mod tests {
         assert_eq!(r["restart"], false);
         assert_eq!(f.state.deck.lock().unwrap().button(0).unwrap().label, "Files");
         let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&token), None).await;
-        assert_eq!(deck["buttons"][0]["label"], "Files");
+        assert_eq!(deck["pages"][0]["buttons"][0]["label"], "Files");
     }
 
     #[tokio::test]
@@ -1270,7 +1270,7 @@ mod tests {
         assert!(error.starts_with("Could not save tapamori.toml: "), "{error}");
         assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), config::DEFAULT_TOML);
         let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&token), None).await;
-        assert_eq!(deck["buttons"][0]["label"], "Explorer");
+        assert_eq!(deck["pages"][0]["buttons"][0]["label"], "Explorer");
     }
 
     type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
