@@ -235,7 +235,7 @@ body {
   padding: 0 24px;
   overflow: hidden;
   cursor: ew-resize;
-  touch-action: none; /* a horizontal drag must not turn into a scroll and cancel */
+  touch-action: pan-y; /* vertical swipes still scroll the deck; app.js only takes horizontal drags and taps */
 }
 .slider .icon { font-size: calc(var(--icon, 40px) * .75); }
 .slider .label { margin: 0 0 0 14px; text-align: left; -webkit-line-clamp: 1; }
