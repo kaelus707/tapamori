@@ -139,7 +139,8 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     }
 
     let (live_tx, live_rx) = tokio::sync::watch::channel(audio::LiveState::default());
-    audio::spawn_poller(live_tx);
+    let wants = Arc::new(audio::Wants::default());
+    audio::spawn_poller(live_tx, wants.clone());
     // Scoped: the guard borrows the runtime, which `shutdown_background` consumes at the end.
     let (obs, adguard) = {
         let _rt = runtime.enter();
@@ -159,6 +160,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         obs,
         adguard,
         macro_lock: Default::default(),
+        wants,
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
 

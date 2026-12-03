@@ -268,6 +268,9 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   -webkit-box-orient: vertical;
   overflow-wrap: break-word;
 }
+/* Placeholder face of now_playing and stat keys: never a real title or reading. */
+.ph { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: clamp(13px, 17cqi, 22px); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ph-sub { font-size: clamp(10px, 10cqi, 12px); font-weight: 500; color: var(--muted); }
 /* The volume slider is a full-row key on the deck too. */
 .key.slider { grid-column: 1 / -1; aspect-ratio: auto; min-height: 64px; flex-direction: row; justify-content: flex-start; padding: 0 20px; }
 .key.slider .icon { font-size: 26px; }
@@ -419,3 +422,4 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 @media (prefers-reduced-motion: reduce) {
   .btn, .key::before, .key::after { transition: none; }
 }
+#f-stat { min-height: 44px; }

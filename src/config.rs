@@ -10,6 +10,23 @@ use toml::Spanned;
 
 pub const DEFAULT_TOML: &str = include_str!("default.toml");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StatKind {
+    Cpu,
+    Ram,
+    Clock,
+}
+
+impl StatKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StatKind::Cpu => "cpu",
+            StatKind::Ram => "ram",
+            StatKind::Clock => "clock",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Launch {
@@ -52,6 +69,12 @@ pub enum Action {
     },
     Multi {
         steps: Vec<Step>,
+    },
+    /// Display button: shows the current title and acts as play/pause.
+    NowPlaying,
+    /// Display tile: shows a live value, does nothing when pressed.
+    Stat {
+        stat: StatKind,
     },
 }
 
@@ -199,6 +222,25 @@ impl Deck {
             Action::ObsScene { scene } => Some(scene),
             _ => None,
         })
+    }
+
+    /// True if any button is `now_playing`.
+    pub fn shows_media(&self) -> bool {
+        self.buttons().any(|b| b.action == Action::NowPlaying)
+    }
+
+    /// The `stat` of every `stat` tile, sorted and without duplicates.
+    pub fn stat_kinds(&self) -> Vec<StatKind> {
+        let mut kinds: Vec<StatKind> = self
+            .buttons()
+            .filter_map(|b| match b.action {
+                Action::Stat { stat } => Some(stat),
+                _ => None,
+            })
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        kinds
     }
 
     fn names(&self, name: impl Fn(&Action) -> Option<&String>) -> Vec<String> {
@@ -365,6 +407,8 @@ pub struct EditButton {
     /// Raw, as in the file.
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(default)]
+    pub stat: Option<String>,
     /// Last: the TOML writer emits sub-tables after the plain values.
     #[serde(default)]
     pub steps: Option<Vec<EditStep>>,
@@ -465,6 +509,8 @@ struct RawButton {
     keys: Option<Spanned<String>>,
     repeat: Option<bool>,
     text: RawField,
+    // Untyped, so every wrong type gives the same message.
+    stat: RawField,
     // Untyped, so a wrong type is reported with its step number (toml would only give a line).
     wait: RawField,
     steps: Option<Vec<Spanned<RawButton>>>,
@@ -841,6 +887,16 @@ fn parse_action(
             check_link(&url).map_err(|m| err(span.clone(), m.into()))?;
             Action::Url { url }
         }
+        "now_playing" => Action::NowPlaying,
+        "stat" => {
+            let stat = match b.stat.as_ref().map(|f| f.get_ref()) {
+                Some(toml::Value::String(v)) if v == "cpu" => StatKind::Cpu,
+                Some(toml::Value::String(v)) if v == "ram" => StatKind::Ram,
+                Some(toml::Value::String(v)) if v == "clock" => StatKind::Clock,
+                _ => return Err(err(span, "`stat` must be cpu, ram or clock".into())),
+            };
+            Action::Stat { stat }
+        }
         other => return Err(err(act.span(), format!("unknown action `{other}`"))),
     })
 }
@@ -862,6 +918,8 @@ fn parse_step(
         ("color", s.color.is_some()),
         ("repeat", s.repeat.is_some()),
         ("steps", s.steps.is_some()),
+        // A tile step says `cannot be a step` below instead.
+        ("stat", s.stat.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "stat")),
     ];
     if let Some((name, _)) = forbidden.iter().find(|(_, present)| *present) {
         return Err(err(format!("steps do not take `{name}`")));
@@ -893,7 +951,7 @@ fn parse_step(
         }
         (Some(act), None) => {
             let name = act.get_ref();
-            if matches!(name.as_str(), "multi" | "page" | "volume") {
+            if matches!(name.as_str(), "multi" | "page" | "volume" | "now_playing" | "stat") {
                 return Err(err(format!("`{name}` cannot be a step")));
             }
             let action = parse_action(src, span.clone(), &s, ctx, &prefix)?;
@@ -929,6 +987,9 @@ fn parse_button(
     }
     if b.wait.is_some() {
         return Err(err(span, "only a step takes `wait`".into()));
+    }
+    if b.stat.is_some() && act.get_ref() != "stat" {
+        return Err(err(span, "only `stat` takes `stat`".into()));
     }
     if multi && b.repeat.is_some() {
         return Err(err(span, "`multi` does not take `repeat`".into()));
@@ -994,6 +1055,8 @@ fn parse_button(
                 | Action::AdguardProtection
                 | Action::Text { .. }
                 | Action::Url { .. }
+                | Action::NowPlaying
+                | Action::Stat { .. }
         )
     {
         return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
@@ -1012,6 +1075,7 @@ fn parse_button(
         keys: b.keys.map(Spanned::into_inner),
         repeat: b.repeat,
         text: raw_string(src, &span, &b.text, "text", "")?,
+        stat: raw_string(src, &span, &b.stat, "stat", "")?,
         steps: edit_steps,
     };
     let button = Button {
@@ -1305,6 +1369,26 @@ action = "volume_up"
 repeat = false
 
 [[page.button]]
+label = "Music"
+icon = "🎵"
+action = "now_playing"
+
+[[page.button]]
+label = "CPU"
+action = "stat"
+stat = "cpu"
+
+[[page.button]]
+label = "RAM"
+action = "stat"
+stat = "ram"
+
+[[page.button]]
+label = "Time"
+action = "stat"
+stat = "clock"
+
+[[page.button]]
 label = "Übersicht"
 action = "page"
 target = "übersicht"
@@ -1391,6 +1475,9 @@ action='obs_record'
             assert_eq!(parse_edit(&written).unwrap(), edit);
             assert_eq!(written.contains("[[page.button.steps]]"), src == all_fields);
         }
+        let json = serde_json::to_string(&parse_edit(all_fields).unwrap()).unwrap();
+        assert!(json.contains(r#""action":"stat","target":null,"args":null,"keys":null,"repeat":null,"text":null,"stat":"cpu""#), "{json}");
+        assert!(json.contains(r#""stat":null"#), "{json}");
     }
 
     #[test]
@@ -2252,6 +2339,121 @@ action='lock'
         assert_eq!(e, format!("line {line}: step 2: waits add up to more than 10000 ms"));
         let e = steps_deck("{action='mute'},{wait='1500'}").unwrap_err();
         assert!(e.ends_with("step 2: `wait` must be 1 to 10000 ms"), "{e}");
+    }
+
+    #[test]
+    fn now_playing_and_stat_parse() {
+        let d = parse(&format!("{SECTIONS}[[button]]
+label='Music'
+action='now_playing'
+[[button]]
+label='CPU'
+action='stat'
+stat='cpu'
+[[button]]
+label='Time'
+action='stat'
+stat='clock'
+")).unwrap();
+        let got: Vec<_> = d.buttons().map(|b| (b.action.clone(), b.repeat)).collect();
+        assert_eq!(got, [
+            (Action::NowPlaying, false),
+            (Action::Stat { stat: StatKind::Cpu }, false),
+            (Action::Stat { stat: StatKind::Clock }, false),
+        ]);
+        assert_eq!(one_button("action='stat'
+stat='ram'
+").unwrap().button(0).unwrap().action, Action::Stat { stat: StatKind::Ram });
+        assert!(one_button("action='now_playing'
+icon='🎵'
+image='cover.png'
+").is_ok());
+        let two = parse(&format!("{SECTIONS}[[button]]
+label='a'
+action='stat'
+stat='cpu'
+[[button]]
+label='b'
+action='stat'
+stat='cpu'
+")).unwrap();
+        assert_eq!(two.stat_kinds(), [StatKind::Cpu]);
+    }
+
+    #[test]
+    fn stat_rules() {
+        let line = format!("{SECTIONS}[[button]]
+").matches('\n').count();
+        for f in ["", "stat='gpu'
+", "stat='CPU'
+", "stat=5
+", "stat=['cpu']
+"] {
+            let e = one_button(&format!("action='stat'
+{f}")).unwrap_err();
+            assert_eq!(e, format!("line {line}: `stat` must be cpu, ram or clock"), "{f}");
+        }
+        let e = one_button("action='mute'
+stat='cpu'
+").unwrap_err();
+        assert_eq!(e, format!("line {line}: only `stat` takes `stat`"));
+    }
+
+    #[test]
+    fn tiles_take_no_repeat() {
+        let line = format!("{SECTIONS}[[button]]
+").matches('\n').count();
+        let e = one_button("action='now_playing'
+repeat=true
+").unwrap_err();
+        assert_eq!(e, format!("line {line}: `now_playing` does not take `repeat`"));
+        let e = one_button("action='stat'
+stat='cpu'
+repeat=false
+").unwrap_err();
+        assert_eq!(e, format!("line {line}: `stat` does not take `repeat`"));
+    }
+
+    #[test]
+    fn tiles_are_not_steps() {
+        let head = format!("{SECTIONS}[[button]]
+label='G'
+action='multi'
+steps = [
+");
+        let line = head.matches('\n').count() + 1;
+        for step in ["{ action='now_playing' }", "{ action='stat', stat='cpu' }"] {
+            let name = if step.contains("stat") { "stat" } else { "now_playing" };
+            let e = parse(&format!("{head}{step}]
+")).unwrap_err();
+            assert_eq!(e, format!("line {line}: step 1: `{name}` cannot be a step"));
+        }
+        let e = parse(&format!("{head}{{ action='mute', stat='cpu' }}]
+")).unwrap_err();
+        assert_eq!(e, format!("line {line}: step 1: steps do not take `stat`"));
+    }
+
+    #[test]
+    fn deck_shows_media_and_stat_kinds() {
+        let tiles = |extra: &str| parse(&format!("{SECTIONS}[[page]]
+name='A'
+{}
+{extra}", ["clock", "cpu", "clock"].map(|k| format!("[[page.button]]
+label='t'
+action='stat'
+stat='{k}'
+")).concat())).unwrap();
+        let d = tiles("");
+        assert!(!d.shows_media());
+        assert_eq!(d.stat_kinds(), [StatKind::Cpu, StatKind::Clock]);
+        assert_eq!(StatKind::Ram.as_str(), "ram");
+        let d = tiles("[[page]]
+name='B'
+[[page.button]]
+label='m'
+action='now_playing'
+");
+        assert!(d.shows_media());
     }
 
     #[test]

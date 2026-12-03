@@ -1,7 +1,7 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::adguard::{self, AdguardError};
 use crate::audio::LiveState;
-use crate::config::{self, Action, Deck, EditConfig, Step};
+use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
 use crate::obs::{self, ObsCommand, ObsError};
@@ -49,6 +49,8 @@ pub struct AppState {
     pub adguard: adguard::AdguardHandle,
     /// Held while a macro runs; a second macro press gets 429 instead of waiting.
     pub macro_lock: Arc<tokio::sync::Mutex<()>>,
+    /// What the poller reads; set from the deck so nothing is queried for tiles that are not shown.
+    pub wants: Arc<crate::audio::Wants>,
 }
 
 /// Hands the deck's `[obs]` and `[adguard]` to the handles; equal settings keep the connection,
@@ -63,6 +65,13 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
         base: a.url.clone(),
         auth: adguard::auth_header(a.username.as_deref(), a.password.as_deref()),
     }));
+    let kinds = deck.stat_kinds();
+    st.wants.set(
+        deck.shows_media(),
+        kinds.contains(&StatKind::Cpu),
+        kinds.contains(&StatKind::Ram),
+        kinds.contains(&StatKind::Clock),
+    );
 }
 
 type Shared = Arc<AppState>;
@@ -195,11 +204,14 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::ObsMute { .. } => Some("obs_mute"),
                         Action::AdguardProtection => Some("adguard_protection"),
                         Action::Multi { .. } => Some("multi"),
+                        Action::NowPlaying => Some("now_playing"),
+                        Action::Stat { .. } => Some("stat"),
                         _ => None,
                     };
                     let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
                     match &b.action {
                         Action::Page { page } => button["page"] = json!(page),
+                        Action::Stat { stat } => button["stat"] = json!(stat.as_str()),
                         // The UI lights these by name from the live state.
                         Action::ObsScene { scene: target } | Action::ObsMute { input: target } => button["target"] = json!(target),
                         _ => {}
@@ -263,6 +275,9 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         if matches!(button.action, Action::Page { .. }) {
             return err(StatusCode::BAD_REQUEST, "page buttons are handled by the client");
         }
+        if matches!(button.action, Action::Stat { .. }) {
+            return err(StatusCode::BAD_REQUEST, "Display tiles do nothing");
+        }
         // The handles follow the deck under this lock, so they hold the settings this rev approved.
         (button.label.clone(), button.action.clone(), (st.obs.settings(), st.adguard.settings()))
     };
@@ -287,6 +302,7 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
     if let Action::Multi { steps } = action {
         return press_macro(st, label, steps, approved).await;
     }
+    let action = if action == Action::NowPlaying { Action::PlayPause } else { action };
     logln!("[press] {label}");
     match run_action(&st, action, None).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
@@ -537,7 +553,23 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
         })
     });
     let adguard = deck.adguard.as_ref().map(|_| json!({ "protection": st.adguard.current() }));
+    let kinds = deck.stat_kinds();
+    let media = s.media.as_ref().filter(|_| deck.shows_media()).map(|m| json!({ "title": m.title, "artist": m.artist }));
+    let stats = (!kinds.is_empty()).then(|| {
+        let mut o = serde_json::Map::new();
+        for kind in kinds {
+            let v = match kind {
+                StatKind::Cpu => s.stats.cpu.map(u64::from),
+                StatKind::Ram => s.stats.ram.map(u64::from),
+                StatKind::Clock => s.stats.clock.map(u64::from),
+            };
+            o.insert(kind.as_str().to_owned(), json!(v));
+        }
+        serde_json::Value::Object(o)
+    });
     let mut message = json!(s);
+    message["media"] = json!(media);
+    message["stats"] = json!(stats);
     message["page"] = json!(page);
     message["obs"] = json!(obs);
     message["adguard"] = json!(adguard);
@@ -872,6 +904,7 @@ mod tests {
             obs,
             adguard: adguard::spawn_with(adguard::Timing::FAST),
             macro_lock: Default::default(),
+            wants: Default::default(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
@@ -975,6 +1008,7 @@ mod tests {
             obs: f.state.obs.clone(),
             adguard: f.state.adguard.clone(),
             macro_lock: Default::default(),
+            wants: Default::default(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -1913,7 +1947,7 @@ mod tests {
         f.live_tx.send(first).unwrap();
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null, "page": null, "obs": null, "adguard": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null, "media": null, "stats": null, "page": null, "obs": null, "adguard": null }));
         f.live_tx
             .send(crate::audio::LiveState {
                 volume: Some(42),
@@ -1922,7 +1956,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true, "page": null, "obs": null, "adguard": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true, "media": null, "stats": null, "page": null, "obs": null, "adguard": null }));
     }
 
     fn live_text(msg: WsMsg) -> String {
@@ -2338,6 +2372,149 @@ mod tests {
             }
         }
     }
+    const TILES_TOML: &str = "[[page]]\nname='Main'\n\
+[[page.button]]\nlabel='Music'\nicon='M'\naction='now_playing'\n\
+[[page.button]]\nlabel='CPU'\nicon='C'\naction='stat'\nstat='cpu'\n\
+[[page.button]]\nlabel='Time'\nicon='T'\naction='stat'\nstat='clock'\n\
+[[page.button]]\nlabel='Plain'\nicon='P'\naction='mute'\n";
+    const PLAIN_TOML: &str = "[[page]]\nname='Main'\n[[page.button]]\nlabel='Plain'\nicon='P'\naction='mute'\n";
+    const MARK: &str = "Mark-Title-7Q";
+    const MARK_ARTIST: &str = "Mark-Artist-7Q";
+
+    fn fx_tiles(toml: &str) -> Fx {
+        fx_with(toml, config::parse(toml).unwrap())
+    }
+
+    fn mark_state() -> crate::audio::LiveState {
+        crate::audio::LiveState {
+            media: Some(crate::audio::Media { title: Some(MARK.into()), artist: Some(MARK_ARTIST.into()) }),
+            stats: crate::audio::Stats { cpu: Some(37), ram: Some(50), clock: Some(605) },
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn deck_reports_now_playing_and_stat() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let b = &v["pages"][0]["buttons"];
+        let kinds: Vec<_> = (0..4).map(|i| b[i]["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["now_playing", "stat", "stat", "mute"]);
+        assert_eq!((b[1]["stat"].as_str(), b[2]["stat"].as_str()), (Some("cpu"), Some("clock")));
+        assert!(b[0].get("stat").is_none() && b[3].get("stat").is_none());
+    }
+
+    #[tokio::test]
+    async fn press_stat_is_400_and_runs_nothing() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        for body in [r#"{"id":1}"#, r#"{"id":1,"value":5}"#] {
+            let (s, v, _) = press_with_revision(&f, Some(&t), body, &rev).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST);
+            assert_eq!(v, json!({ "error": "Display tiles do nothing" }));
+        }
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn press_now_playing_runs_play_pause() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, &rev).await;
+        assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(*f.calls.lock().unwrap(), [Action::PlayPause]);
+    }
+
+    #[tokio::test]
+    async fn sync_sets_wants_from_deck() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let w = &f.state.wants;
+        let now = || (w.media.load(Relaxed), w.cpu.load(Relaxed), w.ram.load(Relaxed), w.clock.load(Relaxed));
+        assert_eq!(now(), (true, true, false, true));
+        std::fs::write(&f.cfg, PLAIN_TOML).unwrap();
+        deck_rev(&f, &t).await;
+        assert_eq!(now(), (false, false, false, false));
+    }
+
+    #[tokio::test]
+    async fn live_sends_media_and_only_deck_stats() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        f.live_tx.send(mark_state()).unwrap();
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!(v["media"], json!({ "title": MARK, "artist": MARK_ARTIST }));
+        assert_eq!(v["stats"], json!({ "cpu": 37, "clock": 605 }));
+    }
+
+    #[tokio::test]
+    async fn live_hides_media_without_now_playing_key() {
+        let f = fx_tiles(PLAIN_TOML);
+        let t = pair(&f).await;
+        f.live_tx.send(mark_state()).unwrap();
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        let text = live_text(next_msg(&mut ws).await);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((&v["media"], &v["stats"]), (&Value::Null, &Value::Null));
+        assert!(!text.contains("Mark"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn live_drops_media_when_key_removed() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        f.live_tx.send(mark_state()).unwrap();
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        assert!(live_json(next_msg(&mut ws).await)["media"].is_object());
+        let without = "[[page]]\nname='Main'\n\
+[[page.button]]\nlabel='Time'\nicon='T'\naction='stat'\nstat='clock'\n\
+[[page.button]]\nlabel='Plain'\nicon='P'\naction='mute'\n";
+        std::fs::write(&f.cfg, without).unwrap();
+        deck_rev(&f, &t).await;
+        f.live_tx.send(crate::audio::LiveState { volume: Some(1), ..mark_state() }).unwrap();
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!(v["media"], Value::Null);
+        assert_eq!(v["stats"], json!({ "clock": 605 }));
+    }
+
+    #[tokio::test]
+    async fn live_rejects_bad_token_without_media() {
+        let f = fx_tiles(TILES_TOML);
+        let _ = pair(&f).await;
+        f.live_tx.send(mark_state()).unwrap();
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&"0".repeat(64))).await;
+        assert_not_paired(next_msg(&mut ws).await);
+    }
+
+    #[tokio::test]
+    async fn media_title_never_reaches_log() {
+        let f = fx_tiles(TILES_TOML);
+        let log = f.cfg.with_file_name("tapamori.log");
+        crate::log::init(&log);
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        f.live_tx.send(mark_state()).unwrap();
+        assert!(live_text(next_msg(&mut ws).await).contains(MARK));
+        let rev = deck_rev(&f, &t).await;
+        press_with_revision(&f, Some(&t), r#"{"id":0}"#, &rev).await;
+        press_with_revision(&f, Some(&t), r#"{"id":1}"#, &rev).await;
+        deck_rev(&f, &t).await;
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("[press] Music") && !text.contains("Mark-"), "{text}");
+    }
+
     #[tokio::test]
     #[ignore = "E2E helper: fake OBS on 127.0.0.1:4456 and fake AdGuard on 127.0.0.1:3001 for 15 minutes"]
     async fn e2e_fakes() {

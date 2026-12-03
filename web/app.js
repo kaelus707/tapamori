@@ -125,11 +125,31 @@ function setLive(s) {
     playing: bool(s.playing),
     page: typeof s.page === 'string' ? s.page : null,
     obs: liveObs(s.obs),
+    media: liveMedia(s.media),
+    stats: liveStats(s.stats),
     adguard: s.adguard !== null && typeof s.adguard === 'object' ? { protection: bool(s.adguard.protection) } : null
   };
   // Fresh live news: a slider that is no longer being set may show it again.
   Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
   repaint();
+}
+
+// { title, artist } of strings or null; anything else, or nothing to show, is null.
+function liveMedia(m) {
+  if (m === null || typeof m !== 'object') return null;
+  var t = typeof m.title === 'string' ? m.title : null, a = typeof m.artist === 'string' ? m.artist : null;
+  return t === null && a === null ? null : { title: t, artist: a };
+}
+
+// Only whole numbers in range survive (cpu/ram 0-100, clock minute of day 0-1439); the rest is null.
+function liveStats(o) {
+  if (o === null || typeof o !== 'object') return null;
+  var n = function (v, max) { return Number.isInteger(v) && v >= 0 && v <= max ? v : null; };
+  return { cpu: n(o.cpu, 100), ram: n(o.ram, 100), clock: n(o.clock, 1439) };
+}
+
+function clockText(min, locale) {
+  return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(new Date(2000, 0, 1, Math.floor(min / 60), min % 60));
 }
 
 // A malformed obs object counts as no connection; non-boolean mute entries are dropped.
@@ -156,10 +176,13 @@ function repaint() { Array.prototype.forEach.call(grid.children, paintKey); }
 // Shows the live state on a key that has one; unknown values and no socket look neutral.
 function paintKey(el) {
   var s = liveState || {}, k = el.kind;
-  if (k === 'mute' || k === 'play_pause') {
+  if (k === 'mute' || k === 'play_pause' || k === 'now_playing') {
     var on = k === 'mute' ? s.muted : s.playing;
     el.classList.toggle('is-on', on === true);
     if (on == null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
+    if (k === 'now_playing') paintMedia(el, s);
+  } else if (k === 'stat') {
+    paintTile(el, s.stats);
   } else if (INTEGRATION_KINDS.indexOf(k) >= 0) {
     var st = liveState ? integrationOn(k, el.target, liveState) : undefined; // undefined: no socket, neutral
     el.classList.toggle('is-offline', st === null);
@@ -182,6 +205,27 @@ function paintKey(el) {
     if (sl.value !== null && !busy(sl) && (sl.release || !liveState)) sl.value = null;
     paintSlider(sl);
   }
+}
+
+// With a title or artist the key shows them instead of its face; otherwise its normal face and "Nothing playing".
+function paintMedia(el, s) {
+  var m = s.media || null;
+  el.classList.toggle('has-media', m !== null);
+  el.np.state.textContent = s.playing === true ? '\u275A\u275A' : '\u25B6';
+  el.np.title.textContent = m ? m.title || 'Unknown title' : '';
+  el.np.artist.textContent = m && m.artist ? m.artist : '';
+  el.np.artist.hidden = !(m && m.artist);
+  if (m) el.setAttribute('aria-label', 'Now playing: ' + (m.title || 'Unknown title') + (m.artist ? ' by ' + m.artist : ''));
+  else el.removeAttribute('aria-label');
+}
+
+function paintTile(el, stats) {
+  var v = stats ? stats[el.stat] : null; // no socket or no value: neutral
+  if (v == null) v = null;
+  var text = v === null ? '\u2013' : el.stat === 'clock' ? clockText(v) : v + ' %';
+  el.value.textContent = text;
+  if (el.level) { el.level.hidden = v === null; if (v !== null) el.level.firstChild.style.width = v + '%'; }
+  el.setAttribute('aria-label', v === null ? el.label + ', no value' : el.label + ' ' + (el.stat === 'clock' ? text : v + ' percent'));
 }
 
 // Never throws. Returns { net: true, timeout } on a transport failure or missed deadline, else { status, data };
@@ -281,6 +325,7 @@ function validDeck(d) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
             typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.kind === 'obs_scene' || b.kind === 'obs_mute' ? str(b.target) : b.target === undefined) &&
+            (b.kind === 'stat' ? ['cpu', 'ram', 'clock'].indexOf(b.stat) >= 0 : b.stat === undefined) &&
             (b.kind !== 'page' || (Number.isInteger(b.page) && b.page >= 0 && b.page < d.pages.length));
         });
     });
@@ -340,7 +385,7 @@ function showPage(i, manual) {
   kinds = p.buttons.map(function (b) { return b.kind; });
   grid.textContent = '';
   p.buttons.forEach(function (b) {
-    var el = b.kind === 'volume' ? makeSlider(b) : makeKey(b);
+    var el = b.kind === 'volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : makeKey(b);
     grid.appendChild(el);
     paintKey(el); // live state applies on every page
   });
@@ -519,6 +564,12 @@ function makeKey(b) {
     span(btn.level, 'level-fill');
   }
 
+  if (b.kind === 'now_playing') {
+    var np = span(btn, 'np');
+    btn.np = { state: span(np, 'np-state'), title: span(np, 'np-title'), artist: span(np, 'np-artist'), none: span(np, 'np-none', 'Nothing playing') };
+    btn.np.state.setAttribute('aria-hidden', 'true');
+  }
+
   btn.addEventListener('pointerdown', function (e) {
     if (e.button > 0) return;
     // A primary pointer means no other pointer of its type is down, so a held one lost its up event.
@@ -545,6 +596,26 @@ function makeKey(b) {
     if (e.detail === 0 && Date.now() - lastDown > 500) activate(btn, b);
   });
   return btn;
+}
+
+// CPU, RAM and clock readout: display only, so no listeners, no focus and no press feedback.
+function makeTile(b) {
+  var el = document.createElement('div');
+  el.className = 'key tile' + (b.stat === 'clock' ? ' is-clock' : '');
+  el.setAttribute('role', 'img');
+  el.kind = b.kind;
+  el.stat = b.stat;
+  el.label = b.label;
+  if (b.color) el.style.setProperty('--accent', b.color);
+  el.value = span(el, 'tile-value');
+  span(el, 'label', b.label);
+  if (b.stat !== 'clock') {
+    el.classList.add('has-level');
+    el.level = span(el, 'level');
+    el.level.setAttribute('aria-hidden', 'true');
+    span(el.level, 'level-fill');
+  }
+  return el;
 }
 
 // A page key flips locally; the PC is never asked.
