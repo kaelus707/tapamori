@@ -135,7 +135,7 @@ function setLive(s) {
 function liveObs(o) {
   if (o === null || typeof o !== 'object' || typeof o.recording !== 'boolean' || typeof o.streaming !== 'boolean' ||
       !(o.scene === null || typeof o.scene === 'string') || o.inputs_muted === null || typeof o.inputs_muted !== 'object') return null;
-  var muted = {};
+  var muted = Object.create(null); // no prototype: an input may be named __proto__ or constructor
   Object.keys(o.inputs_muted).forEach(function (k) { if (typeof o.inputs_muted[k] === 'boolean') muted[k] = o.inputs_muted[k]; });
   return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted };
 }
