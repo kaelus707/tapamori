@@ -4,14 +4,24 @@
 var TOKEN_KEY = 'tapamori.token';
 var REPEAT_MS = 150;
 var RECONNECT_MS = 3000;
+var HEARTBEAT_MS = 5000; // a stopped PC shows as offline without waiting for a tap
+var FETCH_MS = 4000;     // deadline for every request
 var MIN_KEY_W = 44; // Apple's minimum touch target, in CSS px (= pt)
+var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch into slabs
 
 var $ = function (id) { return document.getElementById(id); };
 var bar = $('bar'), deck = $('deck'), grid = $('grid'), empty = $('empty');
-var pairForm = $('pair'), codeInput = $('code'), pairMsg = $('pair-msg'), pairGo = $('pair-go');
+var pairForm = $('pair'), codeInput = $('code'), pairMsg = $('pair-msg'), pairGo = $('pair-go'), pairNote = $('pair-note');
 var offline = $('offline'), toastEl = $('toast');
 
-var token = localStorage.getItem(TOKEN_KEY);
+// Storage can be blocked (Safari settings); the token then lives only as long as this page.
+function remember(fn) {
+  try { return fn(localStorage); } catch (e) { pairNote.hidden = false; return null; }
+}
+
+var token = remember(function (s) { return s.getItem(TOKEN_KEY); });
+var rev = '';         // revision of the rendered deck, sent with every press
+var beating = false;  // a heartbeat request is pending
 var session = 0;      // bumped on every token change; replies to an older session are ignored
 var gesture = null;   // the one tracked pointer, owned until its up/cancel: { pointerId, pointerType, btn, b, live, timer }
 var inflight = 0;     // press requests pending; while > 0 no other press or repeat tick is sent
@@ -29,25 +39,29 @@ function show(view) {
 function setToken(t) {
   token = t;
   session++;
-  if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY);
+  remember(function (s) { if (t) s.setItem(TOKEN_KEY, t); else s.removeItem(TOKEN_KEY); });
   stopPoll(); // a token change means the PC just answered
 }
 
-// Never throws. Returns { net: true } on a transport failure, else { status, data }; both carry the
-// session and token they were sent with, so handlers can check stale(r) right before any side effect.
-async function api(method, path, body) {
+// Never throws. Returns { net: true, timeout } on a transport failure or missed deadline, else { status, data };
+// both carry the session and token they were sent with, so handlers can check stale(r) right before any side effect.
+async function api(method, path, body, deckRev) {
   var sid = session, sent = token;
   var headers = {};
   if (sent) headers.Authorization = 'Bearer ' + sent;
   if (body) headers['Content-Type'] = 'application/json';
-  var res;
+  if (deckRev) headers['X-Deck-Rev'] = deckRev;
+  var ctl = new AbortController();
+  var timer = setTimeout(function () { ctl.abort(); }, FETCH_MS);
+  var res, data = {};
   try {
-    res = await fetch(path, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
+    res = await fetch(path, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store', signal: ctl.signal });
+    try { data = await res.json(); } catch (e) { if (ctl.signal.aborted) throw e; /* else a non-JSON body */ }
   } catch (e) {
-    return { net: true, sid: sid, tok: sent };
+    return { net: true, timeout: ctl.signal.aborted, sid: sid, tok: sent };
+  } finally {
+    clearTimeout(timer);
   }
-  var data = {};
-  try { data = await res.json(); } catch (e) { /* non-JSON body */ }
   var r = { status: res.status, data: data || {}, sid: sid, tok: sent };
   if (!stale(r) && res.status === 401 && path !== '/api/pair' && sent) unpair(); // bumps the session: r is stale now
   return r;
@@ -84,6 +98,18 @@ async function loadDeck() {
   if (!applyDeck(r) && !loaded) goOffline(); // nothing to show yet: keep retrying
 }
 
+// While the deck is on screen, check the PC is still there; redraw only when the deck changed.
+async function heartbeat() {
+  if (beating || pollTimer || !token || deck.hidden || document.hidden) return;
+  beating = true;
+  var r = await api('GET', '/api/deck');
+  beating = false;
+  if (stale(r) || pollTimer) return;
+  if (r.net) { goOffline(); return; }
+  if (r.status === 200 && validDeck(r.data) && r.data.rev === rev) return;
+  applyDeck(r);
+}
+
 // Draws the deck if the reply is a valid one; otherwise toasts and leaves the current grid alone.
 function applyDeck(r) {
   if (r.status === 200 && validDeck(r.data)) { render(r.data); return true; }
@@ -93,7 +119,7 @@ function applyDeck(r) {
 
 function validDeck(d) {
   var str = function (v) { return typeof v === 'string'; };
-  return d && typeof d.columns === 'number' && d.columns >= 1 && (d.error == null || str(d.error)) &&
+  return d && typeof d.columns === 'number' && d.columns >= 1 && (d.error == null || str(d.error)) && str(d.rev) &&
     Array.isArray(d.buttons) && d.buttons.every(function (b) {
       return b !== null && typeof b === 'object' && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
         typeof b.repeat === 'boolean' && (b.color === null || str(b.color));
@@ -109,6 +135,7 @@ function unpair() {
 function render(d) {
   stopHold(); // its key is about to be replaced; the finger stays owned until its up/cancel reaches window
   loaded = true;
+  rev = d.rev;
   bar.textContent = d.error || '';
   bar.hidden = !d.error;
   columns = d.columns;
@@ -203,10 +230,13 @@ async function tick(g) {
 async function press(btn, id) {
   if (inflight) return null; // one press on the wire at a time; repeat ticks simply retry next time
   inflight++;
-  var r = await api('POST', '/api/press', { id: id });
+  var r = await api('POST', '/api/press', { id: id }, rev);
   inflight--;
   if (stale(r)) return null;
+  // No retry: the PC may have run it already. A stopped PC is caught by the heartbeat.
+  if (r.timeout) { flash(btn, false); toast('No answer from the PC – the action may still have run'); return false; }
   if (r.net) { goOffline(); return false; }
+  if (r.status === 409) { toast('Deck changed – tap again'); loadDeck(); return false; }
   var ok = r.status === 200;
   flash(btn, ok);
   if (!ok) toast(r.data.error || 'Request failed (HTTP ' + r.status + ')');
@@ -228,7 +258,9 @@ function toast(msg) {
 }
 
 // Columns are capped so every key stays >= 44px wide (order kept, it just wraps into more rows).
-// Rows fill the viewport when they fit; otherwise each keeps --key-min and the deck scrolls.
+// Rows fill the viewport when they fit, up to KEY_ASPECT x the key width; otherwise each keeps
+// --key-min and the deck scrolls. A deck with fewer buttons than columns keeps the key width and
+// is centered (CSS centers the grid both ways).
 function layout() {
   if (deck.hidden || !buttonCount) return;
   var ds = getComputedStyle(deck), gs = getComputedStyle(grid);
@@ -238,9 +270,10 @@ function layout() {
   var min = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--key-min')) || 96;
   var rows = Math.ceil(buttonCount / cols);
   var availH = deck.clientHeight - parseFloat(ds.paddingTop) - parseFloat(ds.paddingBottom);
-  var rowH = Math.max(min, Math.floor((availH - gap * (rows - 1)) / rows));
   var colW = (width - gap * (cols - 1)) / cols;
-  grid.style.setProperty('--cols', cols);
+  var rowH = Math.max(min, Math.min(Math.floor(colW * KEY_ASPECT), Math.floor((availH - gap * (rows - 1)) / rows)));
+  grid.style.setProperty('--cols', Math.min(cols, buttonCount));
+  grid.style.setProperty('--col', colW + 'px');
   grid.style.setProperty('--row', rowH + 'px');
   grid.style.setProperty('--icon', Math.round(Math.max(22, Math.min(72, Math.min(rowH * 0.34, colW * 0.42)))) + 'px');
 }
@@ -253,7 +286,7 @@ async function submitPair() {
   pairGo.disabled = false;
   if (stale(r)) return;
   if (r.net) { goOffline(); return; }
-  if (r.status === 200 && /^[0-9a-f]{64}$/.test(r.data.token)) {
+  if (r.status === 200 && typeof r.data.token === 'string' && /^[0-9a-f]{64}$/.test(r.data.token)) {
     setToken(r.data.token);
     codeInput.value = '';
     pairMsg.textContent = '';
@@ -282,5 +315,6 @@ document.addEventListener('visibilitychange', function () {
   else if (token && !pollTimer) loadDeck();
 });
 document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+setInterval(heartbeat, HEARTBEAT_MS);
 
 if (token) loadDeck(); else show('pair');

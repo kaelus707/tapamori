@@ -24,8 +24,9 @@
   `inset`, flex `gap` or color-mix.
 
   Space: 12px gutters on iPad, 8px on phones, safe-area insets on every edge.
-  Keys fill the screen when the rows fit, otherwise keep a 96px floor and
-  scroll vertically. Radius 18px (14px on phones).
+  Keys fill the screen when the rows fit, but never taller than 1.15x their
+  width; the grid sits centered both ways. Otherwise keys keep a 96px floor
+  and scroll vertically. Radius 18px (14px on phones).
 
   Motion: one moment. Press = the key brightens and its face takes an accent
   wash within 60ms (never a transform: the layout rect must stay the hit area
@@ -102,6 +103,8 @@ body {
 .deck {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   padding: calc(env(safe-area-inset-top) + var(--gap)) calc(env(safe-area-inset-right) + var(--gap)) calc(env(safe-area-inset-bottom) + var(--gap)) calc(env(safe-area-inset-left) + var(--gap));
@@ -110,12 +113,16 @@ body {
 .deck::-webkit-scrollbar { display: none; }
 .bar:not([hidden]) + .deck { padding-top: var(--gap); }
 
+/* Auto margins center the grid vertically while it fits and drop to 0 once it scrolls. */
 .grid {
   display: grid;
-  grid-template-columns: repeat(var(--cols, 5), minmax(0, 1fr));
+  grid-template-columns: repeat(var(--cols, 5), minmax(0, var(--col, 1fr)));
   grid-auto-rows: var(--row, var(--key-min));
+  justify-content: center;
   gap: var(--gap);
+  margin: auto 0;
 }
+.grid:empty { display: none; }
 
 .key {
   --accent: var(--accent-default);
@@ -235,6 +242,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 }
 .pair-go:active { background: #7fb4ff22; }
 .pair-go:disabled { opacity: .45; }
+.pair-note { margin: 18px 0 0; color: var(--muted); font-size: 13px; }
 
 /* Offline overlay */
 .offline {
