@@ -1,6 +1,16 @@
 //! Live audio/media state shown on the deck.
 
-use std::{process, ptr, thread, time::Duration};
+use std::{
+    fmt,
+    mem::size_of,
+    process, ptr,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
 use tokio::sync::watch;
 use windows::{
     core::{Error, Result as WindowsResult, PWSTR},
@@ -10,7 +20,7 @@ use windows::{
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     },
     Win32::{
-        Foundation::{CloseHandle, RPC_E_CHANGED_MODE},
+        Foundation::{CloseHandle, FILETIME, RPC_E_CHANGED_MODE},
         Media::Audio::{
             eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
             MMDeviceEnumerator,
@@ -19,8 +29,9 @@ use windows::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
             },
+            SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{
-                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
                 PROCESS_QUERY_LIMITED_INFORMATION,
             },
             WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
@@ -29,6 +40,25 @@ use windows::{
     },
 };
 
+#[derive(Clone, PartialEq, Default)]
+pub struct Media {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+}
+
+impl fmt::Debug for Media {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Media { .. }")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Stats {
+    pub cpu: Option<u8>,
+    pub ram: Option<u8>,
+    pub clock: Option<u16>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct LiveState {
     pub volume: Option<u8>,
@@ -36,6 +66,154 @@ pub struct LiveState {
     pub playing: Option<bool>,
     #[serde(skip)]
     pub foreground: Option<String>,
+    #[serde(skip)]
+    pub media: Option<Media>,
+    #[serde(skip)]
+    pub stats: Stats,
+}
+
+#[derive(Default)]
+pub struct Wants {
+    pub media: AtomicBool,
+    pub cpu: AtomicBool,
+    pub ram: AtomicBool,
+    pub clock: AtomicBool,
+}
+
+impl Wants {
+    pub fn set(&self, media: bool, cpu: bool, ram: bool, clock: bool) {
+        self.media.store(media, Ordering::Relaxed);
+        self.cpu.store(cpu, Ordering::Relaxed);
+        self.ram.store(ram, Ordering::Relaxed);
+        self.clock.store(clock, Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CpuTimes {
+    pub idle: u64,
+    pub kernel: u64,
+    pub user: u64,
+}
+
+pub fn cpu_percent(prev: CpuTimes, now: CpuTimes) -> Option<u8> {
+    let idle = u128::from(now.idle.checked_sub(prev.idle)?);
+    let kernel = u128::from(now.kernel.checked_sub(prev.kernel)?);
+    let user = u128::from(now.user.checked_sub(prev.user)?);
+    // Windows includes idle time in the kernel counter.
+    let total = kernel + user;
+    if total == 0 {
+        return None;
+    }
+    let busy = total.saturating_sub(idle);
+    Some(((busy * 100 + total / 2) / total) as u8)
+}
+
+pub fn clean_media_text(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let text = match trimmed.char_indices().nth(100) {
+        Some((end, _)) => format!("{}…", &trimmed[..end]),
+        None => trimmed.to_owned(),
+    };
+    Some(text)
+}
+
+pub trait Sources {
+    fn media(&mut self) -> Option<Media>;
+    fn cpu_times(&mut self) -> Option<CpuTimes>;
+    fn memory_load(&mut self) -> Option<u8>;
+    fn minute_of_day(&mut self) -> u16;
+}
+
+#[derive(Default)]
+pub struct Extras {
+    tick: u64,
+    prev_cpu: Option<CpuTimes>,
+    media: Option<Media>,
+    stats: Stats,
+}
+
+impl Extras {
+    pub fn poll(&mut self, wants: &Wants, src: &mut dyn Sources) -> (Option<Media>, Stats) {
+        if !wants.media.load(Ordering::Relaxed) {
+            self.media = None;
+        } else if self.tick % 4 == 0 {
+            self.media = src.media();
+        }
+
+        let stats_tick = self.tick % 8 == 0;
+        if !wants.cpu.load(Ordering::Relaxed) {
+            self.prev_cpu = None;
+            self.stats.cpu = None;
+        } else if stats_tick {
+            let now = src.cpu_times();
+            self.stats.cpu = self
+                .prev_cpu
+                .zip(now)
+                .and_then(|(prev, now)| cpu_percent(prev, now));
+            self.prev_cpu = now;
+        }
+        if !wants.ram.load(Ordering::Relaxed) {
+            self.stats.ram = None;
+        } else if stats_tick {
+            self.stats.ram = src.memory_load();
+        }
+        self.stats.clock = wants
+            .clock
+            .load(Ordering::Relaxed)
+            .then(|| src.minute_of_day());
+
+        self.tick = self.tick.wrapping_add(1);
+        (self.media.clone(), self.stats)
+    }
+}
+
+struct WinSources {
+    manager: Option<SessionManager>,
+}
+
+impl Sources for WinSources {
+    fn media(&mut self) -> Option<Media> {
+        let session = self.manager.as_ref()?.GetCurrentSession().ok()?;
+        let properties = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+        let title = clean_media_text(&properties.Title().ok()?.to_string_lossy());
+        let artist = clean_media_text(&properties.Artist().ok()?.to_string_lossy());
+        (title.is_some() || artist.is_some()).then_some(Media { title, artist })
+    }
+
+    fn cpu_times(&mut self) -> Option<CpuTimes> {
+        let mut idle = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
+        Some(CpuTimes {
+            idle: file_time_ticks(idle),
+            kernel: file_time_ticks(kernel),
+            user: file_time_ticks(user),
+        })
+    }
+
+    fn memory_load(&mut self) -> Option<u8> {
+        let mut memory = MEMORYSTATUSEX {
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        unsafe { GlobalMemoryStatusEx(&mut memory) }.ok()?;
+        Some(memory.dwMemoryLoad as u8)
+    }
+
+    fn minute_of_day(&mut self) -> u16 {
+        let local = unsafe { GetLocalTime() };
+        local.wHour * 60 + local.wMinute
+    }
+}
+
+fn file_time_ticks(time: FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
 pub fn foreground_exe() -> Option<String> {
@@ -112,17 +290,19 @@ pub fn set_volume(level: u8) -> Result<(), String> {
     result.map_err(|error| format!("could not set volume: {error}"))
 }
 
-pub fn spawn_poller(tx: watch::Sender<LiveState>) -> thread::JoinHandle<()> {
+pub fn spawn_poller(tx: watch::Sender<LiveState>, wants: Arc<Wants>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let apartment = MediaApartment::initialize();
-        let mut session_manager = None;
+        let mut src = WinSources { manager: None };
+        let mut extras = Extras::default();
         while !tx.is_closed() {
             let mut next = if apartment.is_ok() {
-                read_live_state_in_apartment(&mut session_manager)
+                read_live_state_in_apartment(&mut src.manager)
             } else {
                 LiveState::default()
             };
             next.foreground = foreground_exe();
+            (next.media, next.stats) = extras.poll(&wants, &mut src);
             let changed = *tx.borrow() != next;
             if changed {
                 tx.send_if_modified(|current| {
@@ -164,7 +344,7 @@ fn default_endpoint() -> WindowsResult<IAudioEndpointVolume> {
     }
 }
 
-fn read_live_state_in_apartment(session_manager: &mut Option<SessionManager>) -> LiveState {
+fn read_audio_state() -> LiveState {
     let mut state = LiveState::default();
     if let Ok(endpoint) = default_endpoint() {
         state.volume = unsafe { endpoint.GetMasterVolumeLevelScalar() }
@@ -175,6 +355,11 @@ fn read_live_state_in_apartment(session_manager: &mut Option<SessionManager>) ->
             .ok()
             .map(|muted| muted.as_bool());
     }
+    state
+}
+
+fn read_live_state_in_apartment(session_manager: &mut Option<SessionManager>) -> LiveState {
+    let mut state = read_audio_state();
     if session_manager.is_none() {
         *session_manager = SessionManager::RequestAsync()
             .and_then(|request| request.join())
@@ -204,7 +389,283 @@ fn session_playback(session: WindowsResult<MediaSession>) -> WindowsResult<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{collections::VecDeque, time::Instant};
     use windows::Win32::Foundation::E_FAIL;
+
+    #[derive(Default)]
+    struct FakeSources {
+        calls: [usize; 4],
+        media: VecDeque<Option<Media>>,
+        cpu: VecDeque<Option<CpuTimes>>,
+        ram: VecDeque<Option<u8>>,
+        clock: VecDeque<u16>,
+    }
+
+    impl Sources for FakeSources {
+        fn media(&mut self) -> Option<Media> {
+            self.calls[0] += 1;
+            self.media.pop_front().flatten()
+        }
+
+        fn cpu_times(&mut self) -> Option<CpuTimes> {
+            self.calls[1] += 1;
+            self.cpu.pop_front().flatten()
+        }
+
+        fn memory_load(&mut self) -> Option<u8> {
+            self.calls[2] += 1;
+            self.ram.pop_front().flatten()
+        }
+
+        fn minute_of_day(&mut self) -> u16 {
+            self.calls[3] += 1;
+            self.clock.pop_front().unwrap_or_default()
+        }
+    }
+
+    fn cpu_times(idle: u64, kernel: u64, user: u64) -> CpuTimes {
+        CpuTimes { idle, kernel, user }
+    }
+
+    #[test]
+    fn clean_media_text_rules() {
+        assert_eq!(
+            clean_media_text("  Song\u{7}\n Title  ").as_deref(),
+            Some("Song Title")
+        );
+        assert_eq!(
+            clean_media_text("Ünïcødé 😀").as_deref(),
+            Some("Ünïcødé 😀")
+        );
+        let limit = "é".repeat(100);
+        assert_eq!(clean_media_text(&limit), Some(limit.clone()));
+        assert_eq!(
+            clean_media_text(&format!("{limit}é")),
+            Some(format!("{limit}…"))
+        );
+        for empty in ["", "   ", "\u{1}\u{1f}"] {
+            assert_eq!(clean_media_text(empty), None);
+        }
+    }
+
+    #[test]
+    fn cpu_percent_rules() {
+        let prev = cpu_times(100, 300, 100);
+        assert_eq!(cpu_percent(prev, cpu_times(200, 500, 200)), Some(67));
+        assert_eq!(cpu_percent(prev, cpu_times(200, 400, 100)), Some(0));
+        assert_eq!(cpu_percent(prev, cpu_times(100, 500, 200)), Some(100));
+        assert_eq!(cpu_percent(prev, prev), None);
+        assert_eq!(cpu_percent(prev, cpu_times(200, 299, 200)), None);
+        assert_eq!(cpu_percent(prev, cpu_times(99, 500, 200)), None);
+        assert_eq!(cpu_percent(prev, cpu_times(200, 500, 99)), None);
+        assert_eq!(cpu_percent(prev, cpu_times(400, 400, 100)), Some(0));
+    }
+
+    #[test]
+    fn extras_read_nothing_when_unwanted() {
+        let mut extras = Extras::default();
+        let mut src = FakeSources::default();
+        let wants = Wants::default();
+        for _ in 0..16 {
+            assert_eq!(extras.poll(&wants, &mut src), (None, Stats::default()));
+        }
+        assert_eq!(src.calls, [0; 4]);
+    }
+
+    #[test]
+    fn media_is_read_every_fourth_tick() {
+        let a = Some(Media {
+            title: Some("A".into()),
+            ..Default::default()
+        });
+        let mut src = FakeSources {
+            media: [a.clone(), a.clone(), None].into(),
+            ..Default::default()
+        };
+        let mut extras = Extras::default();
+        let wants = Wants::default();
+        wants.set(true, false, false, false);
+
+        for tick in 0..9 {
+            let (media, stats) = extras.poll(&wants, &mut src);
+            assert_eq!(src.calls, [tick / 4 + 1, 0, 0, 0], "tick {tick}");
+            assert_eq!(media, if tick < 8 { a.clone() } else { None });
+            assert_eq!(stats, Stats::default());
+        }
+    }
+
+    #[test]
+    fn stats_every_eighth_tick_and_clock_every_tick() {
+        let t0 = cpu_times(100, 300, 100);
+        let t8 = cpu_times(200, 500, 200);
+        let t16 = cpu_times(400, 700, 200);
+        let mut src = FakeSources {
+            cpu: [Some(t0), Some(t8), Some(t16)].into(),
+            ram: [Some(42), Some(43), None].into(),
+            clock: (720..737).collect(),
+            ..Default::default()
+        };
+        let mut extras = Extras::default();
+        let wants = Wants::default();
+        wants.set(false, true, true, true);
+
+        for tick in 0..17 {
+            let (media, stats) = extras.poll(&wants, &mut src);
+            let reads = tick / 8 + 1;
+            assert_eq!(src.calls, [0, reads, reads, tick + 1], "tick {tick}");
+            assert_eq!(media, None);
+            assert_eq!(
+                stats.cpu,
+                [None, cpu_percent(t0, t8), cpu_percent(t8, t16)][tick / 8]
+            );
+            assert_eq!(stats.ram, [Some(42), Some(43), None][tick / 8]);
+            assert_eq!(stats.clock, Some(720 + tick as u16));
+        }
+    }
+
+    #[test]
+    fn unwanting_clears_values_at_once() {
+        let a = Some(Media {
+            title: Some("A".into()),
+            ..Default::default()
+        });
+        let mut src = FakeSources {
+            media: [a.clone(), a.clone(), a].into(),
+            cpu: [
+                Some(cpu_times(100, 300, 100)),
+                Some(cpu_times(200, 500, 200)),
+                Some(cpu_times(400, 700, 200)),
+            ]
+            .into(),
+            ram: [Some(42), Some(42)].into(),
+            ..Default::default()
+        };
+        let mut extras = Extras::default();
+        let wants = Wants::default();
+        wants.set(true, true, true, true);
+        for _ in 0..8 {
+            extras.poll(&wants, &mut src);
+        }
+        let (media, stats) = extras.poll(&wants, &mut src);
+        assert!(
+            media.is_some() && stats.cpu.is_some() && stats.ram.is_some() && stats.clock.is_some()
+        );
+
+        wants.set(false, false, false, false);
+        let calls = src.calls;
+        assert_eq!(extras.poll(&wants, &mut src), (None, Stats::default()));
+        assert_eq!(src.calls, calls);
+
+        wants.set(true, true, true, true);
+        for _ in 10..16 {
+            extras.poll(&wants, &mut src);
+        }
+        assert_eq!(extras.poll(&wants, &mut src).1.cpu, None);
+        assert_eq!(src.calls[1], calls[1] + 1);
+    }
+
+    #[test]
+    fn failed_cpu_read_clears_the_baseline() {
+        let mut src = FakeSources {
+            cpu: [
+                Some(cpu_times(100, 300, 100)),
+                Some(cpu_times(200, 500, 200)),
+                None,
+                Some(cpu_times(400, 700, 200)),
+                Some(cpu_times(400, 800, 200)),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let mut extras = Extras::default();
+        let wants = Wants::default();
+        wants.set(false, true, false, false);
+
+        let expected = [None, Some(67), None, None, Some(100)];
+        for tick in 0..33 {
+            assert_eq!(
+                extras.poll(&wants, &mut src).1.cpu,
+                expected[tick / 8],
+                "tick {tick}"
+            );
+        }
+    }
+
+    #[test]
+    fn live_state_json_hides_media_and_stats() {
+        let state = LiveState {
+            media: Some(Media {
+                title: Some("Song".into()),
+                artist: None,
+            }),
+            stats: Stats {
+                cpu: Some(67),
+                ram: Some(42),
+                clock: Some(720),
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            serde_json::json!({"volume":null,"muted":null,"playing":null})
+        );
+    }
+
+    #[test]
+    fn media_debug_hides_content() {
+        let state = LiveState {
+            media: Some(Media {
+                title: Some("MARK".into()),
+                artist: Some("ARTIST".into()),
+            }),
+            ..Default::default()
+        };
+        let debug = format!("{state:?}");
+        assert!(debug.contains("Media { .. }"));
+        assert!(!debug.contains("MARK") && !debug.contains("ARTIST"));
+    }
+
+    #[test]
+    fn real_stat_sources_never_panic() {
+        let mut src = WinSources { manager: None };
+        let cpu = src.cpu_times().unwrap();
+        assert!(cpu.kernel >= cpu.idle);
+        assert!(src.memory_load().unwrap() <= 100);
+        assert!(src.minute_of_day() < 1440);
+    }
+
+    #[test]
+    #[ignore = "reads the real media session; run by hand"]
+    fn real_media_timing() {
+        let _apartment = MediaApartment::initialize().unwrap();
+        let manager = SessionManager::RequestAsync()
+            .and_then(|request| request.join())
+            .expect("could not initialize the media session manager");
+        let mut src = WinSources {
+            manager: Some(manager.clone()),
+        };
+        let mut samples = [Duration::ZERO; 20];
+        let mut found = false;
+        for sample in &mut samples {
+            let start = Instant::now();
+            found |= src.media().is_some();
+            *sample = start.elapsed();
+        }
+        if !found {
+            match manager.GetCurrentSession() {
+                Err(error) if error == Error::empty() => {
+                    println!("no session, not measured");
+                    return;
+                }
+                Err(error) => panic!("could not determine whether a media session exists: {error}"),
+                Ok(_) => {}
+            }
+        }
+        samples.sort_unstable();
+        let median = (samples[9].as_secs_f64() + samples[10].as_secs_f64()) * 500.0;
+        let max = samples[19].as_secs_f64() * 1000.0;
+        println!("media median: {median:.3} ms, max: {max:.3} ms, value present: {found}");
+    }
 
     #[test]
     fn no_media_session_is_distinct_from_a_query_failure() {
@@ -214,9 +675,11 @@ mod tests {
     }
 
     #[test]
-    fn read_live_state_never_panics() {
-        if let Some(volume) = read_live_state().volume {
-            assert!(volume <= 100);
+    fn read_audio_state_never_panics() {
+        if let Ok(_apartment) = MediaApartment::initialize() {
+            if let Some(volume) = read_audio_state().volume {
+                assert!(volume <= 100);
+            }
         }
     }
 
