@@ -51,6 +51,16 @@
     <div class="fields" id="form" hidden>
       <label class="field">Label <input id="f-label" type="text" autocomplete="off"></label>
       <label class="field">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
+      <fieldset class="field image">
+        <legend>Image</legend>
+        <div class="img-row"><span class="img-view" id="f-img-view"></span><span class="img-name" id="f-img-name"></span></div>
+        <div class="row">
+          <button class="btn" id="img-choose" type="button">Choose…</button>
+          <button class="btn" id="img-upload" type="button">Upload…</button>
+          <button class="btn" id="img-remove" type="button">Remove</button>
+        </div>
+        <input id="img-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      </fieldset>
       <fieldset class="field color">
         <legend>Color</legend>
         <input id="f-color" type="color" aria-label="Button color">
@@ -80,6 +90,9 @@
         <button class="btn" id="b-dup" type="button">Duplicate</button>
         <button class="btn danger" id="b-del" type="button">Delete</button>
       </div>
+      <p class="hint keys-hint">Drag a button to reorder it, or onto a page in the list to move it there.
+        Keys: <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> reorder, <kbd>Alt</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> move to the previous or next page,
+        <kbd>Delete</kbd> deletes, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves.</p>
     </div>
   </section>
 </main>
@@ -92,6 +105,16 @@
       <button class="btn primary" id="ask-ok" value="ok" type="submit"></button>
     </div>
   </form>
+</dialog>
+
+<dialog class="pick" id="pick" aria-labelledby="pick-h">
+  <div class="pick-head">
+    <h2 id="pick-h">Images</h2>
+    <button class="btn" id="pick-close" type="button">Close</button>
+  </div>
+  <p class="pick-msg" id="pick-msg" role="alert"></p>
+  <ul class="tiles" id="tiles"></ul>
+  <p class="empty" id="tiles-empty" hidden>No images yet. Add one with Upload… in the form.</p>
 </dialog>
 
 <script src="/editor.js"></script>

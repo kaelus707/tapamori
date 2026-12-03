@@ -15,6 +15,8 @@ const ACTIONS = {
 const NO_REPEAT = ["volume", "page"];
 const REPEAT_DEFAULT = ["volume_up", "volume_down"];
 const MAX_PAGES = 20;
+const MAX_IMAGE = 1048576;
+const DRAG_PX = 6;
 const SAVED_KEY = "tapamori.editor.saved";
 const NOTICE = "Saving rewrites tapamori.toml. Comments are not kept; the previous file is saved as tapamori.toml.bak.";
 const OFFLINE = "Tapamori is not running. Start it, then reload this page.";
@@ -30,6 +32,8 @@ let saving = false;
 // name that collides with another page for a moment cannot capture that page's links.
 let linkOf = new WeakMap();
 let edits = 0; // counts changes, so an edit made while a save is in flight stays unsaved
+let drag = null; // pointer drag of a preview key, see wireDrag
+const thumbs = new Map(); // lowercased image name -> Promise<blob URL | null>
 
 const $ = (id) => document.getElementById(id);
 const page = () => cfg && cfg.pages[sel.p];
@@ -40,8 +44,9 @@ function setVal(el, v) {
   if (document.activeElement !== el && el.value !== v) el.value = v;
 }
 
-async function api(method, path, body, rawBody) {
-  const headers = { "X-Tapamori-Editor": editorSecret };
+/** data: parsed JSON, a Blob for image responses, or null. Status 0 means Tapamori did not answer. */
+async function api(method, path, body, rawBody, extraHeaders) {
+  const headers = Object.assign({ "X-Tapamori-Editor": editorSecret }, extraHeaders);
   let payload = rawBody;
   if (body !== undefined && body !== null) {
     headers["Content-Type"] = "application/json";
@@ -54,9 +59,50 @@ async function api(method, path, body, rawBody) {
     return { status: 0, data: null };
   }
   let data = null;
-  try { data = await res.json(); } catch (e) { /* empty or non-JSON body */ }
+  try {
+    data = (res.headers.get("content-type") || "").startsWith("image/") ? await res.blob() : await res.json();
+  } catch (e) { /* empty or non-JSON body */ }
   return { status: res.status, data };
 }
+
+/** Blob URL of an image in images\, or null. Cached by name: a stored name never changes content. */
+function thumb(name) {
+  const key = name.toLowerCase();
+  if (!thumbs.has(key)) {
+    const p = api("GET", "/api/editor/image/" + encodeURIComponent(name)).then(({ status, data }) => {
+      if (status === 200 && data instanceof Blob) return URL.createObjectURL(data);
+      if (thumbs.get(key) === p) thumbs.delete(key); // retry on the next render
+      return null;
+    });
+    thumbs.set(key, p);
+  }
+  return thumbs.get(key);
+}
+
+function dropThumb(name) {
+  const p = thumbs.get(name.toLowerCase());
+  thumbs.delete(name.toLowerCase());
+  if (p) p.then((url) => url && URL.revokeObjectURL(url));
+}
+
+function imgEl(src) {
+  const im = document.createElement("img");
+  im.className = "icon icon-img";
+  im.alt = "";
+  im.src = src;
+  return im;
+}
+
+/** Puts the image into el once loaded, in place of `fallback` (the icon), which stays if it never loads. */
+function showImage(el, name, fallback) {
+  thumb(name).then((src) => {
+    if (!src || !el.isConnected || el.querySelector(".icon-img")) return;
+    if (fallback && fallback.parentNode === el) el.replaceChild(imgEl(src), fallback);
+    else el.prepend(imgEl(src));
+  });
+}
+
+const imageUsed = (name) => cfg.pages.some((pg) => pg.buttons.some((k) => k.image && k.image.toLowerCase() === name.toLowerCase()));
 
 /** Bar under the top bar; an empty msg hides it. action: { label, run }. */
 function showBar(msg, kind, action) {
@@ -247,8 +293,9 @@ function renderGrid() {
     el.className = "key" + (k.action === "volume" ? " slider" : "") + (i === sel.b ? " is-sel" : "");
     el.setAttribute("aria-pressed", String(i === sel.b));
     if (k.color) el.style.setProperty("--accent", k.color);
+    let icon = null;
     if (k.icon) {
-      const icon = document.createElement("span");
+      icon = document.createElement("span");
       // Short text ("OBS", "F1") reads heavier than an emoji at the same size, as on the iPad.
       icon.className = /\p{Extended_Pictographic}/u.test(k.icon) ? "icon" : "icon is-text";
       icon.textContent = k.icon;
@@ -259,7 +306,7 @@ function renderGrid() {
     label.className = "label";
     label.textContent = k.label;
     el.append(label);
-    el.onclick = () => { sel.b = i; render(); };
+    if (k.image) showImage(el, k.image, icon);
     grid.append(el);
   });
   const add = document.createElement("button");
@@ -274,7 +321,27 @@ function renderGrid() {
     $("f-label").select();
   };
   grid.append(add);
-  if (refocus && sel.b >= 0) grid.children[sel.b].focus();
+  if (refocus) grid.children[sel.b >= 0 ? sel.b : grid.children.length - 1].focus();
+}
+
+/** Selects a preview key without rebuilding the grid, so focus and a starting drag keep their element. */
+function selectKey(i) {
+  sel.b = i;
+  [...$("grid").querySelectorAll(".key:not(.add-key)")].forEach((el, j) => {
+    el.classList.toggle("is-sel", j === i);
+    el.setAttribute("aria-pressed", String(j === i));
+  });
+  renderForm();
+}
+
+/** toB === null: to the end of page toP. toB is the index after the key left its old place. */
+function moveButton(fromP, fromB, toP, toB) {
+  const [k] = cfg.pages[fromP].buttons.splice(fromB, 1);
+  const list = cfg.pages[toP].buttons;
+  const at = toB === null ? list.length : Math.min(toB, list.length);
+  list.splice(at, 0, k);
+  sel = { p: toP, b: at };
+  changed();
 }
 
 /** #rgb or #rrggbb to the #rrggbb that <input type=color> needs. */
@@ -289,6 +356,11 @@ function renderForm() {
   if (!k) return;
   setVal($("f-label"), k.label);
   setVal($("f-icon"), k.icon || "");
+  const view = $("f-img-view");
+  view.textContent = "";
+  $("f-img-name").textContent = k.image || "No image";
+  $("img-remove").disabled = !k.image;
+  if (k.image) showImage(view, k.image, null);
   $("f-nocolor").checked = !k.color;
   // Without a color the picker starts from the deck's default accent.
   setVal($("f-color"), k.color ? fullHex(k.color.toLowerCase()) : "#7fb4ff");
@@ -317,6 +389,214 @@ function renderForm() {
 
   $("f-repeat-row").hidden = NO_REPEAT.includes(k.action);
   $("f-repeat").checked = k.repeat ?? REPEAT_DEFAULT.includes(k.action);
+}
+
+async function deleteButton() {
+  const k = button();
+  if (!k || !(await ask('Delete the button "' + k.label + '"?', "Delete"))) return;
+  const list = page().buttons;
+  list.splice(list.indexOf(k), 1);
+  sel.b = -1;
+  changed();
+}
+
+async function uploadImage(file) {
+  if (file.size > MAX_IMAGE) return showBar("Images can be at most 1 MiB", "error");
+  const k = button();
+  const name = file.name.normalize("NFKD").replace(/[^\x20-\x7e]/g, "");
+  const { status, data } = await api("POST", "/api/editor/image", null, file, { "X-File-Name": name });
+  if (status === 413) return showBar("Images can be at most 1 MiB", "error");
+  if (status !== 200 || !data || typeof data.name !== "string") return errorBar(status, data, false);
+  showBar("");
+  if (k && button() === k) { k.image = data.name; changed(); }
+}
+
+/** The image picker: one tile per file in images\. */
+async function openPicker() {
+  const dlg = $("pick"), tiles = $("tiles");
+  tiles.textContent = "";
+  $("pick-msg").textContent = "";
+  $("tiles-empty").hidden = true;
+  dlg.showModal();
+  const { status, data } = await api("GET", "/api/editor/images");
+  if (status !== 200 || !data || !Array.isArray(data.images)) {
+    $("pick-msg").textContent = status === 0 ? OFFLINE : "Could not list the images (" + status + ").";
+    return;
+  }
+  const k = button();
+  $("tiles-empty").hidden = data.images.length > 0;
+  data.images.forEach((name) => {
+    const li = document.createElement("li");
+    li.className = "tile";
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "tile-use";
+    if (k && k.image && k.image.toLowerCase() === name.toLowerCase()) use.setAttribute("aria-current", "true");
+    const view = document.createElement("span");
+    view.className = "tile-view";
+    const label = document.createElement("span");
+    label.className = "tile-name";
+    label.textContent = name;
+    use.append(view, label);
+    use.onclick = () => {
+      if (button() === k && k) { k.image = name; changed(); }
+      dlg.close();
+    };
+    showImage(view, name, null);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn danger tile-del";
+    del.textContent = "Delete image";
+    if (imageUsed(name)) {
+      del.disabled = true;
+      del.title = "This image is used by a button";
+    }
+    del.onclick = async () => {
+      if (!(await ask('Delete "' + name + '" from the images folder?', "Delete"))) return;
+      const r = await api("DELETE", "/api/editor/image/" + encodeURIComponent(name));
+      if (r.status === 204 || r.status === 404) { // 404: already gone
+        dropThumb(name);
+        li.remove();
+        $("tiles-empty").hidden = tiles.children.length > 0;
+        return;
+      }
+      const msg = (r.data && r.data.error) || (r.status === 0 ? OFFLINE : "Could not delete the image (" + r.status + ").");
+      $("pick-msg").textContent = msg; // the bar sits behind the open dialog
+      showBar(msg, "error");
+    };
+    li.append(use, del);
+    tiles.append(li);
+  });
+}
+
+/** Pointer drag of a preview key: reorder on the page, or drop on a page in the list to move it there. */
+function wireDrag() {
+  const grid = $("grid");
+  const keys = () => [...grid.querySelectorAll(".key:not(.add-key)")];
+  grid.addEventListener("click", (e) => {
+    const el = e.target.closest(".key:not(.add-key)");
+    const i = keys().indexOf(el);
+    if (i >= 0) selectKey(i); // a click that ended a drag lands on a detached key: -1
+  });
+  grid.addEventListener("pointerdown", (e) => {
+    const el = e.target.closest(".key:not(.add-key)");
+    if (!el || e.button !== 0 || (drag && drag.on)) return; // a press that never became a drag is replaced
+    const i = keys().indexOf(el);
+    selectKey(i);
+    drag = { i, el, id: e.pointerId, x: e.clientX, y: e.clientY, on: false, ghost: null, mark: null, at: -1, toPage: -1 };
+  });
+  // On the document: a fast move can leave the grid before the drag starts and captures the pointer.
+  document.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.on) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < DRAG_PX) return;
+      startDrag(e);
+    }
+    trackDrag(e.clientX, e.clientY);
+  });
+  document.addEventListener("pointerup", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    endDrag(drag.on);
+  });
+  document.addEventListener("pointercancel", () => endDrag(false));
+  grid.addEventListener("lostpointercapture", () => { if (drag && drag.on) endDrag(false); });
+
+  function startDrag(e) {
+    drag.on = true;
+    drag.el.setPointerCapture(e.pointerId);
+    const r = drag.el.getBoundingClientRect();
+    drag.dx = drag.x - r.left;
+    drag.dy = drag.y - r.top;
+    const ghost = drag.el.cloneNode(true);
+    ghost.classList.add("ghost");
+    ghost.removeAttribute("aria-pressed");
+    ghost.setAttribute("aria-hidden", "true");
+    ghost.style.width = r.width + "px";
+    ghost.style.height = r.height + "px";
+    drag.ghost = ghost;
+    drag.mark = document.createElement("div");
+    drag.mark.className = "drop-mark";
+    drag.mark.hidden = true;
+    document.body.append(ghost, drag.mark);
+    drag.el.classList.add("is-lifted");
+    document.body.classList.add("is-dragging");
+  }
+
+  function trackDrag(x, y) {
+    const over = document.elementFromPoint(x, y);
+    const pageBtn = over && over.closest("#page-list button");
+    // Over a page entry the ghost shrinks beside the pointer, so the entry it lands on stays visible.
+    drag.ghost.style.transform = pageBtn
+      ? "translate(" + (x + 14) + "px, " + (y + 14) + "px) scale(.45)"
+      : "translate(" + (x - drag.dx) + "px, " + (y - drag.dy) + "px)";
+    const pages = [...$("page-list").querySelectorAll("button")];
+    pages.forEach((b) => b.classList.toggle("is-drop", b === pageBtn));
+    drag.toPage = pageBtn ? pages.indexOf(pageBtn) : -1;
+    drag.at = -1;
+    drag.mark.hidden = true;
+    if (pageBtn || !(over && over.closest(".preview-col"))) return;
+    // The insertion mark sits in the gap beside the nearest key centre.
+    let best = null, bd = Infinity;
+    keys().forEach((k, i) => {
+      const r = k.getBoundingClientRect();
+      const d = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
+      if (d < bd) { bd = d; best = { i, r }; }
+    });
+    if (!best) return;
+    const after = x > best.r.left + best.r.width / 2;
+    const gap = parseFloat(getComputedStyle(grid).columnGap) || 0;
+    drag.at = best.i + (after ? 1 : 0);
+    drag.mark.hidden = false;
+    drag.mark.style.transform = "translate(" + ((after ? best.r.right + gap / 2 : best.r.left - gap / 2) - 1) + "px, " + best.r.top + "px)";
+    drag.mark.style.height = best.r.height + "px";
+  }
+}
+
+/** drop: apply the move; otherwise everything stays as it was. */
+function endDrag(drop) {
+  const d = drag;
+  drag = null;
+  if (!d || !d.on) return;
+  if (d.ghost) d.ghost.remove();
+  if (d.mark) d.mark.remove();
+  d.el.classList.remove("is-lifted");
+  document.body.classList.remove("is-dragging");
+  document.querySelectorAll("#page-list .is-drop").forEach((b) => b.classList.remove("is-drop"));
+  if (d.el.hasPointerCapture(d.id)) d.el.releasePointerCapture(d.id);
+  if (!drop) return;
+  if (d.toPage >= 0) return moveButton(sel.p, d.i, d.toPage, null);
+  if (d.at < 0) return;
+  const to = d.at > d.i ? d.at - 1 : d.at;
+  if (to !== d.i) moveButton(sel.p, d.i, sel.p, to);
+}
+
+/** Shortcuts. Only Ctrl+S works while typing in a field. */
+function shortcut(e) {
+  if (e.key === "Escape" && drag && drag.on) { e.preventDefault(); endDrag(false); return; }
+  if (!cfg) return;
+  const modal = document.querySelector("dialog[open]");
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    if (!modal) save();
+    return;
+  }
+  if (modal || e.target.closest("input, select, textarea") || !button()) return;
+  if (e.key === "Delete" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    deleteButton();
+    return;
+  }
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const p = sel.p, b = sel.b, n = page().buttons.length;
+  const moves = {
+    ArrowLeft: b > 0 ? [p, b - 1] : null,
+    ArrowRight: b < n - 1 ? [p, b + 1] : null,
+    ArrowUp: p > 0 ? [p - 1, null] : null,
+    ArrowDown: p < cfg.pages.length - 1 ? [p + 1, null] : null,
+  };
+  if (!(e.key in moves)) return;
+  e.preventDefault(); // Alt+Left would otherwise go back in history
+  if (moves[e.key]) moveButton(p, b, moves[e.key][0], moves[e.key][1]);
 }
 
 function wire() {
@@ -417,12 +697,21 @@ function wire() {
     sel.b++;
     changed();
   };
-  $("b-del").onclick = async () => {
-    if (!(await ask('Delete the button "' + button().label + '"?', "Delete"))) return;
-    page().buttons.splice(sel.b, 1);
-    sel.b = -1;
-    changed();
-  };
+  $("b-del").onclick = deleteButton;
+
+  // Image
+  $("img-choose").onclick = openPicker;
+  $("img-upload").onclick = () => $("img-file").click();
+  $("img-file").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    e.target.value = ""; // the same file can be picked again
+    if (file) uploadImage(file);
+  });
+  $("img-remove").onclick = () => { button().image = null; changed(); };
+  $("pick-close").onclick = () => $("pick").close();
+
+  wireDrag();
+  document.addEventListener("keydown", shortcut);
 
   window.addEventListener("beforeunload", (e) => {
     if (dirty) { e.preventDefault(); e.returnValue = ""; }

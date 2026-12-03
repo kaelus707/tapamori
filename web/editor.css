@@ -240,6 +240,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.icon-img { display: block; flex: none; width: clamp(22px, 34cqi, 48px); height: clamp(22px, 34cqi, 48px); object-fit: contain; }
+.key.slider .icon-img { width: 28px; height: 28px; }
 .icon.is-text { font-size: clamp(13px, 20cqi, 28px); letter-spacing: -.01em; }
 .label {
   max-width: 100%;
@@ -264,6 +266,119 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .key.add-key:hover::before { border-color: var(--accent-default); }
 
 /* Confirm dialog */
+/* Image in the form */
+.img-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; min-width: 0; }
+.img-view {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--field);
+}
+.img-view .icon-img { width: 36px; height: 36px; }
+.img-name { min-width: 0; color: var(--text); font-size: 13px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.keys-hint { margin-top: 10px; line-height: 1.7; }
+kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--key-top);
+  color: var(--text);
+  font: 600 11px/18px var(--font);
+  text-align: center;
+}
+
+/* Drag: the key lifts out of the grid, a ghost follows the pointer, an ice line marks the slot. */
+.key { touch-action: none; }
+.key.is-lifted { opacity: .35; }
+.ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 30;
+  margin: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+  opacity: .92;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .55);
+}
+.ghost::before { opacity: 1; }
+.drop-mark {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 29;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent-default);
+  pointer-events: none;
+}
+body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
+.page-list button.is-drop { background: #7fb4ff1f; color: var(--text); }
+.page-list button.is-drop::before {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  border: 1px dashed var(--accent-default);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* Image picker */
+.pick {
+  width: min(720px, calc(100% - 32px));
+  max-height: min(640px, calc(100% - 64px));
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .55);
+}
+.pick[open] { display: flex; flex-direction: column; }
+.pick::backdrop { background: rgba(11, 12, 14, .8); }
+.pick-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.pick-head h2 { margin: 0; color: var(--text); font-size: 15px; }
+.pick-msg { margin: 0; padding: 0 20px; color: #ffb3b3; font-size: 13px; }
+.pick-msg:not(:empty) { padding: 12px 20px 0; }
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  list-style: none;
+}
+.tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tile-use {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(var(--key-top), var(--key-bottom));
+  color: var(--muted);
+  font: 400 12px/1.2 var(--font);
+  cursor: pointer;
+}
+.tile-use:hover { border-color: #3d434c; color: var(--text); }
+.tile-use[aria-current] { border-color: var(--accent-default); color: var(--text); }
+.tile-view { display: flex; align-items: center; justify-content: center; width: 72px; height: 72px; }
+.tile-view .icon-img { width: 72px; height: 72px; }
+.tile-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-del { min-height: 30px; font-size: 12px; }
+.pick > .empty { padding: 20px; }
+
 .ask {
   width: min(440px, calc(100% - 32px));
   padding: 22px;
