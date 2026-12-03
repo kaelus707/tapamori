@@ -24,7 +24,8 @@ var rev = '';         // revision of the rendered deck, sent with every press
 var beating = false;  // a heartbeat request is pending
 var session = 0;      // bumped on every token change; replies to an older session are ignored
 var gesture = null;   // the one tracked pointer, owned until its up/cancel: { pointerId, pointerType, btn, b, live, timer }
-var inflight = 0;     // press requests pending; while > 0 no other press or repeat tick is sent
+var inflight = 0;     // press requests pending; while > 0 repeat ticks are skipped (taps still go out)
+var deckReq = 0;      // id of the newest deck request; older replies must not redraw over it
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
 var buttonCount = 0, columns = 5;
@@ -83,7 +84,7 @@ function stopPoll() {
 }
 
 async function poll() {
-  var r = await api('GET', '/api/deck');
+  var r = await getDeck();
   if (stale(r)) return; // cancelled meanwhile; whoever cancelled owns the state now
   if (r.net) { pollTimer = setTimeout(poll, RECONNECT_MS); return; }
   // Reachable again. Without any deck yet, an HTTP error keeps retrying (its message is toasted).
@@ -92,19 +93,27 @@ async function poll() {
 }
 
 async function loadDeck() {
-  var r = await api('GET', '/api/deck');
-  if (stale(r)) return;
+  var r = await getDeck();
+  if (stale(r) || r.superseded) return; // the newer request owns the result
   if (r.net) { goOffline(); return; }
   if (!applyDeck(r) && !loaded) goOffline(); // nothing to show yet: keep retrying
+}
+
+// Tags the reply when a newer deck request was started meanwhile (replies can arrive out of order).
+async function getDeck() {
+  var n = ++deckReq;
+  var r = await api('GET', '/api/deck');
+  r.superseded = n !== deckReq;
+  return r;
 }
 
 // While the deck is on screen, check the PC is still there; redraw only when the deck changed.
 async function heartbeat() {
   if (beating || pollTimer || !token || deck.hidden || document.hidden) return;
   beating = true;
-  var r = await api('GET', '/api/deck');
+  var r = await getDeck();
   beating = false;
-  if (stale(r) || pollTimer) return;
+  if (stale(r) || r.superseded || pollTimer) return;
   if (r.net) { goOffline(); return; }
   if (r.status === 200 && validDeck(r.data) && r.data.rev === rev) { setBanner(r.data.error); return; } // error can change without a new rev
   applyDeck(r);
@@ -180,8 +189,8 @@ function makeKey(b) {
     var g = gesture = { pointerId: e.pointerId, pointerType: e.pointerType, btn: btn, b: b, live: true, timer: 0 };
     btn.classList.add('is-down');
     if (b.repeat) {
-      tick(g);
-      g.timer = setInterval(function () { tick(g); }, REPEAT_MS);
+      tick(g, false);
+      g.timer = setInterval(function () { tick(g, true); }, REPEAT_MS);
     }
   });
   btn.addEventListener('pointerleave', function (e) { if (tracks(e)) stopHold(); });
@@ -227,14 +236,15 @@ function endGesture() {
   gesture = null;
 }
 
-async function tick(g) {
+async function tick(g, hold) {
   if (gesture !== g || !g.live || !g.btn.isConnected) { clearInterval(g.timer); return; }
-  if (await press(g.btn, g.b.id) === false && gesture === g) stopHold();
+  if (await press(g.btn, g.b.id, hold) === false && gesture === g) stopHold();
 }
 
 // Resolves true when the PC ran the action, false on failure, null when skipped or stale.
-async function press(btn, id) {
-  if (inflight) return null; // one press on the wire at a time; repeat ticks simply retry next time
+// Deliberate taps always go out; hold ticks skip while a press is pending and retry next tick.
+async function press(btn, id, hold) {
+  if (hold && inflight) return null;
   inflight++;
   var r = await api('POST', '/api/press', { id: id }, rev);
   inflight--;

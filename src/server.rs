@@ -135,6 +135,10 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
+    // The body read can outlast a pairing reset (N, Y); recheck so a revoked token never fires.
+    if !authorized(&st, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "Not paired");
+    }
 
     let (label, action) = {
         let deck = st.deck.lock().unwrap();
