@@ -52,6 +52,7 @@ var livePending = null; // a live page this deck does not have yet (another clie
 var livePage;         // last live `page` of this socket; undefined until its first message
 var swipe = null;     // the one swipe candidate: { pointerId, x0, y0 }
 var imageWait = {};  // key image path -> { ms, until }: backoff after a failed fetch, cleared by a success
+var INTEGRATION_KINDS = ['obs_scene', 'obs_record', 'obs_stream', 'obs_mute', 'adguard_protection'];
 var images = {};      // key image path (name?v=version) -> { src: blob URL | null, p: Promise }
 
 function show(view) {
@@ -121,11 +122,32 @@ function setLive(s) {
     volume: Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100 ? s.volume : null,
     muted: bool(s.muted),
     playing: bool(s.playing),
-    page: typeof s.page === 'string' ? s.page : null
+    page: typeof s.page === 'string' ? s.page : null,
+    obs: liveObs(s.obs),
+    adguard: s.adguard !== null && typeof s.adguard === 'object' ? { protection: bool(s.adguard.protection) } : null
   };
   // Fresh live news: a slider that is no longer being set may show it again.
   Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
   repaint();
+}
+
+// A malformed obs object counts as no connection; non-boolean mute entries are dropped.
+function liveObs(o) {
+  if (o === null || typeof o !== 'object' || typeof o.recording !== 'boolean' || typeof o.streaming !== 'boolean' ||
+      !(o.scene === null || typeof o.scene === 'string') || o.inputs_muted === null || typeof o.inputs_muted !== 'object') return null;
+  var muted = Object.create(null); // no prototype: an input may be named __proto__ or constructor
+  Object.keys(o.inputs_muted).forEach(function (k) { if (typeof o.inputs_muted[k] === 'boolean') muted[k] = o.inputs_muted[k]; });
+  return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted };
+}
+
+// true / false = lit or not, null = integration offline (absent, unreachable, or unknown).
+function integrationOn(kind, target, s) {
+  if (kind === 'adguard_protection') return s.adguard ? s.adguard.protection : null;
+  if (!s.obs) return null;
+  if (kind === 'obs_scene') return s.obs.scene === target;
+  if (kind === 'obs_record') return s.obs.recording;
+  if (kind === 'obs_stream') return s.obs.streaming;
+  return s.obs.inputs_muted[target] === true;
 }
 
 function repaint() { Array.prototype.forEach.call(grid.children, paintKey); }
@@ -137,6 +159,15 @@ function paintKey(el) {
     var on = k === 'mute' ? s.muted : s.playing;
     el.classList.toggle('is-on', on === true);
     if (on == null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
+  } else if (INTEGRATION_KINDS.indexOf(k) >= 0) {
+    var st = liveState ? integrationOn(k, el.target, liveState) : undefined; // undefined: no socket, neutral
+    el.classList.toggle('is-offline', st === null);
+    el.classList.toggle('is-on', st === true);
+    if (typeof st === 'boolean') { el.setAttribute('aria-pressed', String(st)); el.removeAttribute('aria-label'); }
+    else {
+      el.removeAttribute('aria-pressed');
+      if (st === null) el.setAttribute('aria-label', el.label + ', offline'); else el.removeAttribute('aria-label');
+    }
   } else if (k === 'volume_up' || k === 'volume_down') {
     var v = s.volume;
     el.level.hidden = v == null;
@@ -248,6 +279,7 @@ function validDeck(d) {
         p.buttons.every(function (b) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
             typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
+            (b.kind === 'obs_scene' || b.kind === 'obs_mute' ? str(b.target) : b.target === undefined) &&
             (b.kind !== 'page' || (Number.isInteger(b.page) && b.page >= 0 && b.page < d.pages.length));
         });
     });
@@ -473,8 +505,9 @@ function makeKey(b) {
   var btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'key';
+  btn.target = b.target;
   face(btn, b);
-  if (b.kind === 'mute') span(btn, 'dot').setAttribute('aria-hidden', 'true');
+  if (b.kind === 'mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
     btn.level = span(btn, 'level');

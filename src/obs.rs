@@ -1,0 +1,1480 @@
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt,
+    time::Duration,
+};
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio::{
+    net::TcpStream,
+    sync::{mpsc, oneshot, watch},
+    time::{self, Instant, MissedTickBehavior},
+};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Error as WebSocketError, Message},
+    MaybeTlsStream, WebSocketStream,
+};
+
+#[derive(Clone, PartialEq)]
+pub struct ObsSettings {
+    pub url: String,
+    pub password: Option<String>,
+    pub inputs: Vec<String>,
+}
+
+impl fmt::Debug for ObsSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObsSettings")
+            .field("url", &self.url)
+            .field("password", &"***")
+            .field("inputs", &self.inputs)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ObsState {
+    pub scene: Option<String>,
+    pub recording: bool,
+    pub streaming: bool,
+    pub inputs_muted: BTreeMap<String, bool>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObsCommand {
+    SetScene(String),
+    ToggleRecord,
+    ToggleStream,
+    ToggleMute(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObsError {
+    NotConnected,
+    Failed(String),
+    Timeout,
+}
+
+pub struct Timing {
+    pub connect: Duration,
+    pub request: Duration,
+    pub backoff_min: Duration,
+    pub backoff_max: Duration,
+    pub auth_retry: Duration,
+    pub ping_every: Duration,
+    pub dead_after: Duration,
+}
+
+impl Timing {
+    pub const REAL: Self = Self {
+        connect: Duration::from_secs(5),
+        request: Duration::from_secs(3),
+        backoff_min: Duration::from_secs(2),
+        backoff_max: Duration::from_secs(30),
+        auth_retry: Duration::from_secs(30),
+        ping_every: Duration::from_secs(10),
+        dead_after: Duration::from_secs(25),
+    };
+
+    #[cfg(test)]
+    pub const FAST: Self = Self {
+        connect: Duration::from_secs(1),
+        request: Duration::from_millis(300),
+        backoff_min: Duration::from_millis(50),
+        backoff_max: Duration::from_millis(200),
+        auth_retry: Duration::from_secs(1),
+        ping_every: Duration::from_millis(100),
+        dead_after: Duration::from_millis(600),
+    };
+}
+
+type Response = oneshot::Sender<Result<(), ObsError>>;
+type Command = (ObsCommand, Response);
+
+#[derive(Clone)]
+pub struct ObsHandle {
+    settings: watch::Sender<Option<ObsSettings>>,
+    state: watch::Receiver<Option<ObsState>>,
+    commands: mpsc::Sender<Command>,
+    request_timeout: Duration,
+}
+
+impl ObsHandle {
+    pub fn configure(&self, settings: Option<ObsSettings>) {
+        self.settings
+            .send_if_modified(|current| replace_if_changed(current, settings));
+    }
+
+    pub fn current(&self) -> Option<ObsState> {
+        self.state.borrow().clone()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Option<ObsState>> {
+        self.state.clone()
+    }
+
+    pub async fn request(&self, cmd: ObsCommand) -> Result<(), ObsError> {
+        time::timeout(self.request_timeout, async {
+            let (response, receiver) = oneshot::channel();
+            self.commands
+                .send((cmd, response))
+                .await
+                .map_err(|_| ObsError::NotConnected)?;
+            receiver.await.map_err(|_| ObsError::NotConnected)?
+        })
+        .await
+        .map_err(|_| ObsError::Timeout)?
+    }
+}
+
+pub fn spawn_with(timing: Timing) -> ObsHandle {
+    let (handle, worker) = channels(timing);
+    tokio::spawn(worker.run());
+    handle
+}
+
+pub fn spawn() -> ObsHandle {
+    spawn_with(Timing::REAL)
+}
+
+#[cfg(test)]
+pub struct TestObs {
+    pub commands: mpsc::Receiver<Command>,
+    pub state: watch::Sender<Option<ObsState>>,
+    pub settings: watch::Receiver<Option<ObsSettings>>,
+}
+
+#[cfg(test)]
+pub fn test_handle() -> (ObsHandle, TestObs) {
+    let (handle, worker) = channels(Timing::FAST);
+    (
+        handle,
+        TestObs {
+            commands: worker.commands,
+            state: worker.state,
+            settings: worker.settings,
+        },
+    )
+}
+
+fn channels(timing: Timing) -> (ObsHandle, Worker) {
+    let (settings_tx, settings) = watch::channel(None);
+    let (state, state_rx) = watch::channel(None);
+    let (command_tx, commands) = mpsc::channel(32);
+    (
+        ObsHandle {
+            settings: settings_tx,
+            state: state_rx,
+            commands: command_tx,
+            request_timeout: timing.request,
+        },
+        Worker {
+            settings,
+            state,
+            commands,
+            timing,
+        },
+    )
+}
+
+pub fn auth_string(password: &str, salt: &str, challenge: &str) -> String {
+    let secret = STANDARD.encode(Sha256::digest(format!("{password}{salt}")));
+    STANDARD.encode(Sha256::digest(format!("{secret}{challenge}")))
+}
+
+fn identify(hello: &Value, password: Option<&str>) -> Result<String, &'static str> {
+    let mut message = json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 77}});
+    if let Some(auth) = hello["d"].get("authentication") {
+        let password = password.ok_or("OBS requires a password; set it in [obs]")?;
+        let salt = auth["salt"]
+            .as_str()
+            .ok_or("OBS Hello is missing an authentication salt")?;
+        let challenge = auth["challenge"]
+            .as_str()
+            .ok_or("OBS Hello is missing an authentication challenge")?;
+        message["d"]["authentication"] = json!(auth_string(password, salt, challenge));
+    }
+    Ok(message.to_string())
+}
+
+fn command_request(cmd: &ObsCommand) -> (&'static str, Option<Value>) {
+    match cmd {
+        ObsCommand::SetScene(name) => ("SetCurrentProgramScene", Some(json!({"sceneName": name}))),
+        ObsCommand::ToggleRecord => ("ToggleRecord", None),
+        ObsCommand::ToggleStream => ("ToggleStream", None),
+        ObsCommand::ToggleMute(name) => ("ToggleInputMute", Some(json!({"inputName": name}))),
+    }
+}
+
+enum Query {
+    Scene,
+    Record,
+    Stream,
+    InputMute(String),
+}
+
+impl Query {
+    fn request(&self) -> (&'static str, Option<Value>) {
+        match self {
+            Self::Scene => ("GetCurrentProgramScene", None),
+            Self::Record => ("GetRecordStatus", None),
+            Self::Stream => ("GetStreamStatus", None),
+            Self::InputMute(name) => ("GetInputMute", Some(json!({"inputName": name}))),
+        }
+    }
+}
+
+fn apply_query(state: &mut ObsState, q: &Query, response_data: &Value) {
+    match q {
+        Query::Scene => {
+            if let Some(name) = response_data["currentProgramSceneName"].as_str() {
+                state.scene = Some(name.to_owned());
+            }
+        }
+        Query::Record => {
+            if let Some(active) = response_data["outputActive"].as_bool() {
+                state.recording = active;
+            }
+        }
+        Query::Stream => {
+            if let Some(active) = response_data["outputActive"].as_bool() {
+                state.streaming = active;
+            }
+        }
+        Query::InputMute(name) => {
+            if let Some(muted) = response_data["inputMuted"].as_bool() {
+                state.inputs_muted.insert(name.clone(), muted);
+            }
+        }
+    }
+}
+
+fn replace_if_changed<T: PartialEq>(current: &mut T, new: T) -> bool {
+    if *current == new {
+        return false;
+    }
+    *current = new;
+    true
+}
+
+fn apply_event(state: &mut ObsState, d: &Value) -> bool {
+    let data = &d["eventData"];
+    match d["eventType"].as_str() {
+        Some("CurrentProgramSceneChanged") => data["sceneName"]
+            .as_str()
+            .is_some_and(|name| replace_if_changed(&mut state.scene, Some(name.to_owned()))),
+        // Paused reports outputActive false, yet GetRecordStatus and ToggleRecord treat it as recording.
+        Some("RecordStateChanged") => match data["outputState"].as_str() {
+            Some("OBS_WEBSOCKET_OUTPUT_PAUSED" | "OBS_WEBSOCKET_OUTPUT_RESUMED") => Some(true),
+            _ => data["outputActive"].as_bool(),
+        }
+        .is_some_and(|active| replace_if_changed(&mut state.recording, active)),
+        Some("StreamStateChanged") => data["outputActive"]
+            .as_bool()
+            .is_some_and(|active| replace_if_changed(&mut state.streaming, active)),
+        Some("InputMuteStateChanged") => {
+            let (Some(name), Some(muted)) =
+                (data["inputName"].as_str(), data["inputMuted"].as_bool())
+            else {
+                return false;
+            };
+            state.inputs_muted.insert(name.to_owned(), muted) != Some(muted)
+        }
+        // A new name that is configured is queried again by `serve`.
+        Some("InputRemoved") => data["inputName"]
+            .as_str()
+            .is_some_and(|name| state.inputs_muted.remove(name).is_some()),
+        Some("InputNameChanged") => data["oldInputName"]
+            .as_str()
+            .is_some_and(|name| state.inputs_muted.remove(name).is_some()),
+        _ => false,
+    }
+}
+
+fn request_error(d: &Value) -> Option<String> {
+    let status = &d["requestStatus"];
+    if status["result"].as_bool() == Some(true) {
+        return None;
+    }
+    Some(
+        match (status["comment"].as_str(), status["code"].as_i64()) {
+            (Some(comment), _) => comment.to_owned(),
+            (None, Some(code)) => format!("OBS error {code}"),
+            (None, None) => "OBS error unknown".to_owned(),
+        },
+    )
+}
+
+fn next_backoff(delay: Duration, timing: &Timing) -> Duration {
+    delay.saturating_mul(2).min(timing.backoff_max)
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+enum SessionEnd {
+    ConfigChanged,
+    AuthFailed(&'static str),
+    Lost(String),
+}
+
+impl SessionEnd {
+    fn reason(&self) -> &str {
+        match self {
+            Self::ConfigChanged => "settings changed",
+            Self::AuthFailed(reason) => reason,
+            Self::Lost(reason) => reason,
+        }
+    }
+}
+
+struct Worker {
+    settings: watch::Receiver<Option<ObsSettings>>,
+    state: watch::Sender<Option<ObsState>>,
+    commands: mpsc::Receiver<Command>,
+    timing: Timing,
+}
+
+impl Worker {
+    async fn run(mut self) {
+        let mut backoff = self.timing.backoff_min;
+        let mut logged_failure = false;
+        let mut last_auth_log: Option<Instant> = None;
+        while self.settings.has_changed().is_ok() {
+            let settings = self.settings.borrow_and_update().clone();
+            let Some(settings) = settings else {
+                reject_until_settings_change(&mut self.settings, &mut self.commands).await;
+                continue;
+            };
+            let attempt = tokio::select! {
+                biased;
+                _ = reject_until_settings_change(&mut self.settings, &mut self.commands) => continue,
+                result = time::timeout(self.timing.connect, connect(&settings)) => result,
+            };
+            let was_connected = matches!(&attempt, Ok(Ok(_)));
+            let end = match attempt {
+                Ok(Ok((mut socket, secrets))) => {
+                    backoff = self.timing.backoff_min;
+                    logged_failure = false;
+                    logln!("[obs] connected to {}", settings.url);
+                    self.state.send_replace(Some(ObsState::default()));
+                    let result = tokio::select! {
+                        biased;
+                        _ = self.settings.changed() => Err(SessionEnd::ConfigChanged),
+                        result = serve(&mut socket, &settings.inputs, &mut self.commands, &self.state, &self.timing, &secrets) => result,
+                    };
+                    self.state.send_replace(None);
+                    match result {
+                        Err(end) => {
+                            logln!("[obs] disconnected: {}", end.reason());
+                            end
+                        }
+                        Ok(()) => return,
+                    }
+                }
+                Ok(Err(end)) => end,
+                Err(_) => SessionEnd::Lost("connection timed out".into()),
+            };
+            let delay = match end {
+                SessionEnd::ConfigChanged => continue,
+                SessionEnd::AuthFailed(reason) => {
+                    let now = Instant::now();
+                    if last_auth_log.is_none_or(|last| now - last >= Timing::REAL.auth_retry) {
+                        logln!("[obs] {reason}");
+                        last_auth_log = Some(now);
+                    }
+                    self.timing.auth_retry
+                }
+                SessionEnd::Lost(reason) => {
+                    if !logged_failure && !was_connected {
+                        logln!("[obs] cannot connect: {reason}");
+                        logged_failure = true;
+                    }
+                    let delay = backoff;
+                    backoff = next_backoff(backoff, &self.timing);
+                    delay
+                }
+            };
+            tokio::select! {
+                _ = reject_until_settings_change(&mut self.settings, &mut self.commands) => {}
+                _ = time::sleep(delay) => {}
+            }
+        }
+    }
+}
+
+async fn reject_until_settings_change(
+    settings: &mut watch::Receiver<Option<ObsSettings>>,
+    commands: &mut mpsc::Receiver<Command>,
+) {
+    loop {
+        tokio::select! {
+            biased;
+            _ = settings.changed() => return,
+            command = commands.recv() => match command {
+                Some((_, response)) => { let _ = response.send(Err(ObsError::NotConnected)); }
+                None => return,
+            },
+        }
+    }
+}
+
+async fn connect(settings: &ObsSettings) -> Result<(Socket, Vec<String>), SessionEnd> {
+    let Some(address) = settings.url.strip_prefix("ws://") else {
+        return Err(SessionEnd::Lost("OBS URL must start with ws://".into()));
+    };
+    if address
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|host| host.contains('@'))
+    {
+        return Err(SessionEnd::Lost(
+            "OBS URL must not contain credentials".into(),
+        ));
+    }
+    let (mut socket, _) = connect_async(settings.url.as_str())
+        .await
+        .map_err(socket_error)?;
+    let hello = handshake_message(&mut socket, 0).await?;
+    let identify_text =
+        identify(&hello, settings.password.as_deref()).map_err(SessionEnd::AuthFailed)?;
+
+    // OBS may put arbitrary text in a request error comment. Keep authentication
+    // values out of the log even if the server echoes them there.
+    let auth = &hello["d"]["authentication"];
+    let identify_message: Value = serde_json::from_str(&identify_text).expect("Identify is JSON");
+    let secrets = [
+        settings.password.as_deref(),
+        auth["salt"].as_str(),
+        auth["challenge"].as_str(),
+        identify_message["d"]["authentication"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.is_empty())
+    .map(str::to_owned)
+    .collect();
+    socket
+        .send(Message::text(identify_text))
+        .await
+        .map_err(socket_error)?;
+    handshake_message(&mut socket, 2).await?;
+    Ok((socket, secrets))
+}
+
+fn redact<'a>(text: &'a str, secrets: &[String]) -> &'a str {
+    if secrets.iter().any(|secret| text.contains(secret.as_str())) {
+        "***"
+    } else {
+        text
+    }
+}
+
+async fn handshake_message(socket: &mut Socket, op: u64) -> Result<Value, SessionEnd> {
+    loop {
+        match read_frame(socket.next().await)? {
+            Message::Text(text) => {
+                let message: Value = serde_json::from_str(&text)
+                    .map_err(|_| SessionEnd::Lost("invalid OBS handshake JSON".into()))?;
+                return if message["op"].as_u64() == Some(op) {
+                    Ok(message)
+                } else {
+                    Err(SessionEnd::Lost(format!("expected OBS handshake op {op}")))
+                };
+            }
+            Message::Ping(_) => socket.flush().await.map_err(socket_error)?,
+            Message::Pong(_) => {}
+            _ => return Err(SessionEnd::Lost("expected OBS handshake text".into())),
+        }
+    }
+}
+
+fn read_frame(frame: Option<Result<Message, WebSocketError>>) -> Result<Message, SessionEnd> {
+    match frame {
+        Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 4009 => Err(
+            SessionEnd::AuthFailed("authentication failed; check password in [obs]"),
+        ),
+        Some(Ok(Message::Close(frame))) => {
+            let reason = match frame {
+                Some(frame) => format!("OBS closed the WebSocket (code {})", u16::from(frame.code)),
+                None => "OBS closed the WebSocket".into(),
+            };
+            Err(SessionEnd::Lost(reason))
+        }
+        Some(Ok(message)) => Ok(message),
+        Some(Err(error)) => Err(socket_error(error)),
+        None => Err(SessionEnd::Lost("end of WebSocket stream".into())),
+    }
+}
+
+fn socket_error(error: WebSocketError) -> SessionEnd {
+    // WebSocket errors may embed the URL or text from the server.
+    let reason = match error {
+        WebSocketError::Io(error) => format!("WebSocket I/O error: {error}"),
+        WebSocketError::ConnectionClosed | WebSocketError::AlreadyClosed => {
+            "WebSocket closed".into()
+        }
+        WebSocketError::Http(response) => {
+            format!("WebSocket upgrade returned HTTP {}", response.status())
+        }
+        _ => "WebSocket protocol or connection error".into(),
+    };
+    SessionEnd::Lost(reason)
+}
+
+enum Pending {
+    Query(Query),
+    Command(Response),
+}
+
+#[derive(Default)]
+struct Requests {
+    next_id: u64,
+    pending: HashMap<String, Pending>,
+}
+
+impl Requests {
+    fn message(&mut self, kind: &str, data: Option<Value>, pending: Pending) -> Message {
+        let id = self.next_id.to_string();
+        self.next_id += 1;
+        let mut message = json!({"op": 6, "d": {"requestType": kind, "requestId": id}});
+        if let Some(data) = data {
+            message["d"]["requestData"] = data;
+        }
+        self.pending.insert(id, pending);
+        Message::text(message.to_string())
+    }
+
+    fn respond(&mut self, d: &Value, state: &watch::Sender<Option<ObsState>>, secrets: &[String]) {
+        let Some(pending) = d["requestId"]
+            .as_str()
+            .and_then(|id| self.pending.remove(id))
+        else {
+            return;
+        };
+        let error = request_error(d);
+        match pending {
+            Pending::Command(response) => {
+                // The comment reaches the log and the paired device.
+                let _ = response.send(error.map_or(Ok(()), |comment| {
+                    Err(ObsError::Failed(redact(&comment, secrets).to_owned()))
+                }));
+            }
+            Pending::Query(query) => {
+                if let Some(comment) = error {
+                    if let Query::InputMute(name) = query {
+                        let detail = format!("`{name}`: {comment}");
+                        logln!("[obs] input {}", redact(&detail, secrets));
+                    }
+                    return;
+                }
+                state.send_if_modified(|current| {
+                    let Some(current) = current.as_mut() else {
+                        return false;
+                    };
+                    let mut updated = current.clone();
+                    apply_query(&mut updated, &query, &d["responseData"]);
+                    replace_if_changed(current, updated)
+                });
+            }
+        }
+    }
+}
+
+async fn serve(
+    socket: &mut Socket,
+    input_names: &[String],
+    commands: &mut mpsc::Receiver<Command>,
+    state: &watch::Sender<Option<ObsState>>,
+    timing: &Timing,
+    secrets: &[String],
+) -> Result<(), SessionEnd> {
+    let now = Instant::now();
+    let mut deadline = now + timing.dead_after;
+    let mut ping = time::interval_at(now + timing.ping_every, timing.ping_every);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut requests = Requests::default();
+    let mut inputs = HashSet::new();
+    let input_queries = input_names
+        .iter()
+        .filter(|name| inputs.insert(name.as_str()))
+        .map(|name| Query::InputMute(name.clone()));
+    for query in [Query::Scene, Query::Record, Query::Stream]
+        .into_iter()
+        .chain(input_queries)
+    {
+        let (kind, data) = query.request();
+        let message = requests.message(kind, data, Pending::Query(query));
+        before_deadline(deadline, socket.send(message)).await?;
+    }
+
+    loop {
+        tokio::select! {
+            frame = socket.next() => {
+                let frame = read_frame(frame)?;
+                deadline = Instant::now() + timing.dead_after;
+                match frame {
+                    Message::Text(text) => {
+                        let Ok(message) = serde_json::from_str::<Value>(&text) else { continue };
+                        let d = &message["d"];
+                        match message["op"].as_u64() {
+                            Some(7) => requests.respond(d, state, secrets),
+                            Some(5) => {
+                                let kind = d["eventType"].as_str();
+                                // A mute reply OBS read before this event is stale: drop its request.
+                                if matches!(kind, Some("InputMuteStateChanged" | "InputCreated" | "InputRemoved" | "InputNameChanged")) {
+                                    let touched = [&d["eventData"]["inputName"], &d["eventData"]["oldInputName"]].map(Value::as_str);
+                                    requests.pending.retain(|_, pending| {
+                                        !matches!(pending, Pending::Query(Query::InputMute(name)) if touched.contains(&Some(name.as_str())))
+                                    });
+                                }
+                                let configured = d["eventData"]["inputName"].as_str().filter(|name| inputs.contains(name));
+                                match (kind, configured) {
+                                    (Some("InputMuteStateChanged"), None) => continue,
+                                    // A source that now carries a configured name: read its mute state.
+                                    (Some("InputCreated" | "InputNameChanged"), Some(name)) => {
+                                        let query = Query::InputMute(name.to_owned());
+                                        let (kind, data) = query.request();
+                                        let message = requests.message(kind, data, Pending::Query(query));
+                                        before_deadline(deadline, socket.send(message)).await?;
+                                    }
+                                    _ => {}
+                                }
+                                state.send_if_modified(|current| {
+                                    current.as_mut().is_some_and(|current| apply_event(current, d))
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    Message::Ping(_) => before_deadline(deadline, socket.flush()).await?,
+                    _ => {}
+                }
+            }
+            command = commands.recv() => {
+                let Some((command, response)) = command else { return Ok(()) };
+                if response.is_closed() {
+                    continue;
+                }
+                let (kind, data) = command_request(&command);
+                let message = requests.message(kind, data, Pending::Command(response));
+                before_deadline(deadline, socket.send(message)).await?;
+            }
+            _ = ping.tick() => {
+                requests.pending.retain(|_, pending| {
+                    !matches!(pending, Pending::Command(response) if response.is_closed())
+                });
+                before_deadline(deadline, socket.send(Message::Ping(Default::default()))).await?;
+            }
+            _ = time::sleep_until(deadline) => return Err(missing_frame()),
+        }
+    }
+}
+
+async fn before_deadline(
+    deadline: Instant,
+    send: impl std::future::Future<Output = Result<(), WebSocketError>>,
+) -> Result<(), SessionEnd> {
+    time::timeout_at(deadline, send)
+        .await
+        .map_err(|_| missing_frame())?
+        .map_err(socket_error)
+}
+
+fn missing_frame() -> SessionEnd {
+    SessionEnd::Lost("no WebSocket frames received".into())
+}
+
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    };
+    use tokio::{
+        net::TcpListener,
+        sync::broadcast,
+        task::{JoinHandle, JoinSet},
+    };
+    use tokio_tungstenite::{
+        accept_async,
+        tungstenite::protocol::{frame::coding::CloseCode, CloseFrame},
+    };
+
+    pub struct FakeObs {
+        pub url: String,
+        shared: Arc<Mutex<Shared>>,
+        drops: watch::Sender<()>,
+        refuse: Arc<AtomicBool>,
+        silent: watch::Sender<bool>,
+        events: broadcast::Sender<Value>,
+        listener: JoinHandle<()>,
+    }
+
+    struct Shared {
+        connections: usize,
+        identifies: Vec<Value>,
+        requests: Vec<Value>,
+        state: ObsState,
+        hold_mute_replies: bool,
+    }
+
+    pub async fn start(addr: &str, password: Option<&str>) -> FakeObs {
+        let listener = TcpListener::bind(addr).await.expect("bind fake OBS");
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let shared = Arc::new(Mutex::new(Shared {
+            connections: 0,
+            identifies: Vec::new(),
+            requests: Vec::new(),
+            hold_mute_replies: false,
+            state: ObsState {
+                scene: Some("Szene A".into()),
+                inputs_muted: BTreeMap::from([("Mic".into(), true)]),
+                ..ObsState::default()
+            },
+        }));
+        let (drops, _) = watch::channel(());
+        let (silent, silent_rx) = watch::channel(false);
+        let refuse = Arc::new(AtomicBool::new(false));
+        let (events, _) = broadcast::channel(16);
+        let expected_auth = password.map(|p| auth_string(p, "salt", "challenge"));
+        let listener = tokio::spawn({
+            let shared = shared.clone();
+            let drops = drops.clone();
+            let refuse = refuse.clone();
+            let events = events.clone();
+            async move {
+                let mut sessions = JoinSet::new();
+                loop {
+                    tokio::select! {
+                        accepted = listener.accept() => {
+                            let (stream, _) = accepted.expect("accept fake OBS connection");
+                            shared.lock().unwrap().connections += 1;
+                            if refuse.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            let shared = shared.clone();
+                            let mut dropped = drops.subscribe();
+                            let silent = silent_rx.clone();
+                            let expected_auth = expected_auth.clone();
+                            let events = events.subscribe();
+                            sessions.spawn(async move {
+                                tokio::select! {
+                                    biased;
+                                    _ = dropped.changed() => {}
+                                    _ = session(stream, shared, expected_auth, silent, events) => {}
+                                }
+                            });
+                        }
+                        _ = sessions.join_next(), if !sessions.is_empty() => {}
+                    }
+                }
+            }
+        });
+        FakeObs {
+            url,
+            shared,
+            drops,
+            refuse,
+            silent,
+            events,
+            listener,
+        }
+    }
+
+    impl FakeObs {
+        pub fn connections(&self) -> usize {
+            self.shared.lock().unwrap().connections
+        }
+
+        pub fn identifies(&self) -> Vec<Value> {
+            self.shared.lock().unwrap().identifies.clone()
+        }
+
+        pub fn requests(&self) -> Vec<Value> {
+            self.shared.lock().unwrap().requests.clone()
+        }
+
+        pub fn drop_all(&self) {
+            self.drops.send_replace(());
+        }
+
+        pub fn set_refuse(&self, refuse: bool) {
+            self.refuse.store(refuse, Ordering::Relaxed);
+        }
+
+        pub fn set_silent(&self, silent: bool) {
+            self.silent.send_replace(silent);
+        }
+
+        /// Adds (`Some(muted)`) or removes (`None`) an input in the fake's OBS.
+        pub fn set_input(&self, name: &str, muted: Option<bool>) {
+            let inputs = &mut self.shared.lock().unwrap().state.inputs_muted;
+            match muted {
+                Some(muted) => inputs.insert(name.into(), muted),
+                None => inputs.remove(name),
+            };
+        }
+
+        /// Sends an event to every identified session.
+        pub fn event(&self, kind: &str, data: Value) {
+            let _ = self.events.send(event(8, kind, data));
+        }
+
+        /// Holds the next GetInputMute reply, read now, until after the next event.
+        pub fn hold_mute_replies(&self, hold: bool) {
+            self.shared.lock().unwrap().hold_mute_replies = hold;
+        }
+    }
+
+    impl Drop for FakeObs {
+        fn drop(&mut self) {
+            self.listener.abort();
+        }
+    }
+
+    async fn session(
+        stream: TcpStream,
+        shared: Arc<Mutex<Shared>>,
+        expected_auth: Option<String>,
+        mut silent: watch::Receiver<bool>,
+        mut events: broadcast::Receiver<Value>,
+    ) -> Option<()> {
+        wait_until_resumed(&mut silent).await?;
+        let mut socket = accept_async(stream).await.ok()?;
+        let mut hello = json!({"op": 0, "d": {"obsWebSocketVersion": "5.0.0", "rpcVersion": 1}});
+        if expected_auth.is_some() {
+            hello["d"]["authentication"] = json!({"salt": "salt", "challenge": "challenge"});
+        }
+        socket.send(Message::text(hello.to_string())).await.ok()?;
+        let identify = next_text(&mut socket, &mut silent).await?;
+        if identify["op"] != 1 {
+            return None;
+        }
+        let authenticated = expected_auth
+            .as_deref()
+            .is_none_or(|expected| identify["d"]["authentication"].as_str() == Some(expected));
+        shared.lock().unwrap().identifies.push(identify);
+        if !authenticated {
+            let close = CloseFrame {
+                code: CloseCode::from(4009),
+                reason: "Authentication failed".into(),
+            };
+            return socket.send(Message::Close(Some(close))).await.ok();
+        }
+        let identified = json!({"op": 2, "d": {"negotiatedRpcVersion": 1}});
+        socket
+            .send(Message::text(identified.to_string()))
+            .await
+            .ok()?;
+
+        let mut held: Option<Value> = None;
+        loop {
+            let message = tokio::select! {
+                biased;
+                Ok(event) = events.recv() => {
+                    socket.send(Message::text(event.to_string())).await.ok()?;
+                    if let Some(reply) = held.take() {
+                        socket.send(Message::text(reply.to_string())).await.ok()?;
+                    }
+                    continue;
+                }
+                message = next_text(&mut socket, &mut silent) => message?,
+            };
+            if message["op"] != 6 {
+                continue;
+            }
+            let request = &message["d"];
+            let (result, hold) = {
+                let mut shared = shared.lock().unwrap();
+                shared.requests.push(request.clone());
+                let hold = shared.hold_mute_replies && request["requestType"] == "GetInputMute";
+                (fake_request(&mut shared.state, request), hold)
+            };
+            let mut response = json!({"op": 7, "d": {
+                "requestType": request["requestType"],
+                "requestId": request["requestId"],
+                "requestStatus": {"result": true, "code": 100}
+            }});
+            let event = match result {
+                Ok((data, event)) => {
+                    response["d"]["responseData"] = data;
+                    event
+                }
+                Err(name) => {
+                    response["d"]["requestStatus"] = json!({
+                        "result": false,
+                        "code": 600,
+                        "comment": format!("No source was found by the name of `{name}`.")
+                    });
+                    None
+                }
+            };
+            if hold {
+                held = Some(response);
+                continue;
+            }
+            wait_until_resumed(&mut silent).await?;
+            socket
+                .send(Message::text(response.to_string()))
+                .await
+                .ok()?;
+            if let Some(event) = event {
+                socket.send(Message::text(event.to_string())).await.ok()?;
+            }
+        }
+    }
+
+    async fn wait_until_resumed(silent: &mut watch::Receiver<bool>) -> Option<()> {
+        while *silent.borrow_and_update() {
+            silent.changed().await.ok()?;
+        }
+        Some(())
+    }
+
+    async fn next_text(
+        socket: &mut WebSocketStream<TcpStream>,
+        silent: &mut watch::Receiver<bool>,
+    ) -> Option<Value> {
+        loop {
+            wait_until_resumed(silent).await?;
+            let frame = tokio::select! {
+                biased;
+                _ = silent.changed() => continue,
+                frame = socket.next() => frame?.ok()?,
+            };
+            match frame {
+                Message::Text(text) => return serde_json::from_str(&text).ok(),
+                Message::Ping(_) => socket.flush().await.ok()?,
+                Message::Close(_) => return None,
+                _ => {}
+            }
+        }
+    }
+
+    fn fake_request<'a>(
+        state: &mut ObsState,
+        request: &'a Value,
+    ) -> Result<(Value, Option<Value>), &'a str> {
+        let kind = request["requestType"].as_str().unwrap_or_default();
+        let data = &request["requestData"];
+        match kind {
+            "GetCurrentProgramScene" => Ok((json!({"currentProgramSceneName": state.scene}), None)),
+            "GetRecordStatus" => Ok((json!({"outputActive": state.recording}), None)),
+            "GetStreamStatus" => Ok((json!({"outputActive": state.streaming}), None)),
+            "GetInputMute" | "ToggleInputMute" => {
+                let name = data["inputName"].as_str().unwrap_or_default();
+                let muted = state.inputs_muted.get_mut(name).ok_or(name)?;
+                if kind == "GetInputMute" {
+                    return Ok((json!({"inputMuted": muted}), None));
+                }
+                *muted = !*muted;
+                Ok((
+                    json!({"inputMuted": muted}),
+                    Some(event(
+                        8,
+                        "InputMuteStateChanged",
+                        json!({"inputName": name, "inputMuted": muted}),
+                    )),
+                ))
+            }
+            "SetCurrentProgramScene" => {
+                let name = data["sceneName"].as_str().unwrap_or_default();
+                if !matches!(name, "Szene A" | "Szene B") {
+                    return Err(name);
+                }
+                state.scene = Some(name.to_owned());
+                Ok((
+                    json!({}),
+                    Some(event(
+                        4,
+                        "CurrentProgramSceneChanged",
+                        json!({"sceneName": name}),
+                    )),
+                ))
+            }
+            "ToggleRecord" => {
+                state.recording = !state.recording;
+                let data = json!({"outputActive": state.recording});
+                Ok((data.clone(), Some(event(64, "RecordStateChanged", data))))
+            }
+            "ToggleStream" => {
+                state.streaming = !state.streaming;
+                let data = json!({"outputActive": state.streaming});
+                Ok((data.clone(), Some(event(64, "StreamStateChanged", data))))
+            }
+            _ => Err(kind),
+        }
+    }
+
+    fn event(intent: u64, kind: &str, data: Value) -> Value {
+        json!({"op": 5, "d": {"eventType": kind, "eventIntent": intent, "eventData": data}})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tokio::time::{sleep, timeout, Instant};
+
+    #[test]
+    fn auth_string_matches_reference() {
+        assert_eq!(
+            auth_string(
+                "supersecretpassword",
+                "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI=",
+                "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY=",
+            ),
+            "1Ct943GAT+6YQUUX47Ia/ncufilbe6+oD6lY+5kaCu4="
+        );
+        assert_eq!(
+            auth_string("e2e-secret", "salt", "challenge"),
+            "kccDK3fgtE/YRVIm243hSprzheLTrR5791LFTQE04qc="
+        );
+    }
+
+    #[test]
+    fn identify_with_and_without_auth() {
+        let parse = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let hello = json!({"op": 0, "d": {"rpcVersion": 1}});
+        assert_eq!(
+            parse(identify(&hello, Some("x")).unwrap()),
+            json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 77}})
+        );
+        let hello = json!({"op": 0, "d": {"authentication": {"challenge": "c", "salt": "s"}}});
+        assert_eq!(
+            parse(identify(&hello, Some("pw")).unwrap())["d"]["authentication"],
+            auth_string("pw", "s", "c")
+        );
+        assert!(identify(&hello, None).unwrap_err().contains("password"));
+    }
+
+    #[test]
+    fn commands_map_to_request_types() {
+        assert_eq!(
+            command_request(&ObsCommand::SetScene("Spiel".into())),
+            (
+                "SetCurrentProgramScene",
+                Some(json!({"sceneName": "Spiel"}))
+            )
+        );
+        assert_eq!(
+            command_request(&ObsCommand::ToggleRecord),
+            ("ToggleRecord", None)
+        );
+        assert_eq!(
+            command_request(&ObsCommand::ToggleStream),
+            ("ToggleStream", None)
+        );
+        assert_eq!(
+            command_request(&ObsCommand::ToggleMute("Mic".into())),
+            ("ToggleInputMute", Some(json!({"inputName": "Mic"})))
+        );
+    }
+
+    #[test]
+    fn queries_update_state() {
+        let mut state = ObsState::default();
+        let cases = [
+            (Query::Scene, json!({"currentProgramSceneName": "A"})),
+            (Query::Record, json!({"outputActive": true})),
+            (Query::Stream, json!({"outputActive": true})),
+            (Query::InputMute("Mic".into()), json!({"inputMuted": true})),
+        ];
+        for (query, data) in &cases {
+            apply_query(&mut state, query, data);
+        }
+        assert_eq!(
+            state,
+            ObsState {
+                scene: Some("A".into()),
+                recording: true,
+                streaming: true,
+                inputs_muted: BTreeMap::from([("Mic".into(), true)]),
+            }
+        );
+        let populated = state.clone();
+        for (query, _) in &cases {
+            apply_query(&mut state, query, &json!({}));
+        }
+        assert_eq!(state, populated);
+    }
+
+    #[test]
+    fn events_update_state() {
+        let mut state = ObsState::default();
+        for (event_type, event_data) in [
+            ("CurrentProgramSceneChanged", json!({"sceneName": "B"})),
+            ("RecordStateChanged", json!({"outputActive": true})),
+            ("StreamStateChanged", json!({"outputActive": true})),
+            (
+                "InputMuteStateChanged",
+                json!({"inputName": "Mic", "inputMuted": true}),
+            ),
+        ] {
+            let event = json!({"eventType": event_type, "eventData": event_data});
+            assert!(apply_event(&mut state, &event));
+            assert!(!apply_event(&mut state, &event));
+        }
+        assert_eq!(
+            state,
+            ObsState {
+                scene: Some("B".into()),
+                recording: true,
+                streaming: true,
+                inputs_muted: BTreeMap::from([("Mic".into(), true)]),
+            }
+        );
+        assert!(!apply_event(
+            &mut state,
+            &json!({"eventType": "ExitStarted"})
+        ));
+    }
+
+    #[test]
+    fn paused_recording_stays_on() {
+        let record = |active: bool, output_state: &str| {
+            json!({"eventType": "RecordStateChanged",
+                   "eventData": {"outputActive": active, "outputState": output_state}})
+        };
+        let mut state = ObsState::default();
+        assert!(apply_event(&mut state, &record(true, "OBS_WEBSOCKET_OUTPUT_STARTED")));
+        // OBS reports outputActive false while paused, but ToggleRecord still stops it.
+        assert!(!apply_event(&mut state, &record(false, "OBS_WEBSOCKET_OUTPUT_PAUSED")));
+        assert!(!apply_event(&mut state, &record(false, "OBS_WEBSOCKET_OUTPUT_RESUMED")));
+        assert!(state.recording);
+        assert!(apply_event(&mut state, &record(false, "OBS_WEBSOCKET_OUTPUT_STOPPED")));
+        assert!(!state.recording);
+    }
+
+    #[test]
+    fn removed_or_renamed_inputs_leave_the_mute_cache() {
+        let mut state = ObsState {
+            inputs_muted: BTreeMap::from([("Mic".into(), true), ("Desk".into(), true)]),
+            ..ObsState::default()
+        };
+        let renamed = json!({"eventType": "InputNameChanged",
+            "eventData": {"oldInputName": "Mic", "inputName": "Mic 2"}});
+        assert!(apply_event(&mut state, &renamed));
+        assert!(!apply_event(&mut state, &renamed));
+        let removed = json!({"eventType": "InputRemoved", "eventData": {"inputName": "Desk"}});
+        assert!(apply_event(&mut state, &removed));
+        assert!(state.inputs_muted.is_empty());
+    }
+
+    #[test]
+    fn request_error_reads_comment() {
+        assert_eq!(
+            request_error(
+                &json!({"requestStatus": {"result": false, "code": 600, "comment": "No scene"}})
+            ),
+            Some("No scene".into())
+        );
+        assert_eq!(
+            request_error(&json!({"requestStatus": {"result": false, "code": 600}})),
+            Some("OBS error 600".into())
+        );
+        assert_eq!(
+            request_error(&json!({"requestStatus": {"result": true}})),
+            None
+        );
+    }
+
+    #[test]
+    fn backoff_doubles_to_max() {
+        let mut backoff = Timing::REAL.backoff_min;
+        for seconds in [4, 8, 16, 30, 30] {
+            backoff = next_backoff(backoff, &Timing::REAL);
+            assert_eq!(backoff, Duration::from_secs(seconds));
+        }
+    }
+
+    #[test]
+    fn settings_debug_hides_password() {
+        let settings = ObsSettings {
+            url: "ws://127.0.0.1:4455".into(),
+            password: Some("hunter2".into()),
+            inputs: Vec::new(),
+        };
+        let debug = format!("{settings:?}");
+        assert!(debug.contains(r#"password: "***""#));
+        assert!(!debug.contains("hunter2"));
+    }
+
+    #[tokio::test]
+    async fn request_without_settings_is_not_connected() {
+        let obs = spawn_with(Timing::FAST);
+        assert_not_connected_promptly(&obs).await;
+    }
+
+    async fn assert_not_connected_promptly(obs: &ObsHandle) {
+        assert_eq!(
+            timeout(
+                Duration::from_millis(100),
+                obs.request(ObsCommand::ToggleRecord)
+            )
+            .await
+            .expect("disconnected command took 100 ms or more"),
+            Err(ObsError::NotConnected)
+        );
+    }
+
+    mod socket {
+        use super::*;
+
+        fn settings(fake: &fake::FakeObs, password: Option<&str>, inputs: &[&str]) -> ObsSettings {
+            ObsSettings {
+                url: fake.url.clone(),
+                password: password.map(str::to_owned),
+                inputs: inputs.iter().map(|name| (*name).to_owned()).collect(),
+            }
+        }
+
+        async fn wait_state(obs: &ObsHandle, predicate: impl Fn(Option<&ObsState>) -> bool) {
+            let mut state = obs.subscribe();
+            timeout(Duration::from_secs(2), async {
+                loop {
+                    if predicate(state.borrow_and_update().as_ref()) {
+                        break;
+                    }
+                    state.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("expected state within 2 s, got {:?}", obs.current()));
+        }
+
+        async fn connected() -> (fake::FakeObs, ObsHandle) {
+            let fake = fake::start("127.0.0.1:0", None).await;
+            let obs = spawn_with(Timing::FAST);
+            obs.configure(Some(settings(&fake, None, &["Mic"])));
+            wait_state(&obs, |state| {
+                state.is_some_and(|s| s.inputs_muted.get("Mic") == Some(&true))
+            })
+            .await;
+            (fake, obs)
+        }
+
+        #[tokio::test]
+        async fn connects_identifies_and_reads_initial_state() {
+            let fake = fake::start("127.0.0.1:0", Some("secret")).await;
+            let obs = spawn_with(Timing::FAST);
+            obs.configure(Some(settings(&fake, Some("secret"), &["Mic", "Nope"])));
+            let expected = ObsState {
+                scene: Some("Szene A".into()),
+                recording: false,
+                streaming: false,
+                inputs_muted: BTreeMap::from([("Mic".into(), true)]),
+            };
+            wait_state(&obs, |state| state == Some(&expected)).await;
+            // A response to a later request confirms the fake processed all initial queries.
+            assert!(matches!(
+                obs.request(ObsCommand::SetScene("Gibt es nicht".into()))
+                    .await,
+                Err(ObsError::Failed(_))
+            ));
+            assert_eq!(obs.current(), Some(expected));
+            let identifies = fake.identifies();
+            assert_eq!(identifies.len(), 1);
+            assert_eq!(identifies[0]["d"]["rpcVersion"], 1);
+            assert_eq!(identifies[0]["d"]["eventSubscriptions"], 77);
+            assert_eq!(
+                identifies[0]["d"]["authentication"],
+                auth_string("secret", "salt", "challenge")
+            );
+            assert!(fake.requests().iter().any(|request| {
+                request["requestType"] == "GetInputMute"
+                    && request["requestData"]["inputName"] == "Nope"
+            }));
+        }
+
+        #[tokio::test]
+        async fn commands_map_to_requests_and_events_update_state() {
+            let (_fake, obs) = connected().await;
+            assert_eq!(
+                obs.request(ObsCommand::SetScene("Szene B".into())).await,
+                Ok(())
+            );
+            wait_state(&obs, |s| {
+                s.and_then(|s| s.scene.as_deref()) == Some("Szene B")
+            })
+            .await;
+            assert_eq!(obs.request(ObsCommand::ToggleRecord).await, Ok(()));
+            wait_state(&obs, |s| s.is_some_and(|s| s.recording)).await;
+            assert_eq!(obs.request(ObsCommand::ToggleStream).await, Ok(()));
+            wait_state(&obs, |s| s.is_some_and(|s| s.streaming)).await;
+            assert_eq!(
+                obs.request(ObsCommand::ToggleMute("Mic".into())).await,
+                Ok(())
+            );
+            wait_state(&obs, |s| {
+                s.and_then(|s| s.inputs_muted.get("Mic")) == Some(&false)
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn obs_error_comment_is_returned() {
+            let (_fake, obs) = connected().await;
+            let result = obs
+                .request(ObsCommand::SetScene("Gibt es nicht".into()))
+                .await;
+            assert!(
+                matches!(result, Err(ObsError::Failed(comment)) if comment.contains("Gibt es nicht"))
+            );
+        }
+
+        #[tokio::test]
+        async fn obs_error_comment_never_echoes_auth_values() {
+            let fake = fake::start("127.0.0.1:0", Some("secret")).await;
+            let obs = spawn_with(Timing::FAST);
+            obs.configure(Some(settings(&fake, Some("secret"), &[])));
+            wait_state(&obs, |s| s.is_some()).await;
+            let echo = format!("x {} y", auth_string("secret", "salt", "challenge"));
+            for scene in ["a secret b", "salt", "challenge", echo.as_str()] {
+                let result = obs.request(ObsCommand::SetScene(scene.into())).await;
+                assert_eq!(result, Err(ObsError::Failed("***".into())), "{scene}");
+            }
+        }
+
+        #[tokio::test]
+        async fn input_lifecycle_refreshes_mute_state() {
+            let (fake, obs) = connected().await;
+            fake.set_input("Mic", None);
+            fake.set_input("Mic 2", Some(true));
+            fake.event("InputNameChanged", json!({"oldInputName": "Mic", "inputName": "Mic 2"}));
+            wait_state(&obs, |s| s.is_some_and(|s| !s.inputs_muted.contains_key("Mic"))).await;
+
+            fake.set_input("Mic", Some(false));
+            fake.event("InputCreated", json!({"inputName": "Mic"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.inputs_muted.get("Mic") == Some(&false))).await;
+
+            fake.set_input("Mic", None);
+            fake.event("InputRemoved", json!({"inputName": "Mic"}));
+            wait_state(&obs, |s| s.is_some_and(|s| !s.inputs_muted.contains_key("Mic"))).await;
+
+            // A muted source renamed onto the configured name lights it again.
+            fake.set_input("Mic 2", None);
+            fake.set_input("Mic", Some(true));
+            fake.event("InputNameChanged", json!({"oldInputName": "Mic 2", "inputName": "Mic"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.inputs_muted.get("Mic") == Some(&true))).await;
+            // Names nobody configured are never queried.
+            assert!(!fake.requests().iter().any(|r| r["requestData"]["inputName"] == "Mic 2"));
+        }
+
+        #[tokio::test]
+        async fn mute_reply_older_than_an_input_event_is_ignored() {
+            let (fake, obs) = connected().await;
+            let mute_queries = || {
+                let requests = fake.requests();
+                requests.iter().filter(|r| r["requestType"] == "GetInputMute").count()
+            };
+            fake.hold_mute_replies(true);
+            fake.event("InputCreated", json!({"inputName": "Mic"}));
+            timeout(Duration::from_secs(2), async {
+                while mute_queries() < 2 {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("no second GetInputMute for Mic");
+            // OBS read Mic as muted, then removed it before the reply went out.
+            fake.set_input("Mic", None);
+            fake.event("InputRemoved", json!({"inputName": "Mic"}));
+            wait_state(&obs, |s| s.is_some_and(|s| !s.inputs_muted.contains_key("Mic"))).await;
+            // A later reply proves the held one was handled.
+            assert_eq!(obs.request(ObsCommand::SetScene("Szene B".into())).await, Ok(()));
+            assert_eq!(obs.current().unwrap().inputs_muted.get("Mic"), None);
+        }
+
+        #[tokio::test]
+        async fn request_while_disconnected_answers_at_once() {
+            let (fake, obs) = connected().await;
+            fake.set_refuse(true);
+            fake.drop_all();
+            wait_state(&obs, |s| s.is_none()).await;
+            assert_not_connected_promptly(&obs).await;
+        }
+
+        #[tokio::test]
+        async fn reconnects_after_drop() {
+            let (fake, obs) = connected().await;
+            fake.drop_all();
+            wait_state(&obs, |s| s.is_none()).await;
+            wait_state(&obs, |s| s.is_some()).await;
+            assert_eq!(fake.connections(), 2);
+        }
+
+        #[tokio::test]
+        async fn wrong_password_waits_auth_retry() {
+            let fake = fake::start("127.0.0.1:0", Some("secret")).await;
+            let obs = spawn_with(Timing::FAST);
+            obs.configure(Some(settings(&fake, Some("nope"), &[])));
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(obs.current(), None);
+            assert_eq!(fake.connections(), 1);
+        }
+
+        #[tokio::test]
+        async fn settings_change_reconnects_with_new_inputs() {
+            let (fake, obs) = connected().await;
+            let new_settings = settings(&fake, None, &["Mic", "Desk"]);
+            obs.configure(Some(new_settings.clone()));
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| s.inputs_muted.contains_key("Mic")) && fake.connections() == 2
+            })
+            .await;
+            timeout(Duration::from_secs(2), async {
+                while !fake.requests().iter().any(|request| {
+                    request["requestType"] == "GetInputMute"
+                        && request["requestData"]["inputName"] == "Desk"
+                }) {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("no GetInputMute request for Desk");
+            obs.configure(Some(new_settings));
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(fake.connections(), 2);
+        }
+
+        #[tokio::test]
+        async fn configure_none_disconnects() {
+            let (fake, obs) = connected().await;
+            obs.configure(None);
+            wait_state(&obs, |s| s.is_none()).await;
+            let connections = fake.connections();
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(fake.connections(), connections);
+        }
+
+        #[tokio::test]
+        async fn no_answer_times_out() {
+            let (fake, obs) = connected().await;
+            fake.set_silent(true);
+            let started = Instant::now();
+            assert_eq!(
+                obs.request(ObsCommand::ToggleStream).await,
+                Err(ObsError::Timeout)
+            );
+            assert!(
+                (Duration::from_millis(250)..=Duration::from_secs(1)).contains(&started.elapsed())
+            );
+        }
+
+        #[tokio::test]
+        async fn silent_server_goes_offline() {
+            let (fake, obs) = connected().await;
+            fake.set_silent(true);
+            timeout(Duration::from_secs(1), wait_state(&obs, |s| s.is_none()))
+                .await
+                .expect("silent server stayed online for more than 1 s");
+        }
+    }
+}

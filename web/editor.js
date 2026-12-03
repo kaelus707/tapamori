@@ -11,8 +11,15 @@ const ACTIONS = {
   hotkey: ["keys"],
   page: ["page"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
+  obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [], adguard_protection: [],
 };
-const NO_REPEAT = ["volume", "page"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"];
+// What `target` means per action: the field's name and its example.
+const TARGET_FIELD = {
+  launch: ["Target", "C:\\Program Files\\App\\app.exe"],
+  obs_scene: ["Scene", "Scene name in OBS"],
+  obs_mute: ["Audio source", "Audio source name in OBS"],
+};
 const REPEAT_DEFAULT = ["volume_up", "volume_down"];
 const MAX_PAGES = 20;
 const MAX_IMAGE = 1048576;
@@ -32,6 +39,8 @@ let loading = false; // a reload is pending; the editor is inert so no edit can 
 // Page key -> the page object it opens. Renames follow this binding, never the name, so a
 // name that collides with another page for a moment cannot capture that page's links.
 let linkOf = new WeakMap();
+// An integration section switched off in the dialog, so switching it back on restores it.
+let stash = {};
 let edits = 0; // counts changes, so an edit made while a save is in flight stays unsaved
 let drag = null; // pointer drag of a preview key, see wireDrag
 const thumbs = new Map(); // lowercased image name -> Promise<blob URL | null>
@@ -156,6 +165,7 @@ async function load() {
     cfg = data.config;
     rev = data.rev;
     linkOf = new WeakMap();
+    stash = {};
     // The server rejects duplicate page names, so each loaded target names exactly one page.
     cfg.pages.forEach((pg) => pg.buttons.forEach((k) => {
       if (k.action === "page" && k.target) linkOf.set(k, cfg.pages.find((t) => sameName(t.name, k.target)));
@@ -176,6 +186,9 @@ async function load() {
 }
 
 function check(c) {
+  // URL findings open the Integrations dialog instead of choosing a key.
+  if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://", dialog: true };
+  if (c.adguard && !(c.adguard.url || "").startsWith("http://")) return { p: -1, b: -1, msg: "AdGuard URL must start with http://", dialog: true };
   const names = [];
   for (let p = 0; p < c.pages.length; p++) {
     const pg = c.pages[p];
@@ -197,6 +210,10 @@ function check(c) {
       if (k.action === "page" && !(k.target && names.some((n) => sameName(n, k.target)))) {
         return { p, b, msg: "Choose the page this button opens." };
       }
+      if (k.action.startsWith("obs_") && !c.obs) return { p, b, msg: "Set up OBS under Integrations first" };
+      if (k.action === "adguard_protection" && !c.adguard) return { p, b, msg: "Set up AdGuard Home under Integrations first" };
+      if (k.action === "obs_scene" && !k.target) return { p, b, msg: "Enter a scene name" };
+      if (k.action === "obs_mute" && !k.target) return { p, b, msg: "Enter an audio source name" };
     }
   }
   return null;
@@ -210,9 +227,10 @@ async function save() {
   if (!dirty || broken || saving || loading) return;
   const found = check(cfg);
   if (found) {
+    showBar(found.msg, "error");
+    if (found.dialog) return openIntegrations(found.msg);
     sel = { p: found.p, b: found.b };
     render();
-    showBar(found.msg, "error");
     return;
   }
   if (!savedBefore()) {
@@ -222,11 +240,13 @@ async function save() {
   saving = true;
   renderTop();
   const sent = edits;
+  const secrets = sentSecrets();
   const { status, data } = await api("PUT", "/api/editor/config", { rev, config: cfg });
   saving = false;
   if (status === 200) {
     rev = data.rev;
     dirty = edits !== sent;
+    settleSecrets(secrets);
     // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
     const notes = [data.warning, data.restart && "Restart Tapamori to use the new port"].filter(Boolean);
     showBar(notes.join(" "), data.warning ? "error" : "info");
@@ -256,12 +276,100 @@ function render() {
   if (drag && (sel.p !== drag.p || !page() || page().buttons[drag.i] !== drag.key)) endDrag(false);
   if (drag) drag.redraw = true; else renderGrid();
   renderForm();
+  renderIntegrations();
+}
+
+/** The password intents a save sends, so its 200 settles only those. */
+function sentSecrets() {
+  return SECTIONS.filter(([key]) => cfg[key])
+    .map(([key, id]) => ({ key, id, s: cfg[key], password: cfg[key].password, clear: cfg[key].clear_password }));
+}
+
+/** After a 200: the file now holds what was sent, so the fields show it as set, never the text.
+ *  A password typed or a Clear changed during the save is newer and stays to be sent. */
+function settleSecrets(sent) {
+  for (const { key, id, s, password, clear } of sent) {
+    s.password_set = clear ? false : (password ? true : s.password_set);
+    if (s.password === password) {
+      s.password = null;
+      if (cfg[key] === s) $(id + "-pw").value = ""; // the field may belong to a section switched on anew
+    }
+    if (s.clear_password === clear) s.clear_password = false;
+  }
+  stash = {}; // a stashed section no longer matches the file
+  renderIntegrations();
+}
+
+const SECTIONS = [["obs", "obs"], ["adguard", "ag"]];
+
+function renderIntegrations() {
+  if (!cfg) return;
+  for (const [key, id] of SECTIONS) {
+    const s = cfg[key];
+    $(id + "-on").checked = !!s;
+    $(id + "-fields").hidden = !s;
+    if (!s) continue;
+    setVal($(id + "-url"), s.url || "");
+    if (key === "adguard") setVal($("ag-user"), s.username || "");
+    const pw = $(id + "-pw");
+    if (s.password == null && document.activeElement !== pw) pw.value = "";
+    pw.placeholder = s.password_set ? "unchanged" : "";
+    pw.disabled = s.clear_password;
+    $(id + "-clear-row").hidden = !s.password_set;
+    $(id + "-clear").checked = s.clear_password;
+  }
+}
+
+function openIntegrations(msg) {
+  $("int-msg").textContent = msg || "";
+  renderIntegrations();
+  const dlg = $("integrations");
+  if (!dlg.open) dlg.showModal();
+  if (msg) $(msg.startsWith("OBS") ? "obs-url" : "ag-url").focus();
+}
+
+function wireIntegrations() {
+  const fresh = {
+    obs: () => ({ url: null, password: null, password_set: false, clear_password: false }),
+    adguard: () => ({ url: "", username: null, password: null, password_set: false, clear_password: false }),
+  };
+  $("integrations-open").onclick = () => openIntegrations("");
+  $("int-close").onclick = () => $("integrations").close();
+  for (const [key, id] of SECTIONS) {
+    $(id + "-on").addEventListener("change", (e) => {
+      if (e.target.checked) cfg[key] = stash[key] || fresh[key]();
+      else { stash[key] = cfg[key]; cfg[key] = null; }
+      changed();
+    });
+    // The OBS url may be absent (default); the AdGuard url is required, so it stays a string.
+    $(id + "-url").addEventListener("input", (e) => {
+      cfg[key].url = key === "obs" ? e.target.value || null : e.target.value;
+      $("int-msg").textContent = ""; // the URL finding is being fixed
+      changed();
+    });
+    // Write-only: typing sets a new password, an empty field sends null (unchanged).
+    $(id + "-pw").addEventListener("input", (e) => {
+      cfg[key].password = e.target.value || null;
+      changed();
+    });
+    $(id + "-clear").addEventListener("change", (e) => {
+      const s = cfg[key];
+      s.clear_password = e.target.checked;
+      if (s.clear_password) { s.password = null; $(id + "-pw").value = ""; }
+      changed();
+    });
+  }
+  $("ag-user").addEventListener("input", (e) => {
+    cfg.adguard.username = e.target.value || null;
+    changed();
+  });
 }
 
 function renderTop() {
   $("save").disabled = !dirty || broken || saving || loading;
   $("dirty").textContent = dirty ? "Unsaved changes" : "";
   $("port").disabled = !cfg || loading;
+  $("integrations-open").disabled = !cfg || loading; // outside #editor, so the reload lock needs it too
   if (cfg) setVal($("port"), String(cfg.port));
 }
 
@@ -391,6 +499,9 @@ function renderForm() {
   $("f-action").value = k.action;
   const fields = ACTIONS[k.action] || [];
   document.querySelectorAll("#form [data-field]").forEach((row) => { row.hidden = !fields.includes(row.dataset.field); });
+  const [targetName, targetHint] = TARGET_FIELD[k.action] || TARGET_FIELD.launch;
+  $("f-target-name").textContent = targetName;
+  $("f-target").placeholder = targetHint;
   setVal($("f-target"), k.target || "");
   setVal($("f-args"), k.args || "");
   setVal($("f-keys"), k.keys || "");
@@ -604,7 +715,7 @@ function shortcut(e) {
   const modal = document.querySelector("dialog[open]");
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
     e.preventDefault();
-    if (!modal) save();
+    if (!modal || modal.id === "integrations") save(); // settings are saved from their dialog too
     return;
   }
   // A held key keeps its index until release, so no shortcut may move or delete keys meanwhile.
@@ -739,6 +850,7 @@ function wire() {
   $("pick-close").onclick = () => $("pick").close();
 
   wireDrag();
+  wireIntegrations();
   document.addEventListener("keydown", shortcut);
 
   window.addEventListener("beforeunload", (e) => {

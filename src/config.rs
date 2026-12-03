@@ -1,6 +1,7 @@
 use crate::keys::parse_keys;
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::ops::Range;
@@ -32,6 +33,15 @@ pub enum Action {
     Volume {
         level: Option<u8>,
     },
+    ObsScene {
+        scene: String,
+    },
+    ObsRecord,
+    ObsStream,
+    ObsMute {
+        input: String,
+    },
+    AdguardProtection,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,10 +62,49 @@ pub struct Page {
     pub buttons: Vec<Button>,
 }
 
+#[derive(Clone, PartialEq)]
+pub struct ObsConfig {
+    pub url: String,
+    pub password: Option<String>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct AdguardConfig {
+    /// Without a trailing `/`.
+    pub url: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+
+fn hidden(password: &Option<String>) -> Option<&'static str> {
+    password.as_ref().map(|_| "***")
+}
+
+impl fmt::Debug for ObsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObsConfig")
+            .field("url", &self.url)
+            .field("password", &hidden(&self.password))
+            .finish()
+    }
+}
+
+impl fmt::Debug for AdguardConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AdguardConfig")
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &hidden(&self.password))
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deck {
     pub port: u16,
     pub pages: Vec<Page>,
+    pub obs: Option<ObsConfig>,
+    pub adguard: Option<AdguardConfig>,
 }
 
 impl Deck {
@@ -68,7 +117,36 @@ impl Deck {
                 apps: Vec::new(),
                 buttons: Vec::new(),
             }],
+            obs: None,
+            adguard: None,
         }
+    }
+
+    /// The `input` of every `obs_mute` button, sorted and without duplicates.
+    pub fn obs_inputs(&self) -> Vec<String> {
+        self.names(|action| match action {
+            Action::ObsMute { input } => Some(input),
+            _ => None,
+        })
+    }
+
+    /// The `scene` of every `obs_scene` button, sorted and without duplicates.
+    pub fn obs_scenes(&self) -> Vec<String> {
+        self.names(|action| match action {
+            Action::ObsScene { scene } => Some(scene),
+            _ => None,
+        })
+    }
+
+    fn names(&self, name: impl Fn(&Action) -> Option<&String>) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .buttons()
+            .filter_map(|b| name(&b.action))
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn buttons(&self) -> impl Iterator<Item = &Button> {
@@ -94,6 +172,100 @@ pub struct EditConfig {
     pub port: u16,
     pub columns: u32,
     pub pages: Vec<EditPage>,
+    #[serde(default)]
+    pub obs: Option<EditObs>,
+    #[serde(default)]
+    pub adguard: Option<EditAdguard>,
+}
+
+/// `[obs]` as the editor sees it. `password` is write-only: `GET` sends `null` plus `password_set`,
+/// and on `PUT` a blank one means unchanged (`keep_secrets`). The flags never reach the TOML.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditObs {
+    /// Raw from the TOML: `None` when unset (the deck then uses the default).
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub password_set: bool,
+    #[serde(default)]
+    pub clear_password: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditAdguard {
+    pub url: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub password_set: bool,
+    #[serde(default)]
+    pub clear_password: bool,
+}
+
+// By hand, like ObsConfig: an EditConfig in a log or a failed assert must not show a password.
+impl fmt::Debug for EditObs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditObs")
+            .field("url", &self.url)
+            .field("password", &hidden(&self.password))
+            .field("password_set", &self.password_set)
+            .field("clear_password", &self.clear_password)
+            .finish()
+    }
+}
+
+impl fmt::Debug for EditAdguard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditAdguard")
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &hidden(&self.password))
+            .field("password_set", &self.password_set)
+            .field("clear_password", &self.clear_password)
+            .finish()
+    }
+}
+
+/// For `GET /api/editor/config`: passwords never leave the server, only whether one is set.
+pub fn redact_secrets(c: &mut EditConfig) {
+    let redact = |password: &mut Option<String>, set: &mut bool| {
+        *set = password.is_some();
+        *password = None;
+    };
+    if let Some(o) = &mut c.obs {
+        redact(&mut o.password, &mut o.password_set);
+    }
+    if let Some(a) = &mut c.adguard {
+        redact(&mut a.password, &mut a.password_set);
+    }
+}
+
+/// For `PUT`: `clear_password` deletes, a blank or missing password keeps the one in `old`
+/// (same section), anything else replaces it. Afterwards both flags are `false`.
+pub fn keep_secrets(new: &mut EditConfig, old: Option<&EditConfig>) {
+    let settle = |password: &mut Option<String>, set: &mut bool, clear: &mut bool, old: Option<&String>| {
+        *password = if *clear {
+            None
+        } else {
+            password.take().filter(|p| !p.is_empty()).or_else(|| old.cloned())
+        };
+        *set = false;
+        *clear = false;
+    };
+    if let Some(o) = &mut new.obs {
+        let old = old.and_then(|c| c.obs.as_ref()).and_then(|o| o.password.as_ref());
+        settle(&mut o.password, &mut o.password_set, &mut o.clear_password, old);
+    }
+    if let Some(a) = &mut new.adguard {
+        let old = old.and_then(|c| c.adguard.as_ref()).and_then(|a| a.password.as_ref());
+        settle(&mut a.password, &mut a.password_set, &mut a.clear_password, old);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,6 +310,49 @@ struct RawDeck {
     button: Vec<Spanned<RawButton>>,
     #[serde(default)]
     page: Vec<Spanned<RawPage>>,
+    obs: Option<Spanned<RawObs>>,
+    adguard: Option<Spanned<RawAdguard>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawObs {
+    url: RawField,
+    password: RawField,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAdguard {
+    url: RawField,
+    username: RawField,
+    password: RawField,
+}
+
+/// Untyped, so a toml type error cannot quote the value (it may be a secret); see `section_str`.
+type RawField = Option<Spanned<toml::Value>>;
+
+fn section_str(
+    src: &str,
+    field: RawField,
+    section: &str,
+) -> Result<Option<Spanned<String>>, String> {
+    field
+        .map(|field| {
+            let span = field.span();
+            match field.into_inner() {
+                toml::Value::String(value) => Ok(Spanned::new(span, value)),
+                _ => Err(line_error(src, span, format!("invalid value in [{section}]"))),
+            }
+        })
+        .transpose()
+}
+
+/// What a button may refer to: page names and the integration sections.
+struct Ctx<'a> {
+    pages: &'a HashMap<String, usize>,
+    obs: bool,
+    adguard: bool,
 }
 
 #[derive(Deserialize)]
@@ -190,6 +405,46 @@ pub fn valid_image_name(name: &str) -> bool {
             .any(|allowed| ext.eq_ignore_ascii_case(allowed))
 }
 
+/// Checks a section `url`. Messages never contain the value: config errors reach paired devices.
+fn check_url(
+    src: &str,
+    url: &Spanned<String>,
+    prefix: &str,
+    wrong_prefix: &str,
+) -> Result<(), String> {
+    let value = url.get_ref();
+    // Only the authority can hold a login; `@` in a path or query is allowed.
+    let after_scheme = value.split_once("://").map_or(value.as_str(), |(_, rest)| rest);
+    if after_scheme.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@')) {
+        return Err(line_error(
+            src,
+            url.span(),
+            "url must not contain a user name or password; use username and password".into(),
+        ));
+    }
+    // Trimmed so a bare `ws://` or `http://` without a host is rejected too.
+    if !value.trim_end_matches('/').starts_with(prefix) {
+        return Err(line_error(src, url.span(), wrong_prefix.into()));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct SectionSpans {
+    obs: Option<Spanned<IgnoredAny>>,
+    adguard: Option<Spanned<IgnoredAny>>,
+}
+
+/// The integration section a toml error lies in, for a section that is not a table
+/// (`obs = "..."`): toml would quote the value, which may be a secret.
+fn error_section(src: &str, at: usize) -> Option<&'static str> {
+    let spans: SectionSpans = toml::from_str(src).ok()?;
+    [("obs", spans.obs), ("adguard", spans.adguard)]
+        .into_iter()
+        .find(|(_, span)| span.as_ref().is_some_and(|s| s.span().contains(&at)))
+        .map(|(name, _)| name)
+}
+
 pub fn parse(src: &str) -> Result<Deck, String> {
     parse_models(src).map(|(deck, _)| deck)
 }
@@ -200,8 +455,12 @@ pub fn parse_edit(src: &str) -> Result<EditConfig, String> {
 
 fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     let raw: RawDeck = toml::from_str(src).map_err(|e| {
-        let line = e.span().map_or(1, |s| line_of(src, s));
-        format!("line {line}: {}", e.message())
+        let span = e.span().unwrap_or(0..0);
+        let line = line_of(src, span.clone());
+        match error_section(src, span.start) {
+            Some(section) => format!("line {line}: invalid value in [{section}]"),
+            None => format!("line {line}: {}", e.message()),
+        }
     })?;
     let err = |span, message| line_error(src, span, message);
     if let Some(first) = raw.page.first().filter(|_| !raw.button.is_empty()) {
@@ -216,18 +475,76 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
 
     let mut deck = Deck::empty();
     deck.port = raw.port.unwrap_or(deck.port);
+    let mut edit_obs = None;
+    if let Some(obs) = raw.obs {
+        let obs = obs.into_inner();
+        let password = section_str(src, obs.password, "obs")?.map(Spanned::into_inner);
+        let raw_url = section_str(src, obs.url, "obs")?;
+        if let Some(url) = &raw_url {
+            check_url(src, url, "ws://", "[obs] url must start with ws://")?;
+        }
+        let raw_url = raw_url.map(Spanned::into_inner);
+        edit_obs = Some(EditObs {
+            url: raw_url.clone(),
+            password: password.clone(),
+            password_set: password.is_some(),
+            clear_password: false,
+        });
+        let url = raw_url.unwrap_or_else(|| "ws://127.0.0.1:4455".into());
+        deck.obs = Some(ObsConfig { url, password });
+    }
+    let mut edit_adguard = None;
+    if let Some(adguard) = raw.adguard {
+        let span = adguard.span();
+        let adguard = adguard.into_inner();
+        let str_field = |field| section_str(src, field, "adguard");
+        let username = str_field(adguard.username)?.map(Spanned::into_inner);
+        let password = str_field(adguard.password)?.map(Spanned::into_inner);
+        let url = section_str(src, adguard.url, "adguard")?
+            .ok_or_else(|| err(span, "[adguard] needs `url`".into()))?;
+        check_url(
+            src,
+            &url,
+            "http://",
+            "[adguard] url must start with http:// (https is not supported)",
+        )?;
+        // `/control/...` is appended to the url, so it must end in a path.
+        if url.get_ref().contains(['?', '#']) {
+            return Err(err(url.span(), "[adguard] url must not have a query or fragment".into()));
+        }
+        edit_adguard = Some(EditAdguard {
+            url: url.get_ref().clone(),
+            username: username.clone(),
+            password: password.clone(),
+            password_set: password.is_some(),
+            clear_password: false,
+        });
+        deck.adguard = Some(AdguardConfig {
+            url: url.get_ref().trim_end_matches('/').into(),
+            username,
+            password,
+        });
+    }
     let columns = parse_columns(src, raw.columns.as_ref(), deck.pages[0].columns)?;
     let mut edit = EditConfig {
         port: deck.port,
         columns,
         pages: Vec::new(),
+        obs: edit_obs,
+        adguard: edit_adguard,
     };
     let mut page_indices = HashMap::new();
-    let parse_buttons = |raw: Vec<Spanned<RawButton>>, indices: &HashMap<String, usize>| {
+    let (obs, adguard) = (deck.obs.is_some(), deck.adguard.is_some());
+    let parse_buttons = |raw: Vec<Spanned<RawButton>>, pages: &HashMap<String, usize>| {
+        let ctx = Ctx {
+            pages,
+            obs,
+            adguard,
+        };
         let mut buttons = Vec::with_capacity(raw.len());
         let mut edit_buttons = Vec::with_capacity(raw.len());
         for raw_button in raw {
-            let (button, edit_button) = parse_button(src, raw_button, indices)?;
+            let (button, edit_button) = parse_button(src, raw_button, &ctx)?;
             buttons.push(button);
             edit_buttons.push(edit_button);
         }
@@ -333,7 +650,7 @@ fn parse_columns(src: &str, columns: Option<&Spanned<u32>>, fallback: u32) -> Re
 fn parse_button(
     src: &str,
     button: Spanned<RawButton>,
-    page_indices: &HashMap<String, usize>,
+    ctx: &Ctx,
 ) -> Result<(Button, EditButton), String> {
     let err = |span, message| line_error(src, span, message);
     let span = button.span();
@@ -382,11 +699,41 @@ fn parse_button(
                 .target
                 .as_deref()
                 .ok_or_else(|| err(span.clone(), "`page` needs `target`".into()))?;
-            let page = page_indices
+            let page = ctx
+                .pages
                 .get(&target.to_lowercase())
                 .copied()
                 .ok_or_else(|| err(span.clone(), format!("unknown page `{target}`")))?;
             Action::Page { page }
+        }
+        name @ ("obs_scene" | "obs_record" | "obs_stream" | "obs_mute" | "adguard_protection") => {
+            let (section, present) = if name.starts_with("obs_") {
+                ("obs", ctx.obs)
+            } else {
+                ("adguard", ctx.adguard)
+            };
+            if !present {
+                return Err(err(
+                    span.clone(),
+                    format!("`{name}` needs an [{section}] section"),
+                ));
+            }
+            if b.repeat.is_some() {
+                return Err(err(span.clone(), format!("`{name}` does not take `repeat`")));
+            }
+            let target = || {
+                b.target
+                    .clone()
+                    .filter(|target| !target.is_empty())
+                    .ok_or_else(|| err(span.clone(), format!("`{name}` needs `target`")))
+            };
+            match name {
+                "obs_scene" => Action::ObsScene { scene: target()? },
+                "obs_record" => Action::ObsRecord,
+                "obs_stream" => Action::ObsStream,
+                "obs_mute" => Action::ObsMute { input: target()? },
+                _ => Action::AdguardProtection,
+            }
         }
         other => return Err(err(act.span(), format!("unknown action `{other}`"))),
     };
@@ -444,7 +791,23 @@ pub const EDITOR_HEADER: &str = "\
 struct TomlOut<'a> {
     port: u16,
     columns: u32,
+    obs: Option<TomlObs<'a>>,
+    adguard: Option<TomlAdguard<'a>>,
     page: Vec<TomlPage<'a>>,
+}
+
+/// `[obs]` without the editor-only flags.
+#[derive(Serialize)]
+struct TomlObs<'a> {
+    url: Option<&'a str>,
+    password: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct TomlAdguard<'a> {
+    url: &'a str,
+    username: Option<&'a str>,
+    password: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -461,6 +824,15 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
     let out = TomlOut {
         port: c.port,
         columns: c.columns,
+        obs: c.obs.as_ref().map(|o| TomlObs {
+            url: o.url.as_deref(),
+            password: o.password.as_deref(),
+        }),
+        adguard: c.adguard.as_ref().map(|a| TomlAdguard {
+            url: &a.url,
+            username: a.username.as_deref(),
+            password: a.password.as_deref(),
+        }),
         page: c
             .pages
             .iter()
@@ -620,9 +992,39 @@ target = "media"
 port = 7979
 columns = 6
 
+[obs]
+password = "p\"w#1"
+
+[adguard]
+url = "http://192.168.1.2:3000/"
+username = "admin"
+password = "ag pw"
+
 [[page]]
 name = "Main"
 columns = 4
+
+[[page.button]]
+label = "Scene"
+action = "obs_scene"
+target = "Übersicht \"Live\""
+
+[[page.button]]
+label = "Mic"
+action = "obs_mute"
+target = "Mic/Aux 2"
+
+[[page.button]]
+label = "Rec"
+action = "obs_record"
+
+[[page.button]]
+label = "Live"
+action = "obs_stream"
+
+[[page.button]]
+label = "Ads"
+action = "adguard_protection"
 
 [[page.button]]
 label = "A # ''' 🎵"
@@ -660,7 +1062,13 @@ name = "Empty"
 name = "Übersicht"
 apps = ["obs64.exe"]
 "##;
-        for src in [DEFAULT_TOML, legacy, all_fields] {
+        // A bare `[obs]` must survive as a section, or its buttons break.
+        let bare_obs = "[obs]
+[[button]]
+label='r'
+action='obs_record'
+";
+        for src in [DEFAULT_TOML, legacy, all_fields, bare_obs] {
             let edit = parse_edit(src).unwrap();
             let written = to_toml(&edit).unwrap();
             assert_eq!(parse(&written).unwrap(), parse(src).unwrap());
@@ -680,6 +1088,83 @@ apps = ["obs64.exe"]
         assert!(written.contains("[[page.button]]"));
         assert!(!written.contains("= null"));
         assert!(!written.contains("button = []"));
+    }
+
+    const SECRETS_TOML: &str = "[obs]
+url = 'ws://127.0.0.1:4455'
+password = 'o-pw'
+        [adguard]
+url = 'http://127.0.0.1:3000'
+username = 'admin'
+password = 'a-pw'
+";
+
+    #[test]
+    fn parse_edit_marks_password_set() {
+        let with = parse_edit(SECRETS_TOML).unwrap();
+        let (obs, ag) = (with.obs.unwrap(), with.adguard.unwrap());
+        assert!(obs.password_set && ag.password_set);
+        assert!(!obs.clear_password && !ag.clear_password);
+        let without = parse_edit("[obs]
+[adguard]
+url = 'http://x'
+").unwrap();
+        let (obs, ag) = (without.obs.unwrap(), without.adguard.unwrap());
+        assert!(!obs.password_set && !ag.password_set);
+        assert_eq!(obs.url, None, "obs.url stays raw: unset is None");
+        assert_eq!(parse_edit("").unwrap().obs, None);
+    }
+
+    #[test]
+    fn redact_and_keep_secrets() {
+        let section = |pw: Option<&str>| {
+            let mut c = parse_edit(SECRETS_TOML).unwrap();
+            c.obs.as_mut().unwrap().password = pw.map(Into::into);
+            c.adguard.as_mut().unwrap().password = pw.map(Into::into);
+            c
+        };
+        let cases: [(Option<&str>, Option<&str>, bool, Option<&str>); 5] = [
+            (Some("a"), None, false, Some("a")),
+            (Some("a"), Some(""), false, Some("a")),
+            (Some("a"), Some("b"), false, Some("b")),
+            (Some("a"), None, true, None),
+            (None, None, false, None),
+        ];
+        for (old, new_pw, clear, want) in cases {
+            let old = section(old);
+            let mut new = section(new_pw);
+            new.obs.as_mut().unwrap().clear_password = clear;
+            new.adguard.as_mut().unwrap().clear_password = clear;
+            keep_secrets(&mut new, Some(&old));
+            let (obs, ag) = (new.obs.unwrap(), new.adguard.unwrap());
+            assert_eq!(obs.password.as_deref(), want, "obs {old:?} {new_pw:?} {clear}");
+            assert_eq!(ag.password.as_deref(), want, "adguard {old:?} {new_pw:?} {clear}");
+            assert!(!obs.password_set && !obs.clear_password && !ag.password_set && !ag.clear_password);
+        }
+        // The section did not exist before: the new password stands.
+        let old = parse_edit("").unwrap();
+        let mut new = section(Some("b"));
+        keep_secrets(&mut new, Some(&old));
+        assert_eq!(new.obs.unwrap().password.as_deref(), Some("b"));
+        let mut new = section(None);
+        keep_secrets(&mut new, None);
+        assert_eq!(new.adguard.unwrap().password, None);
+
+        let mut c = section(Some("secret"));
+        redact_secrets(&mut c);
+        let (obs, ag) = (c.obs.unwrap(), c.adguard.unwrap());
+        assert_eq!((obs.password, obs.password_set), (None, true));
+        assert_eq!((ag.password, ag.password_set), (None, true));
+    }
+
+    #[test]
+    fn to_toml_never_writes_editor_flags() {
+        let mut c = parse_edit(SECRETS_TOML).unwrap();
+        c.obs.as_mut().unwrap().clear_password = true;
+        let written = to_toml(&c).unwrap();
+        assert!(!written.contains("password_set") && !written.contains("clear_password"), "{written}");
+        assert!(written.contains("[obs]") && written.contains("[adguard]"), "{written}");
+        assert!(!format!("{c:?}").contains("o-pw"), "Debug hides passwords");
     }
 
     #[test]
@@ -808,6 +1293,23 @@ apps = ["obs64.exe"]
         assert!(!dir.join("tapamori.toml.bak").exists());
         assert!(!dir.join("tapamori.toml.tmp").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn default_integration_samples_parse_when_uncommented() {
+        let mut on = false;
+        let src: String = DEFAULT_TOML
+            .lines()
+            .map(|line| {
+                on = line == "# [obs]" || (on && line.starts_with('#'));
+                let line = if on { line.trim_start_matches('#').trim_start() } else { line };
+                format!("{line}
+")
+            })
+            .collect();
+        let d = parse(&src).unwrap();
+        assert_eq!((d.port, d.pages.len()), (7878, 2));
+        assert!(d.obs.is_some() && d.adguard.is_some());
     }
 
     #[test]
@@ -1059,6 +1561,217 @@ action='lock'
         assert_eq!(d.button(2).unwrap().label, "b1");
         assert!(d.button(3).is_none());
         assert_eq!(d.buttons().count(), 3);
+    }
+
+    const SECTIONS: &str = "[obs]\n[adguard]\nurl = 'http://x'\n";
+
+    #[test]
+    fn no_sections_means_none() {
+        for d in [parse(DEFAULT_TOML).unwrap(), Deck::empty()] {
+            assert_eq!(d.obs, None);
+            assert_eq!(d.adguard, None);
+        }
+    }
+
+    #[test]
+    fn obs_section_defaults() {
+        assert_eq!(
+            parse("[obs]\n").unwrap().obs,
+            Some(ObsConfig {
+                url: "ws://127.0.0.1:4455".into(),
+                password: None
+            })
+        );
+        assert_eq!(
+            parse("[obs]\nurl = \"ws://192.168.1.9:4455\"\npassword = \"pw\"\n")
+                .unwrap()
+                .obs,
+            Some(ObsConfig {
+                url: "ws://192.168.1.9:4455".into(),
+                password: Some("pw".into())
+            })
+        );
+        let e = parse("[obs]\nfoo = 1\n").unwrap_err();
+        assert!(e.starts_with("line "), "{e}");
+    }
+
+    #[test]
+    fn adguard_section_rules() {
+        let e = parse("[adguard]\n").unwrap_err();
+        assert!(e.starts_with("line "), "{e}");
+        assert!(e.contains("[adguard] needs `url`"), "{e}");
+        let ag = parse("[adguard]\nurl = \"http://192.168.1.2:3000/\"\nusername = \"admin\"\npassword = \"pw\"\n")
+            .unwrap()
+            .adguard;
+        assert_eq!(
+            ag,
+            Some(AdguardConfig {
+                url: "http://192.168.1.2:3000".into(),
+                username: Some("admin".into()),
+                password: Some("pw".into())
+            })
+        );
+        let e = parse("[adguard]\nurl = 'http://x'\nfoo = 1\n").unwrap_err();
+        assert!(e.starts_with("line "), "{e}");
+    }
+
+    #[test]
+    fn url_rules() {
+        let cases = [
+            ("obs", "wss://x:4455", "ws://"),
+            ("obs", "http://x", "ws://"),
+            ("obs", "", "ws://"),
+            ("obs", "ws://", "ws://"),
+            ("adguard", "https://x", "http://"),
+            ("adguard", "x:3000", "http://"),
+            ("adguard", "http://", "http://"),
+            ("obs", "ws://user:geheim@host:1", "user name or password"),
+            ("obs", "wss://user:geheim@host:1/x", "user name or password"),
+            ("adguard", "http://user:geheim@host:1", "user name or password"),
+            ("adguard", "user:geheim@host:1", "user name or password"),
+            ("adguard", "http://user:geheim@host:1/agh@home", "user name or password"),
+            ("adguard", "http://host/agh?u=geheim", "query or fragment"),
+            ("adguard", "http://host/agh@home?u=a@geheim", "query or fragment"),
+            ("adguard", "http://host#geheim", "query or fragment"),
+        ];
+        for (section, url, needle) in cases {
+            let e = parse(&format!("port = 7878\n\n[{section}]\nurl = \"{url}\"\n")).unwrap_err();
+            assert!(e.starts_with("line 4: "), "{e}");
+            assert!(e.contains(needle), "{e}");
+            assert!(!e.contains("geheim"), "password leaked: {e}");
+        }
+        // `@` outside the authority is part of a path or query, not a login.
+        for (section, url) in [
+            ("obs", "ws://host:4455/x@y"),
+            ("obs", "ws://host:4455/?u=a@b"),
+            ("adguard", "http://host/adguard@home"),
+        ] {
+            parse(&format!("[{section}]\nurl = \"{url}\"\n")).unwrap();
+        }
+    }
+
+    #[test]
+    fn integration_errors_never_echo_values() {
+        let cases = [
+            ("[obs]\nurl = \"wss://sekr3t:1\"\n", "sekr3t"),
+            ("[obs]\nurl = \"http://sekr3t\"\n", "sekr3t"),
+            ("[obs]\nurl = \"sekr3t\"\n", "sekr3t"),
+            ("[obs]\nurl = \"ws://sekr3t@host/x\"\n", "sekr3t"),
+            ("[obs]\nurl = \"wss://user:sekr3t@host\"\n", "sekr3t"),
+            ("[adguard]\nurl = \"https://sekr3t\"\n", "sekr3t"),
+            ("[adguard]\nurl = \"sekr3t:3000\"\n", "sekr3t"),
+            ("[adguard]\nurl = \"http://me:sekr3t@host/?u=me@x\"\n", "sekr3t"),
+            ("[adguard]\nurl = \"user:sekr3t@host\"\n", "sekr3t"),
+            // Deserialization errors inside the sections.
+            ("[obs]\npassword = 987654\n", "987654"),
+            ("[obs]\nurl = [\"sekr3t\"]\n", "sekr3t"),
+            ("[adguard]\nurl = 'http://x'\nusername = 987654\n", "987654"),
+            ("[adguard]\nurl = 'http://x'\npassword = [\"sekr3t\"]\n", "sekr3t"),
+            ("obs = \"ws://user:sekr3t@host\"\n", "sekr3t"),
+            ("adguard = { url = 'http://x', password = 987654 }\n", "987654"),
+            ("obs.password = [\"sekr3t\"]\n", "sekr3t"),
+            // Syntax errors.
+            ("[obs]\npassword = sekr3t\n", "sekr3t"),
+            ("[adguard]\nurl = 'http://x'\npassword = \"sekr3t\n", "sekr3t"),
+        ];
+        for (src, value) in cases {
+            let e = parse(src).unwrap_err();
+            assert!(e.starts_with("line "), "{e}");
+            assert!(!e.contains(value), "value leaked: {e}");
+        }
+        assert_eq!(
+            parse("port = 7878\n[obs]\npassword = 987654\n").unwrap_err(),
+            "line 3: invalid value in [obs]"
+        );
+        assert_eq!(
+            parse("[adguard]\nurl = 'http://x'\nusername = 987654\n").unwrap_err(),
+            "line 3: invalid value in [adguard]"
+        );
+    }
+
+    fn one_button(fields: &str) -> Result<Deck, String> {
+        parse(&format!("{SECTIONS}[[button]]\nlabel='x'\n{fields}"))
+    }
+
+    #[test]
+    fn integration_actions_parse() {
+        let cases = [
+            ("action='obs_scene'\ntarget='Spiel'\n", Action::ObsScene { scene: "Spiel".into() }),
+            ("action='obs_record'\n", Action::ObsRecord),
+            ("action='obs_stream'\n", Action::ObsStream),
+            ("action='obs_mute'\ntarget='Mic'\n", Action::ObsMute { input: "Mic".into() }),
+            ("action='adguard_protection'\n", Action::AdguardProtection),
+        ];
+        for (fields, action) in cases {
+            let d = one_button(fields).unwrap();
+            let b = d.button(0).unwrap();
+            assert_eq!(b.action, action);
+            assert!(!b.repeat);
+        }
+    }
+
+    #[test]
+    fn integration_action_needs_section() {
+        for (action, section, other) in [
+            ("obs_scene", "obs", "[adguard]\nurl='http://x'\n"),
+            ("obs_record", "obs", "[adguard]\nurl='http://x'\n"),
+            ("obs_stream", "obs", "[adguard]\nurl='http://x'\n"),
+            ("obs_mute", "obs", "[adguard]\nurl='http://x'\n"),
+            ("adguard_protection", "adguard", "[obs]\n"),
+        ] {
+            let e = parse(&format!(
+                "columns = 4\n\n[[button]]\nlabel='x'\naction='{action}'\ntarget='T'\n\n{other}"
+            ))
+            .unwrap_err();
+            assert_eq!(e, format!("line 3: `{action}` needs an [{section}] section"));
+        }
+    }
+
+    #[test]
+    fn integration_target_and_repeat_rules() {
+        for action in ["obs_scene", "obs_mute"] {
+            for target in ["", "target=''\n"] {
+                let e = one_button(&format!("action='{action}'\n{target}")).unwrap_err();
+                assert!(e.contains(&format!("`{action}` needs `target`")), "{e}");
+            }
+        }
+        for action in ["obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"] {
+            for repeat in ["true", "false"] {
+                let e = one_button(&format!("action='{action}'\ntarget='T'\nrepeat={repeat}\n"))
+                    .unwrap_err();
+                assert!(e.contains(&format!("`{action}` does not take `repeat`")), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn obs_scenes_and_inputs_are_sorted_unique() {
+        let mut src = SECTIONS.to_owned();
+        for (action, target) in [
+            ("obs_mute", "Mic"),
+            ("obs_mute", "Desk"),
+            ("obs_mute", "Mic"),
+            ("obs_scene", "B"),
+            ("obs_scene", "A"),
+            ("obs_scene", "B"),
+        ] {
+            src.push_str(&format!("[[button]]\nlabel='x'\naction='{action}'\ntarget='{target}'\n"));
+        }
+        let d = parse(&src).unwrap();
+        assert_eq!(d.obs_inputs(), ["Desk", "Mic"]);
+        assert_eq!(d.obs_scenes(), ["A", "B"]);
+    }
+
+    #[test]
+    fn integration_debug_hides_passwords() {
+        let d = parse(
+            "[obs]\nurl='ws://10.0.0.5:4455'\npassword='hunter2-obs'\n[adguard]\nurl='http://10.0.0.6:3000'\nusername='admin'\npassword='hunter2-ag'\n",
+        )
+        .unwrap();
+        let s = format!("{d:?}");
+        assert!(!s.contains("hunter2"), "{s}");
+        assert!(s.contains("***"), "{s}");
+        assert!(s.contains("ws://10.0.0.5:4455") && s.contains("http://10.0.0.6:3000"), "{s}");
     }
 
     #[test]

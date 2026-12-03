@@ -57,6 +57,7 @@
   --accent-default: #7fb4ff;
   --ok: #3ddc84;
   --err: #ff5d5d;
+  --offline: #e0a93b; /* amber: apart from the blue accent, green ok and red error */
   --gap: 12px;
   --radius: 18px;
   --key-min: 96px;
@@ -222,6 +223,10 @@ body {
   transition: opacity .2s ease-out;
 }
 .key.is-on > .dot { opacity: 1; }
+/* Integration unreachable: dimmed face (label keeps its contrast), steady amber dot. */
+.key.is-offline > .icon { opacity: .45; }
+.key.is-offline:not(.is-down):not(.is-ok):not(.is-err)::before { opacity: .3; }
+.key.is-offline > .dot { opacity: 1; width: 8px; height: 8px; background: var(--offline); }
 .key.has-level { padding-top: 18px; padding-bottom: 18px; } /* symmetric, so icon and label line up with the neighbours */
 .key > .level {
   position: absolute;
