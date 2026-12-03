@@ -623,8 +623,16 @@ async fn serve(
                         match message["op"].as_u64() {
                             Some(7) => requests.respond(d, state, secrets),
                             Some(5) => {
+                                let kind = d["eventType"].as_str();
+                                // A mute reply OBS read before this event is stale: drop its request.
+                                if matches!(kind, Some("InputMuteStateChanged" | "InputCreated" | "InputRemoved" | "InputNameChanged")) {
+                                    let touched = [&d["eventData"]["inputName"], &d["eventData"]["oldInputName"]].map(Value::as_str);
+                                    requests.pending.retain(|_, pending| {
+                                        !matches!(pending, Pending::Query(Query::InputMute(name)) if touched.contains(&Some(name.as_str())))
+                                    });
+                                }
                                 let configured = d["eventData"]["inputName"].as_str().filter(|name| inputs.contains(name));
-                                match (d["eventType"].as_str(), configured) {
+                                match (kind, configured) {
                                     (Some("InputMuteStateChanged"), None) => continue,
                                     // A source that now carries a configured name: read its mute state.
                                     (Some("InputCreated" | "InputNameChanged"), Some(name)) => {
@@ -712,6 +720,7 @@ pub mod fake {
         identifies: Vec<Value>,
         requests: Vec<Value>,
         state: ObsState,
+        hold_mute_replies: bool,
     }
 
     pub async fn start(addr: &str, password: Option<&str>) -> FakeObs {
@@ -721,6 +730,7 @@ pub mod fake {
             connections: 0,
             identifies: Vec::new(),
             requests: Vec::new(),
+            hold_mute_replies: false,
             state: ObsState {
                 scene: Some("Szene A".into()),
                 inputs_muted: BTreeMap::from([("Mic".into(), true)]),
@@ -814,6 +824,11 @@ pub mod fake {
         pub fn event(&self, kind: &str, data: Value) {
             let _ = self.events.send(event(8, kind, data));
         }
+
+        /// Holds the next GetInputMute reply, read now, until after the next event.
+        pub fn hold_mute_replies(&self, hold: bool) {
+            self.shared.lock().unwrap().hold_mute_replies = hold;
+        }
     }
 
     impl Drop for FakeObs {
@@ -857,11 +872,15 @@ pub mod fake {
             .await
             .ok()?;
 
+        let mut held: Option<Value> = None;
         loop {
             let message = tokio::select! {
                 biased;
                 Ok(event) = events.recv() => {
                     socket.send(Message::text(event.to_string())).await.ok()?;
+                    if let Some(reply) = held.take() {
+                        socket.send(Message::text(reply.to_string())).await.ok()?;
+                    }
                     continue;
                 }
                 message = next_text(&mut socket, &mut silent) => message?,
@@ -870,10 +889,11 @@ pub mod fake {
                 continue;
             }
             let request = &message["d"];
-            let result = {
+            let (result, hold) = {
                 let mut shared = shared.lock().unwrap();
                 shared.requests.push(request.clone());
-                fake_request(&mut shared.state, request)
+                let hold = shared.hold_mute_replies && request["requestType"] == "GetInputMute";
+                (fake_request(&mut shared.state, request), hold)
             };
             let mut response = json!({"op": 7, "d": {
                 "requestType": request["requestType"],
@@ -894,6 +914,10 @@ pub mod fake {
                     None
                 }
             };
+            if hold {
+                held = Some(response);
+                continue;
+            }
             wait_until_resumed(&mut silent).await?;
             socket
                 .send(Message::text(response.to_string()))
@@ -1341,6 +1365,31 @@ mod tests {
             wait_state(&obs, |s| s.is_some_and(|s| s.inputs_muted.get("Mic") == Some(&true))).await;
             // Names nobody configured are never queried.
             assert!(!fake.requests().iter().any(|r| r["requestData"]["inputName"] == "Mic 2"));
+        }
+
+        #[tokio::test]
+        async fn mute_reply_older_than_an_input_event_is_ignored() {
+            let (fake, obs) = connected().await;
+            let mute_queries = || {
+                let requests = fake.requests();
+                requests.iter().filter(|r| r["requestType"] == "GetInputMute").count()
+            };
+            fake.hold_mute_replies(true);
+            fake.event("InputCreated", json!({"inputName": "Mic"}));
+            timeout(Duration::from_secs(2), async {
+                while mute_queries() < 2 {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("no second GetInputMute for Mic");
+            // OBS read Mic as muted, then removed it before the reply went out.
+            fake.set_input("Mic", None);
+            fake.event("InputRemoved", json!({"inputName": "Mic"}));
+            wait_state(&obs, |s| s.is_some_and(|s| !s.inputs_muted.contains_key("Mic"))).await;
+            // A later reply proves the held one was handled.
+            assert_eq!(obs.request(ObsCommand::SetScene("Szene B".into())).await, Ok(()));
+            assert_eq!(obs.current().unwrap().inputs_muted.get("Mic"), None);
         }
 
         #[tokio::test]
