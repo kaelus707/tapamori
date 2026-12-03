@@ -230,6 +230,7 @@ body {
 .key.is-offline > .icon { opacity: .45; }
 .key.is-offline:not(.is-down):not(.is-ok):not(.is-err)::before { opacity: .3; }
 .key.is-offline > .dot { opacity: 1; width: 8px; height: 8px; background: var(--offline); }
+.key.is-offline > .dot { transition: none; }
 .key.has-level { padding-top: 18px; padding-bottom: 18px; } /* symmetric, so icon and label line up with the neighbours */
 .key > .level {
   position: absolute;
@@ -272,6 +273,7 @@ body {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.key.has-media .np-artist[hidden] { display: none; }
 
 /* Stat tiles: readouts, flatter than a key, nothing to press */
 .tile { cursor: default; container-type: inline-size; } /* readout scales with the tile width (Safari 16+; older keeps the fixed sizes) */
