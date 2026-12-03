@@ -14,6 +14,7 @@
 # A deck without pages can use top-level [[button]] entries for a single Main page.
 #   label  = text under the icon (required)
 #   icon   = an emoji or short text (optional)
+# image = "logo.png"  # optional picture from the images folder next to tapamori.exe
 #   color  = accent color, "#rgb" or "#rrggbb" (optional)
 #   action = what the button does (required), one of:
 #     launch      open a program, file, folder or URL; needs `target`, optional `args`

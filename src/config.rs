@@ -1,7 +1,10 @@
 use crate::keys::parse_keys;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Write};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use toml::Spanned;
 
 pub const DEFAULT_TOML: &str = include_str!("default.toml");
@@ -35,6 +38,7 @@ pub enum Action {
 pub struct Button {
     pub label: String,
     pub icon: String,
+    pub image: Option<String>,
     pub color: Option<String>,
     pub action: Action,
     pub repeat: bool,
@@ -84,6 +88,47 @@ impl Deck {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditConfig {
+    pub port: u16,
+    pub columns: u32,
+    pub pages: Vec<EditPage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditPage {
+    pub name: String,
+    #[serde(default)]
+    pub columns: Option<u32>,
+    #[serde(default)]
+    pub apps: Vec<String>,
+    #[serde(default)]
+    pub buttons: Vec<EditButton>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditButton {
+    pub label: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    pub action: String,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub args: Option<String>,
+    #[serde(default)]
+    pub keys: Option<String>,
+    #[serde(default)]
+    pub repeat: Option<bool>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawDeck {
@@ -110,6 +155,7 @@ struct RawPage {
 struct RawButton {
     label: Option<String>,
     icon: Option<String>,
+    image: Option<Spanned<String>>,
     color: Option<Spanned<String>>,
     action: Option<Spanned<String>>,
     target: Option<String>,
@@ -131,7 +177,28 @@ fn is_hex_color(c: &str) -> bool {
     matches!(h.len(), 3 | 6) && h.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+pub fn valid_image_name(name: &str) -> bool {
+    let Some((stem, ext)) = name.split_once('.') else {
+        return false;
+    };
+    (1..=40).contains(&stem.len())
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && ["png", "jpg", "jpeg", "webp"]
+            .iter()
+            .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+}
+
 pub fn parse(src: &str) -> Result<Deck, String> {
+    parse_models(src).map(|(deck, _)| deck)
+}
+
+pub fn parse_edit(src: &str) -> Result<EditConfig, String> {
+    parse_models(src).map(|(_, edit)| edit)
+}
+
+fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     let raw: RawDeck = toml::from_str(src).map_err(|e| {
         let line = e.span().map_or(1, |s| line_of(src, s));
         format!("line {line}: {}", e.message())
@@ -150,20 +217,36 @@ pub fn parse(src: &str) -> Result<Deck, String> {
     let mut deck = Deck::empty();
     deck.port = raw.port.unwrap_or(deck.port);
     let columns = parse_columns(src, raw.columns.as_ref(), deck.pages[0].columns)?;
+    let mut edit = EditConfig {
+        port: deck.port,
+        columns,
+        pages: Vec::new(),
+    };
     let mut page_indices = HashMap::new();
-    let parse_buttons = |buttons: Vec<Spanned<RawButton>>, indices: &HashMap<String, usize>| {
-        buttons
-            .into_iter()
-            .map(|button| parse_button(src, button, indices))
-            .collect::<Result<Vec<_>, _>>()
+    let parse_buttons = |raw: Vec<Spanned<RawButton>>, indices: &HashMap<String, usize>| {
+        let mut buttons = Vec::with_capacity(raw.len());
+        let mut edit_buttons = Vec::with_capacity(raw.len());
+        for raw_button in raw {
+            let (button, edit_button) = parse_button(src, raw_button, indices)?;
+            buttons.push(button);
+            edit_buttons.push(edit_button);
+        }
+        Ok::<_, String>((buttons, edit_buttons))
     };
 
     if raw.page.is_empty() {
         let main = &mut deck.pages[0];
         page_indices.insert(main.name.to_lowercase(), 0);
         main.columns = columns;
-        main.buttons = parse_buttons(raw.button, &page_indices)?;
-        return Ok(deck);
+        let (buttons, edit_buttons) = parse_buttons(raw.button, &page_indices)?;
+        main.buttons = buttons;
+        edit.pages.push(EditPage {
+            name: main.name.clone(),
+            columns: None,
+            apps: Vec::new(),
+            buttons: edit_buttons,
+        });
+        return Ok((deck, edit));
     }
 
     deck.pages.clear();
@@ -214,6 +297,12 @@ pub fn parse(src: &str) -> Result<Deck, String> {
             }
             apps.push(app);
         }
+        edit.pages.push(EditPage {
+            name: name.into(),
+            columns: page.columns.as_ref().map(|value| *value.get_ref()),
+            apps: apps.clone(),
+            buttons: Vec::new(),
+        });
         deck.pages.push(Page {
             name: name.into(),
             columns,
@@ -222,10 +311,11 @@ pub fn parse(src: &str) -> Result<Deck, String> {
         });
     }
 
-    for (page, raw_page) in deck.pages.iter_mut().zip(raw.page) {
-        page.buttons = parse_buttons(raw_page.into_inner().button, &page_indices)?;
+    for ((page, edit_page), raw_page) in deck.pages.iter_mut().zip(&mut edit.pages).zip(raw.page) {
+        (page.buttons, edit_page.buttons) =
+            parse_buttons(raw_page.into_inner().button, &page_indices)?;
     }
-    Ok(deck)
+    Ok((deck, edit))
 }
 
 fn parse_columns(src: &str, columns: Option<&Spanned<u32>>, fallback: u32) -> Result<u32, String> {
@@ -244,7 +334,7 @@ fn parse_button(
     src: &str,
     button: Spanned<RawButton>,
     page_indices: &HashMap<String, usize>,
-) -> Result<Button, String> {
+) -> Result<(Button, EditButton), String> {
     let err = |span, message| line_error(src, span, message);
     let span = button.span();
     let b = button.into_inner();
@@ -258,12 +348,14 @@ fn parse_button(
         "launch" => Action::Launch {
             target: b
                 .target
+                .clone()
                 .ok_or_else(|| err(span.clone(), "`launch` needs `target`".into()))?,
-            args: b.args,
+            args: b.args.clone(),
         },
         "hotkey" => {
             let k = b
                 .keys
+                .as_ref()
                 .ok_or_else(|| err(span.clone(), "`hotkey` needs `keys`".into()))?;
             Action::Hotkey {
                 keys: parse_keys(k.get_ref()).map_err(|m| err(k.span(), m))?,
@@ -288,6 +380,7 @@ fn parse_button(
             }
             let target = b
                 .target
+                .as_deref()
                 .ok_or_else(|| err(span.clone(), "`page` needs `target`".into()))?;
             let page = page_indices
                 .get(&target.to_lowercase())
@@ -305,21 +398,417 @@ fn parse_button(
             ));
         }
     }
+    if let Some(image) = &b.image {
+        if !valid_image_name(image.get_ref()) {
+            return Err(err(
+                image.span(),
+                format!(
+                    "image must be 1 to 40 letters, digits, _ or - followed by .png, .jpg, .jpeg or .webp, got `{}`",
+                    image.get_ref()
+                ),
+            ));
+        }
+    }
     let repeat = b
         .repeat
         .unwrap_or(matches!(action, Action::VolumeUp | Action::VolumeDown));
-    Ok(Button {
+    let edit = EditButton {
         label,
-        icon: b.icon.unwrap_or_default(),
+        icon: b.icon,
+        image: b.image.map(Spanned::into_inner),
         color: b.color.map(Spanned::into_inner),
+        action: act.into_inner(),
+        target: b.target,
+        args: b.args,
+        keys: b.keys.map(Spanned::into_inner),
+        repeat: b.repeat,
+    };
+    let button = Button {
+        label: edit.label.clone(),
+        icon: edit.icon.clone().unwrap_or_default(),
+        image: edit.image.clone(),
+        color: edit.color.clone(),
         action,
         repeat,
-    })
+    };
+    Ok((button, edit))
+}
+
+pub const EDITOR_HEADER: &str = "\
+# Tapamori buttons, saved by the editor (tray menu: Edit buttons).\n\
+# You can still edit this file by hand. The editor rewrites it on save and\n\
+# does not keep comments; the previous file is kept as tapamori.toml.bak.\n\
+# Field reference: README, section \"Your own buttons\".\n\n";
+
+#[derive(Serialize)]
+struct TomlOut<'a> {
+    port: u16,
+    columns: u32,
+    page: Vec<TomlPage<'a>>,
+}
+
+#[derive(Serialize)]
+struct TomlPage<'a> {
+    name: &'a str,
+    columns: Option<u32>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    apps: &'a [String],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    button: &'a [EditButton],
+}
+
+pub fn to_toml(c: &EditConfig) -> Result<String, String> {
+    let out = TomlOut {
+        port: c.port,
+        columns: c.columns,
+        page: c
+            .pages
+            .iter()
+            .map(|page| TomlPage {
+                name: &page.name,
+                columns: page.columns,
+                apps: &page.apps,
+                button: &page.buttons,
+            })
+            .collect(),
+    };
+    let body = toml::to_string(&out).map_err(|e| e.to_string())?;
+    Ok(format!("{EDITOR_HEADER}{body}"))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Saved {
+    Done,
+    /// The file on disk is missing or not the one the caller checked against; nothing was written.
+    Conflict,
+    /// Saved, but `.bak` could not be replaced; the previous file is kept at this path instead.
+    BackupAt(PathBuf),
+}
+
+/// Saves only if the file exists and `unchanged` accepts its bytes, checked after staging so a hand edit made
+/// meanwhile is a conflict. The checked bytes are staged apart and become `.bak` (or `.bak.new` if `.bak`
+/// cannot be replaced) only once the save succeeded, so a failed save never touches a recovery file.
+pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8]) -> bool) -> io::Result<Saved> {
+    let temp = path.with_extension("toml.tmp");
+    let staged_bak = path.with_extension("toml.bak.tmp");
+    let mut staged = false;
+    let result = (|| {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        let current = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::Conflict),
+            Err(e) => return Err(e),
+        };
+        if !unchanged(&current) {
+            return Ok(Saved::Conflict);
+        }
+        // shortcut: a hand edit during this backup write and the rename is still lost; a real fix needs a file lock both sides honour.
+        staged = true;
+        fs::write(&staged_bak, &current)?;
+        fs::rename(&temp, path)?;
+        if fs::rename(&staged_bak, path.with_extension("toml.bak")).is_ok() {
+            return Ok(Saved::Done);
+        }
+        let kept = path.with_extension("toml.bak.new");
+        // shortcut: if even this rename fails, the staged file itself is the recovery copy and the next save reuses its name.
+        Ok(Saved::BackupAt(if fs::rename(&staged_bak, &kept).is_ok() { kept } else { staged_bak.clone() }))
+    })();
+    let _ = fs::remove_file(&temp);
+    // Only a copy this call wrote, and never the one it hands back.
+    if staged && !matches!(&result, Ok(Saved::BackupAt(kept)) if *kept == staged_bak) {
+        let _ = fs::remove_file(&staged_bak);
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_field_parses() {
+        let src = "[[button]]\nlabel='x'\naction='lock'\n";
+        let deck = parse(&format!("{src}image = \"Logo_1.PNG\"\n")).unwrap();
+        assert_eq!(deck.button(0).unwrap().image.as_deref(), Some("Logo_1.PNG"));
+        assert_eq!(parse(src).unwrap().button(0).unwrap().image, None);
+    }
+
+    #[test]
+    fn image_field_rejects_bad_names() {
+        let long_name = format!("{}.png", "a".repeat(41));
+        for name in ["../a.png", "a b.png", "a.gif", "a.png.exe", "", &long_name] {
+            let src = format!("[[button]]\nlabel='x'\naction='lock'\nimage = '{name}'\n");
+            assert_eq!(
+                parse(&src).unwrap_err(),
+                format!("line 4: image must be 1 to 40 letters, digits, _ or - followed by .png, .jpg, .jpeg or .webp, got `{name}`")
+            );
+        }
+    }
+
+    #[test]
+    fn valid_image_name_rules() {
+        let longest_name = format!("{}.png", "a".repeat(40));
+        for name in ["a.png", "A_b-9.JPEG", "x.webp", "y.jpg", &longest_name] {
+            assert!(valid_image_name(name), "{name}");
+        }
+
+        let long_name = format!("{}.png", "a".repeat(41));
+        for name in [
+            ".png", "a..png", "ä.png", "a.png ", r"a\b.png", "a/b.png", &long_name,
+        ] {
+            assert!(!valid_image_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn parse_edit_keeps_original_strings() {
+        let edit = parse_edit(
+            r#"
+[[page]]
+name = " Media "
+apps = ["OBS64.EXE"]
+
+[[page.button]]
+label = "Task Manager"
+action = "hotkey"
+keys = "Ctrl+Shift+Esc"
+
+[[page.button]]
+label = "Media"
+action = "page"
+target = "media"
+"#,
+        )
+        .unwrap();
+        let page = &edit.pages[0];
+        assert_eq!(page.name, "Media");
+        assert_eq!(page.apps, ["obs64.exe"]);
+        assert_eq!(page.buttons[0].keys.as_deref(), Some("Ctrl+Shift+Esc"));
+        assert_eq!(page.buttons[1].target.as_deref(), Some("media"));
+        assert_eq!(page.buttons[0].repeat, None);
+        assert_eq!(page.buttons[1].repeat, None);
+    }
+
+    #[test]
+    fn parse_edit_top_level_buttons_become_main() {
+        let edit = parse_edit("columns = 3\n[[button]]\nlabel='x'\naction='lock'\n").unwrap();
+        assert_eq!(edit.columns, 3);
+        assert_eq!(edit.pages.len(), 1);
+        assert_eq!(edit.pages[0].name, "Main");
+        assert_eq!(edit.pages[0].columns, None);
+        assert!(edit.pages[0].apps.is_empty());
+        assert_eq!(edit.pages[0].buttons[0].label, "x");
+    }
+
+    #[test]
+    fn parse_edit_reports_parse_errors() {
+        for src in [
+            "port = 7878\ncolumns = \n",
+            "[[button]]\nlabel='x'\naction='hotkey'\nkeys='ctrl+nope'\n",
+        ] {
+            assert_eq!(parse_edit(src).unwrap_err(), parse(src).unwrap_err());
+        }
+    }
+
+    #[test]
+    fn edit_round_trip_keeps_every_deck() {
+        let legacy = "columns = 3\n[[button]]\nlabel='x'\naction='lock'\n";
+        let all_fields = r##"
+port = 7979
+columns = 6
+
+[[page]]
+name = "Main"
+columns = 4
+
+[[page.button]]
+label = "A # ''' 🎵"
+icon = "📁"
+color = "#38bdf8"
+image = "logo.png"
+action = "launch"
+target = 'C:\Program Files\App\app.exe'
+args = "--name \"a b\"\n--x"
+
+[[page.button]]
+label = "Task Manager"
+action = "hotkey"
+keys = "Ctrl+Shift+Esc"
+
+[[page.button]]
+label = "Mute"
+action = "mute"
+repeat = true
+
+[[page.button]]
+label = "Volume Up"
+action = "volume_up"
+repeat = false
+
+[[page.button]]
+label = "Übersicht"
+action = "page"
+target = "übersicht"
+
+[[page]]
+name = "Empty"
+
+[[page]]
+name = "Übersicht"
+apps = ["obs64.exe"]
+"##;
+        for src in [DEFAULT_TOML, legacy, all_fields] {
+            let edit = parse_edit(src).unwrap();
+            let written = to_toml(&edit).unwrap();
+            assert_eq!(parse(&written).unwrap(), parse(src).unwrap());
+            assert_eq!(parse_edit(&written).unwrap(), edit);
+        }
+    }
+
+    #[test]
+    fn to_toml_starts_with_header_and_uses_page_tables() {
+        let edit = parse_edit(
+            "[[page]]\nname='Main'\n[[page.button]]\nlabel='x'\naction='lock'\n[[page]]\nname='Empty'\n",
+        )
+        .unwrap();
+        let written = to_toml(&edit).unwrap();
+        assert!(written.starts_with(EDITOR_HEADER));
+        assert!(written.contains("[[page]]"));
+        assert!(written.contains("[[page.button]]"));
+        assert!(!written.contains("= null"));
+        assert!(!written.contains("button = []"));
+    }
+
+    #[test]
+    fn edit_config_json_shape() {
+        let valid = r#"{"port":7878,"columns":5,"pages":[{"name":"A","buttons":[{"label":"x","action":"lock"}]}]}"#;
+        let invalid = r#"{"port":7878,"columns":5,"pages":[{"name":"A","buttons":[{"label":"x","action":"lock","evil":1}]}]}"#;
+        assert!(serde_json::from_str::<EditConfig>(valid).is_ok());
+        assert!(serde_json::from_str::<EditConfig>(invalid).is_err());
+    }
+
+    fn save_test_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("tapamori-save-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn save_keeps_backup_and_replaces() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        assert_eq!(save_with_backup(&path, "b", |_| true).unwrap(), Saved::Done);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("tapamori.toml.bak")).unwrap(),
+            "a"
+        );
+        assert!(!dir.join("tapamori.toml.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_refuses_a_missing_file() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        assert_eq!(save_with_backup(&path, "b", |_| true).unwrap(), Saved::Conflict);
+        assert!(!path.exists());
+        assert!(!dir.join("tapamori.toml.bak").exists());
+        assert!(!dir.join("tapamori.toml.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_keeps_the_previous_file_when_bak_cannot_be_replaced() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        std::fs::create_dir(dir.join("tapamori.toml.bak")).unwrap();
+        let kept = dir.join("tapamori.toml.bak.new");
+        assert_eq!(save_with_backup(&path, "b", |_| true).unwrap(), Saved::BackupAt(kept.clone()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "a");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_failure_leaves_a_kept_backup_alone() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        std::fs::write(dir.join("tapamori.toml.bak.new"), "kept").unwrap();
+        // A read-only target makes the final rename of tapamori.toml fail, after the backup was staged.
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms.clone()).unwrap();
+        let result = save_with_backup(&path, "b", |_| true);
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(dir.join("tapamori.toml.bak.new")).unwrap(), "kept");
+        assert!(!dir.join("tapamori.toml.bak").exists());
+        assert!(!dir.join("tapamori.toml.bak.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_conflict_leaves_a_kept_backup_alone() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        std::fs::write(dir.join("tapamori.toml.bak.new"), "kept").unwrap();
+        assert_eq!(save_with_backup(&path, "b", |_| false).unwrap(), Saved::Conflict);
+        assert_eq!(std::fs::read_to_string(dir.join("tapamori.toml.bak.new")).unwrap(), "kept");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_failure_leaves_original() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        let temp = dir.join("tapamori.toml.tmp");
+        std::fs::write(&path, "a").unwrap();
+        std::fs::create_dir(&temp).unwrap();
+        assert!(save_with_backup(&path, "b", |_| true).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_failure_keeps_old_backup() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        std::fs::write(dir.join("tapamori.toml.bak"), "older").unwrap();
+        std::fs::create_dir(dir.join("tapamori.toml.tmp")).unwrap();
+        assert!(save_with_backup(&path, "b", |_| true).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("tapamori.toml.bak")).unwrap(), "older");
+        assert!(!dir.join("tapamori.toml.bak.new").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_checks_the_file_after_staging() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        let saved = save_with_backup(&path, "b", |current| {
+            assert_eq!(std::fs::read_to_string(dir.join("tapamori.toml.tmp")).unwrap(), "b", "staged before the check");
+            assert_eq!(current, b"a");
+            false
+        });
+        assert_eq!(saved.unwrap(), Saved::Conflict);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
+        assert!(!dir.join("tapamori.toml.bak").exists());
+        assert!(!dir.join("tapamori.toml.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn default_deck_parses() {

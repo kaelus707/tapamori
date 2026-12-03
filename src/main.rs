@@ -6,6 +6,7 @@ mod actions;
 mod audio;
 mod autostart;
 mod config;
+mod images;
 mod keys;
 mod lan;
 mod pairing;
@@ -115,6 +116,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         .build()
         .map_err(|error| format!("Could not start the async runtime: {error}"))?;
     let port = deck.port;
+    let config_port = deck.port;
     let listener = runtime
         .block_on(TcpListener::bind(("0.0.0.0", port)))
         .map_err(|error| match error.kind() {
@@ -143,7 +145,10 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         runner: Arc::new(actions::run),
         last_error: Mutex::new(last_error),
         port,
+        config_port,
         live: live_rx,
+        editor_secret: editor_secret(),
+        images_dir: dir.join("images"),
     });
 
     let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>();
@@ -157,14 +162,15 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         }
     });
 
-    let connect_url = format!("http://127.0.0.1:{port}/connect");
-    let open_connect = || {
-        if !tray::open(&connect_url) {
-            let error = format!("Open this address in your browser: {connect_url}");
-            logln!("[connect] {error}");
+    let open_url = |url: &str| {
+        if !tray::open(url) {
+            let error = format!("Open this address in your browser: {url}");
+            logln!("[open] {error}");
             tray::error_box(&error);
         }
     };
+    let connect_url = format!("http://127.0.0.1:{port}/connect");
+    let open_connect = || open_url(&connect_url);
     if !state.pairing.lock().unwrap().has_devices() {
         open_connect();
     }
@@ -191,6 +197,14 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
                 }
             }
             Command::EditButtons => {
+                let url = editor_url(port, &state.editor_secret);
+                if !tray::open(&url) {
+                    // The secret is shown only in the local dialog, never logged.
+                    logln!("[open] Could not open the editor in the browser");
+                    tray::error_box(&editor_open_failed(&url));
+                }
+            }
+            Command::EditToml => {
                 let path = state.config_path.to_string_lossy();
                 if !tray::open(&path) && !tray::open_with("notepad.exe", &path) {
                     open_failed(&path);
@@ -218,6 +232,26 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     // Exit without waiting for in-flight connections or key presses.
     runtime.shutdown_background();
     result.map_err(|error| format!("Could not start the Tapamori tray icon: {error}"))
+}
+
+/// Debug builds take `TAPAMORI_EDITOR_SECRET` so browser tests can open the editor; release builds ignore it.
+fn editor_secret() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(secret) = std::env::var("TAPAMORI_EDITOR_SECRET") {
+        return secret;
+    }
+    pairing::random_hex()
+}
+
+/// The secret rides in the fragment: browsers never send it, and it stays out of the log.
+fn editor_url(port: u16, secret: &str) -> String {
+    format!("http://127.0.0.1:{port}/edit#{secret}")
+}
+
+/// The full URL with the secret: the bare `/edit` only shows a hint. Ctrl+C copies the dialog text.
+fn editor_open_failed(url: &str) -> String {
+    format!("Could not open your browser. Open this address in it:
+{url}")
 }
 
 fn open_failed(path: &str) {
@@ -255,6 +289,14 @@ fn warn_legacy_startup_shortcut() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_url_carries_the_secret_only_in_the_fragment() {
+        assert_eq!(editor_url(7878, "ab12"), "http://127.0.0.1:7878/edit#ab12");
+        let message = editor_open_failed(&editor_url(7878, "ab12"));
+        assert!(message.ends_with("
+http://127.0.0.1:7878/edit#ab12"), "{message}");
+    }
 
     #[test]
     fn instance_lock_excludes_a_second_open_until_released() {

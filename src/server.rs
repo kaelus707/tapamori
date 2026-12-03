@@ -1,14 +1,18 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::audio::LiveState;
-use crate::config::{self, Action, Deck};
+use crate::config::{self, Action, Deck, EditConfig};
+use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
 use crate::pairing::{PairResult, Pairing};
 use axum::{
+    body::Bytes,
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, FromRequest, Request, State,
+        rejection::JsonRejection,
+        ConnectInfo, DefaultBodyLimit, FromRequest, Path as UrlPath, Request, State,
     },
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -17,7 +21,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -33,7 +37,12 @@ pub struct AppState {
     pub last_error: Mutex<Option<String>>,
     /// Listening port; `/connect` only answers a `Host` naming it.
     pub port: u16,
+    /// `port` from the TOML at startup; differs from `port` when it is 0 and the OS picked one.
+    pub config_port: u16,
     pub live: tokio::sync::watch::Receiver<crate::audio::LiveState>,
+    /// New at every start; only the `/edit` page carries it, and `/api/editor/*` requires it.
+    pub editor_secret: String,
+    pub images_dir: PathBuf,
 }
 
 type Shared = Arc<AppState>;
@@ -83,14 +92,38 @@ async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAdd
     }
 }
 
-fn deck_revision(deck: &Deck) -> String {
-    let debug = format!("{deck:?}");
+/// FNV-1a as 16 hex characters.
+fn fnv_hex(bytes: &[u8]) -> String {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in debug.bytes() {
-        hash ^= u64::from(byte);
+    for byte in bytes {
+        hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+/// `name?v=version` for an image file that exists; the version makes a replaced file load anew.
+fn image_ref(images_dir: &Path, name: &str) -> Option<String> {
+    images::version(images_dir, name).map(|v| format!("{name}?v={v}"))
+}
+
+/// One `image_ref` per button in id order: a single snapshot of the image versions.
+fn image_refs(deck: &Deck, images_dir: &Path) -> Vec<Option<String>> {
+    deck.buttons().map(|b| image_ref(images_dir, b.image.as_deref()?)).collect()
+}
+
+/// Covers the image versions too, so a press against a deck showing an old picture is rejected.
+/// Takes the refs the response sends, so a file replaced mid-request cannot split URL and rev.
+fn revision_with(deck: &Deck, refs: &[Option<String>]) -> String {
+    let mut text = format!("{deck:?}");
+    for image in refs.iter().flatten() {
+        text.push_str(image);
+    }
+    fnv_hex(text.as_bytes())
+}
+
+fn deck_revision(deck: &Deck, images_dir: &Path) -> String {
+    revision_with(deck, &image_refs(deck, images_dir))
 }
 
 async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
@@ -117,6 +150,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
             Some(e)
         }
     };
+    let refs = image_refs(&deck, &st.images_dir);
     let mut id = 0;
     let pages: Vec<_> = deck
         .pages
@@ -136,7 +170,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Page { .. } => Some("page"),
                         _ => None,
                     };
-                    let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "color": b.color, "repeat": b.repeat, "kind": kind });
+                    let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
                     if let Action::Page { page } = b.action {
                         button["page"] = json!(page);
                     }
@@ -151,7 +185,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
     Json(json!({
         "pages": pages,
         "error": error,
-        "rev": deck_revision(&deck),
+        "rev": revision_with(&deck, &refs),
     }))
     .into_response()
 }
@@ -187,7 +221,7 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         let rev_matches = headers
             .get("x-deck-rev")
             .and_then(|rev| rev.to_str().ok())
-            .is_some_and(|rev| rev == deck_revision(&deck));
+            .is_some_and(|rev| rev == deck_revision(&deck, &st.images_dir));
         if !rev_matches {
             logln!("[press] rejected: deck changed");
             return err(StatusCode::CONFLICT, "Deck changed");
@@ -314,16 +348,21 @@ async fn send_bounded(socket: &mut WebSocket, msg: Message) -> bool {
     matches!(tokio::time::timeout(LIVE_RECHECK, socket.send(msg)).await, Ok(Ok(())))
 }
 
-/// Local connect page with the pairing code: only for this PC, so loopback peer and loopback Host (blocks DNS rebinding).
-async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
-    let port = st.port;
+/// Only this PC: loopback peer and a loopback `Host` with our port (blocks DNS rebinding).
+fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
     let host_ok = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| {
         let host = h.strip_suffix(&format!(":{port}")).or((port == 80).then_some(h));
         host.is_some_and(|host| {
             ["127.0.0.1", "localhost", "[::1]"].iter().any(|allowed| host.eq_ignore_ascii_case(allowed))
         })
     });
-    if !addr.ip().is_loopback() || !host_ok {
+    addr.ip().is_loopback() && host_ok
+}
+
+/// Local connect page with the pairing code: only for this PC.
+async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let port = st.port;
+    if !local_request(port, &addr, &headers) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let code = st.pairing.lock().unwrap().code().to_owned();
@@ -361,15 +400,193 @@ ol {{ text-align: left; color: #9aa0a8; padding-left: 20px; margin: 0 0 24px; }}
     )
 }
 
+/// Constant time for equal lengths; the length itself is not secret.
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Editor page: only for this PC, never cached, never framed. It never carries the secret;
+/// loopback means this machine, not this user, so the tray hands it over in the URL fragment.
+async fn edit_page(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if !local_request(st.port, &addr, &headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        ],
+        include_bytes!("../web/editor.html"),
+    )
+        .into_response()
+}
+
+/// All of `/api/editor/*`: local request, the secret, and for writes a same-origin `Origin` if sent.
+/// Runs before any body is read; every failure is a bare 404.
+async fn editor_guard(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let secret_ok = headers
+        .get("x-tapamori-editor")
+        .is_some_and(|v| same_secret(v.as_bytes(), st.editor_secret.as_bytes()));
+    let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::DELETE);
+    let origin_ok = !writes
+        || headers.get(header::ORIGIN).is_none_or(|origin| {
+            headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
+        });
+    if !local_request(st.port, &addr, headers) || !secret_ok || !origin_ok {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
+}
+
+async fn editor_get_config(State(st): State<Shared>) -> Response {
+    let bytes = match std::fs::read(&st.config_path) {
+        Ok(bytes) => bytes,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
+    };
+    let parsed = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(config::parse_edit);
+    match parsed {
+        Ok(config) => Json(json!({ "rev": fnv_hex(&bytes), "config": config })).into_response(),
+        Err(e) => err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("tapamori.toml has an error: {e}. Fix it by hand, then reload the editor."),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveReq {
+    rev: String,
+    config: EditConfig,
+}
+
+/// The `line N: ` prefix points into the generated TOML, which the editor user never sees.
+fn without_line(e: &str) -> &str {
+    e.strip_prefix("line ")
+        .and_then(|rest| rest.split_once(": "))
+        .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(e, |(_, message)| message)
+}
+
+async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>, JsonRejection>) -> Response {
+    let req = match body {
+        Ok(Json(req)) => req,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e.body_text()),
+    };
+    if req.config.pages.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "Add at least one page");
+    }
+    let checked = config::to_toml(&req.config).and_then(|toml| config::parse(&toml).map(|new| (toml, new)));
+    let (toml, new) = match checked {
+        Ok(checked) => checked,
+        Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
+    };
+    // The deck lock also serializes saves; save_with_backup uses fixed temp names. No await below.
+    let mut deck = st.deck.lock().unwrap();
+    let warning = match config::save_with_backup(&st.config_path, &toml, |current| fnv_hex(current) == req.rev) {
+        Ok(config::Saved::Done) => None,
+        Ok(config::Saved::BackupAt(kept)) => {
+            let kept = kept.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            logln!("[editor] could not replace tapamori.toml.bak; the previous file is kept as {kept}");
+            Some(format!("Saved, but tapamori.toml.bak could not be replaced. The previous file is kept as {kept}."))
+        }
+        Ok(config::Saved::Conflict) => return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor"),
+        Err(e) => {
+            let message = format!("Could not save tapamori.toml: {e}");
+            logln!("[editor] {message}");
+            return err(StatusCode::INTERNAL_SERVER_ERROR, &message);
+        }
+    };
+    let restart = new.port != st.config_port;
+    *deck = new;
+    *st.last_error.lock().unwrap() = None;
+    logln!("[editor] saved tapamori.toml");
+    Json(json!({ "rev": fnv_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
+}
+
+/// Image bytes typed from their first bytes, never by name, and never sniffed by the browser.
+fn image_response(dir: &Path, name: &str, cache: &'static str) -> Response {
+    match images::read(dir, name) {
+        Some((bytes, mime)) => (
+            [(header::CONTENT_TYPE, mime), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CACHE_CONTROL, cache)],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// For paired devices; the `?v=` the deck adds only busts the cache.
+async fn get_image(State(st): State<Shared>, UrlPath(name): UrlPath<String>, headers: HeaderMap) -> Response {
+    if !authorized(&st, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "Not paired");
+    }
+    image_response(&st.images_dir, &name, "private, max-age=31536000")
+}
+
+async fn editor_list_images(State(st): State<Shared>) -> Response {
+    Json(json!({ "images": images::list(&st.images_dir) })).into_response()
+}
+
+async fn editor_get_image(State(st): State<Shared>, UrlPath(name): UrlPath<String>) -> Response {
+    image_response(&st.images_dir, &name, "no-store")
+}
+
+async fn editor_upload_image(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    let original = headers.get("x-file-name").and_then(|v| v.to_str().ok()).unwrap_or("image");
+    // Under the deck lock, so a delete cannot race a save that starts using the image.
+    let _deck = st.deck.lock().unwrap();
+    match images::store(&st.images_dir, original, &body) {
+        Ok(name) => Json(json!({ "name": name })).into_response(),
+        Err(StoreError::TooLarge) => err(StatusCode::PAYLOAD_TOO_LARGE, "Use an image of at most 1 MB"),
+        Err(StoreError::Unsupported) => err(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Use a PNG, JPEG or WebP image"),
+        Err(StoreError::Io(e)) => {
+            let message = format!("Could not save image: {e}");
+            logln!("[editor] {message}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, &message)
+        }
+    }
+}
+
+/// Only unused images: the TOML on disk decides, or the deck in memory if that does not parse.
+async fn editor_delete_image(State(st): State<Shared>, UrlPath(name): UrlPath<String>) -> Response {
+    let deck = st.deck.lock().unwrap();
+    let on_disk = std::fs::read_to_string(&st.config_path).ok().and_then(|src| config::parse(&src).ok());
+    let used = |d: &Deck| d.buttons().any(|b| b.image.as_deref().is_some_and(|i| i.eq_ignore_ascii_case(&name)));
+    if on_disk.as_ref().map_or_else(|| used(&deck), used) {
+        return err(StatusCode::CONFLICT, "This image is used by a button");
+    }
+    match images::remove(&st.images_dir, &name) {
+        Ok(true) => {
+            logln!("[editor] deleted image {name}");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not delete image: {e}")),
+    }
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
+    let editor_api = Router::new()
+        .route("/config", get(editor_get_config).put(editor_put_config))
+        .route("/images", get(editor_list_images))
+        .route("/image", post(editor_upload_image).layer(DefaultBodyLimit::max(MAX_IMAGE_BYTES)))
+        .route("/image/{name}", get(editor_get_image).delete(editor_delete_image))
+        .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
     Router::new()
         .route("/", get(|| async { asset("text/html; charset=utf-8", include_bytes!("../web/index.html")) }))
         .route("/app.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/app.css")) }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/app.js")) }))
         .route("/icon.png", get(|| async { asset("image/png", include_bytes!("../web/icon.png")) }))
+        .route("/editor.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/editor.css")) }))
+        .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
+        .route("/edit", get(edit_page))
+        .nest("/api/editor", editor_api)
         .route("/api/pair", post(pair))
         .route("/api/deck", get(get_deck))
         .route("/api/press", post(press))
+        .route("/api/image/{name}", get(get_image))
         .route("/connect", get(connect))
         .route("/api/live", get(live))
         .with_state(state)
@@ -410,12 +627,16 @@ mod tests {
         let (live_tx, live) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
-            port: deck.port,
+            // `port = 0` lets the OS pick; model that with a fixed bound port.
+            port: if deck.port == 0 { 54321 } else { deck.port },
+            config_port: deck.port,
             deck: Mutex::new(deck),
             pairing: Mutex::new(pairing),
             runner,
             last_error: Mutex::new(None),
             live,
+            editor_secret: crate::pairing::random_hex(),
+            images_dir: dir.join("images"),
         });
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         Fx { app, state, calls, cfg, live_tx }
@@ -511,7 +732,10 @@ mod tests {
             runner,
             last_error: Mutex::new(None),
             port: 7878,
+            config_port: 7878,
             live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
+            editor_secret: crate::pairing::random_hex(),
+            images_dir: f.cfg.with_file_name("images"),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -909,6 +1133,478 @@ mod tests {
         assert_eq!(r.headers()["content-type"], "image/png");
         let (_, _, r) = call(&f, "GET", "/app.js", None, None).await;
         assert!(r.headers()["content-type"].to_str().unwrap().contains("javascript"));
+        let (s, _, r) = call(&f, "GET", "/editor.js", None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(r.headers()["content-type"].to_str().unwrap().contains("javascript"));
+        let (s, _, r) = call(&f, "GET", "/editor.css", None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
+    }
+
+    const LOCAL: [u8; 4] = [127, 0, 0, 1];
+    const REMOTE: [u8; 4] = [192, 168, 1, 5];
+
+    /// A request as the editor page sends it: loopback `Host` and the secret. Tests remove or change headers.
+    fn editor_req(f: &Fx, method: &str, uri: &str, body: Option<&str>) -> Request<Body> {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", format!("127.0.0.1:{}", f.state.port))
+            .header("x-tapamori-editor", &f.state.editor_secret);
+        if body.is_some() {
+            b = b.header("content-type", "application/json");
+        }
+        b.body(Body::from(body.unwrap_or("").to_owned())).unwrap()
+    }
+
+    /// Sends from the given peer; returns status, headers and the body bytes.
+    async fn send_raw(f: &Fx, peer: [u8; 4], req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let app = router(f.state.clone()).layer(MockConnectInfo(SocketAddr::from((peer, 5555))));
+        let res = app.oneshot(req).await.unwrap();
+        let (parts, body) = res.into_parts();
+        (parts.status, parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
+    }
+
+    /// Sends from the given peer; returns status, JSON (or Null), headers and the raw body.
+    async fn send(f: &Fx, peer: [u8; 4], req: Request<Body>) -> (StatusCode, Value, HeaderMap, String) {
+        let (status, headers, bytes) = send_raw(f, peer, req).await;
+        let text = String::from_utf8(bytes).unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null), headers, text)
+    }
+
+    async fn get_config(f: &Fx) -> Value {
+        let (s, v, _, _) = send(f, LOCAL, editor_req(f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        v
+    }
+
+    async fn put_config(f: &Fx, rev: &Value, config: &Value) -> (StatusCode, Value) {
+        let body = json!({ "rev": rev, "config": config }).to_string();
+        let (s, v, _, _) = send(f, LOCAL, editor_req(f, "PUT", "/api/editor/config", Some(&body))).await;
+        (s, v)
+    }
+
+    fn bak(f: &Fx) -> PathBuf {
+        f.cfg.with_extension("toml.bak")
+    }
+
+    #[tokio::test]
+    async fn edit_page_only_for_loopback() {
+        let f = fx();
+        let port = f.state.port;
+        let secret = f.state.editor_secret.clone();
+        let page = |host: String| Request::builder().uri("/edit").header("host", host).body(Body::empty()).unwrap();
+        let (s, _, h, body) = send(&f, LOCAL, page(format!("127.0.0.1:{port}"))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("/editor.js"));
+        assert!(!body.contains(&secret), "the secret only travels in the tray's URL fragment");
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(h["content-security-policy"], "frame-ancestors 'none'");
+        for (peer, host) in [(LOCAL, format!("evil.com:{port}")), (REMOTE, format!("127.0.0.1:{port}"))] {
+            let (s, _, _, body) = send(&f, peer, page(host.clone())).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{host}");
+            assert!(!body.contains(&secret), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn editor_api_requires_all_four_checks() {
+        let f = fx();
+        let port = f.state.port;
+        let token = pair(&f).await;
+        let uri = "/api/editor/config";
+        let (s, _, h, _) = send(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(h.get("access-control-allow-origin").is_none());
+
+        let secret = f.state.editor_secret.clone();
+        let flipped = format!("{}{}", &secret[..63], if secret.ends_with('0') { '1' } else { '0' });
+        let with = |name: &str, value: &str| {
+            let mut r = editor_req(&f, "GET", uri, None);
+            r.headers_mut().insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), value.parse().unwrap());
+            r
+        };
+        let without = |name: &str| {
+            let mut r = editor_req(&f, "GET", uri, None);
+            r.headers_mut().remove(name);
+            r
+        };
+        let mut bearer_only = without("x-tapamori-editor");
+        bearer_only.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let cases = [
+            ("no secret", LOCAL, without("x-tapamori-editor")),
+            ("no host", LOCAL, without("host")),
+            ("wrong secret", LOCAL, with("x-tapamori-editor", &flipped)),
+            ("longer secret", LOCAL, with("x-tapamori-editor", &format!("{secret}0"))),
+            ("foreign host", LOCAL, with("host", &format!("evil.com:{port}"))),
+            ("remote peer", REMOTE, editor_req(&f, "GET", uri, None)),
+            ("bearer only", LOCAL, bearer_only),
+        ];
+        for (name, peer, req) in cases {
+            let (s, _, h, body) = send(&f, peer, req).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{name}");
+            assert!(body.is_empty(), "{name}");
+            assert!(h.get("access-control-allow-origin").is_none(), "{name}");
+        }
+
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        let body = json!({ "rev": v["rev"], "config": config }).to_string();
+        let put = |origin: Option<&str>| {
+            let mut r = editor_req(&f, "PUT", uri, Some(&body));
+            if let Some(origin) = origin {
+                r.headers_mut().insert("origin", origin.parse().unwrap());
+            }
+            r
+        };
+        let (s, _, h, _) = send(&f, LOCAL, put(Some("http://evil.com"))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(h.get("access-control-allow-origin").is_none());
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), config::DEFAULT_TOML);
+        let (s, saved, h, _) = send(&f, LOCAL, put(Some(&format!("http://127.0.0.1:{port}")))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(h.get("access-control-allow-origin").is_none());
+        let body = json!({ "rev": saved["rev"], "config": config }).to_string();
+        let (s, _, h, _) = send(&f, LOCAL, editor_req(&f, "PUT", uri, Some(&body))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(h.get("access-control-allow-origin").is_none());
+    }
+
+    #[tokio::test]
+    async fn editor_get_config_returns_rev_and_full_config() {
+        let f = fx();
+        let v = get_config(&f).await;
+        assert_eq!(v["rev"], fnv_hex(config::DEFAULT_TOML.as_bytes()));
+        assert_eq!(v["config"]["port"], 7878);
+        assert_eq!(v["config"]["pages"][0]["buttons"][0]["target"], "explorer.exe");
+    }
+
+    #[tokio::test]
+    async fn editor_get_config_broken_toml_is_422() {
+        let f = fx();
+        std::fs::write(&f.cfg, "columns = \n").unwrap();
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let error = v["error"].as_str().unwrap();
+        assert!(error.starts_with("tapamori.toml has an error: line "), "{error}");
+        assert!(error.ends_with(". Fix it by hand, then reload the editor."), "{error}");
+    }
+
+    #[tokio::test]
+    async fn editor_put_saves_backup_and_deck() {
+        let f = fx();
+        let token = pair(&f).await;
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        let saved = std::fs::read_to_string(&f.cfg).unwrap();
+        assert_ne!(r["rev"], v["rev"]);
+        assert_eq!(r["rev"], fnv_hex(saved.as_bytes()));
+        assert!(saved.starts_with(config::EDITOR_HEADER));
+        assert_eq!(std::fs::read_to_string(bak(&f)).unwrap(), config::DEFAULT_TOML);
+        assert_eq!(r["restart"], false);
+        assert_eq!(f.state.deck.lock().unwrap().button(0).unwrap().label, "Files");
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&token), None).await;
+        assert_eq!(deck["pages"][0]["buttons"][0]["label"], "Files");
+    }
+
+    #[tokio::test]
+    async fn editor_put_stale_rev_is_409() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let by_hand = config::DEFAULT_TOML.replace("explorer.exe", "notepad.exe");
+        std::fs::write(&f.cfg, &by_hand).unwrap();
+        let (s, r) = put_config(&f, &v["rev"], &v["config"]).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(r, json!({ "error": "tapamori.toml changed on disk; reload the editor" }));
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), by_hand);
+        assert!(!bak(&f).exists());
+    }
+
+    #[tokio::test]
+    async fn editor_put_after_the_file_was_deleted_is_409() {
+        let f = fx();
+        let config = get_config(&f).await["config"].clone();
+        std::fs::write(&f.cfg, "").unwrap();
+        let empty = get_config(&f).await;
+        std::fs::remove_file(&f.cfg).unwrap();
+        let (s, r) = put_config(&f, &empty["rev"], &config).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(r, json!({ "error": "tapamori.toml changed on disk; reload the editor" }));
+        assert!(!f.cfg.exists());
+    }
+
+    #[tokio::test]
+    async fn editor_put_keeps_the_previous_file_when_the_backup_cannot_be_replaced() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        std::fs::create_dir(bak(&f)).unwrap();
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        let warning = r["warning"].as_str().unwrap();
+        assert!(warning.contains("tapamori.toml.bak.new"), "{warning}");
+        assert!(std::fs::read_to_string(&f.cfg).unwrap().contains("Files"));
+        assert_eq!(std::fs::read_to_string(f.cfg.with_extension("toml.bak.new")).unwrap(), config::DEFAULT_TOML);
+    }
+
+    #[tokio::test]
+    async fn editor_put_invalid_is_400_and_writes_nothing() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["target"] = Value::Null;
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let error = r["error"].as_str().unwrap();
+        assert!(error.contains("target") && !error.starts_with("line "), "{error}");
+
+        let mut config = v["config"].clone();
+        config["pages"] = json!([]);
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(r["error"].is_string());
+
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), config::DEFAULT_TOML);
+        assert!(!bak(&f).exists());
+    }
+
+    #[tokio::test]
+    async fn editor_put_port_change_says_restart() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["port"] = json!(7979);
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(r["restart"], true);
+        assert!(std::fs::read_to_string(&f.cfg).unwrap().contains("port = 7979"));
+    }
+
+    #[tokio::test]
+    async fn editor_put_with_port_zero_needs_no_restart() {
+        let toml = config::DEFAULT_TOML.replace("port = 7878", "port = 0");
+        let f = fx_with(&toml, config::parse(&toml).unwrap());
+        let v = get_config(&f).await;
+        assert_eq!(v["config"]["port"], 0);
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(r["restart"], false);
+    }
+
+    #[tokio::test]
+    async fn editor_put_write_failure_is_500_and_keeps_file() {
+        let f = fx();
+        let token = pair(&f).await;
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        std::fs::create_dir(f.cfg.with_extension("toml.tmp")).unwrap();
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        let error = r["error"].as_str().unwrap();
+        assert!(error.starts_with("Could not save tapamori.toml: "), "{error}");
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), config::DEFAULT_TOML);
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&token), None).await;
+        assert_eq!(deck["pages"][0]["buttons"][0]["label"], "Explorer");
+    }
+
+    fn png(fill: &[u8]) -> Vec<u8> {
+        [b"\x89PNG\r\n\x1a\n".as_slice(), fill].concat()
+    }
+
+    fn upload_req(f: &Fx, file_name: &str, bytes: Vec<u8>) -> Request<Body> {
+        let mut r = editor_req(f, "POST", "/api/editor/image", None);
+        r.headers_mut().insert("x-file-name", file_name.parse().unwrap());
+        *r.body_mut() = Body::from(bytes);
+        r
+    }
+
+    fn file_count(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).map_or(0, Iterator::count)
+    }
+
+    fn put_image(f: &Fx, name: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(&f.state.images_dir).unwrap();
+        std::fs::write(f.state.images_dir.join(name), bytes).unwrap();
+    }
+
+    const IMAGE_TOML: &str = "[[page]]\nname='Main'\n\
+        [[page.button]]\nlabel='Logo'\nicon='L'\nimage='logo.png'\naction='mute'\n\
+        [[page.button]]\nlabel='Gone'\nicon='G'\nimage='gone.png'\naction='mute'\n\
+        [[page.button]]\nlabel='Plain'\nicon='P'\naction='mute'\n";
+
+    fn fx_images() -> Fx {
+        let f = fx_with(IMAGE_TOML, config::parse(IMAGE_TOML).unwrap());
+        put_image(&f, "logo.png", &png(b"logo"));
+        f
+    }
+
+    #[tokio::test]
+    async fn upload_stores_and_lists_image() {
+        let f = fx();
+        let bytes = png(b"my logo");
+        let (s, v, _, _) = send(&f, LOCAL, upload_req(&f, "My Logo.png", bytes.clone())).await;
+        assert_eq!((s, v), (StatusCode::OK, json!({ "name": "my-logo.png" })));
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/images", None)).await;
+        assert_eq!((s, v), (StatusCode::OK, json!({ "images": ["my-logo.png"] })));
+        let (s, h, body) = send_raw(&f, LOCAL, editor_req(&f, "GET", "/api/editor/image/my-logo.png", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, bytes);
+        assert_eq!(h["content-type"], "image/png");
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["cache-control"], "no-store");
+        let (s, _, _) = send_raw(&f, LOCAL, editor_req(&f, "GET", "/api/editor/image/nope.png", None)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn upload_without_file_name_is_named_image() {
+        let f = fx();
+        let mut req = upload_req(&f, "x", png(b"a"));
+        req.headers_mut().remove("x-file-name");
+        let (s, v, _, _) = send(&f, LOCAL, req).await;
+        assert_eq!((s, v), (StatusCode::OK, json!({ "name": "image.png" })));
+    }
+
+    #[tokio::test]
+    async fn upload_rejects_large_and_unknown() {
+        let f = fx();
+        let mut large = png(b"");
+        large.resize(crate::images::MAX_IMAGE_BYTES + 1, 0);
+        let (s, _, _) = send_raw(&f, LOCAL, upload_req(&f, "big.png", large)).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        let (s, v, _, _) = send(&f, LOCAL, upload_req(&f, "anim.gif", b"GIF89a....".to_vec())).await;
+        assert_eq!((s, v), (StatusCode::UNSUPPORTED_MEDIA_TYPE, json!({ "error": "Use a PNG, JPEG or WebP image" })));
+        assert_eq!(file_count(&f.state.images_dir), 0);
+    }
+
+    #[tokio::test]
+    async fn upload_requires_editor_checks() {
+        let f = fx();
+        let mut no_secret = upload_req(&f, "a.png", png(b"a"));
+        no_secret.headers_mut().remove("x-tapamori-editor");
+        let mut foreign_origin = upload_req(&f, "a.png", png(b"a"));
+        foreign_origin.headers_mut().insert("origin", "http://evil.com".parse().unwrap());
+        for (name, peer, req) in [
+            ("no secret", LOCAL, no_secret),
+            ("foreign origin", LOCAL, foreign_origin),
+            ("remote peer", REMOTE, upload_req(&f, "a.png", png(b"a"))),
+        ] {
+            let (s, _, body) = send_raw(&f, peer, req).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{name}");
+            assert!(body.is_empty(), "{name}");
+        }
+        assert_eq!(file_count(&f.state.images_dir), 0);
+    }
+
+    #[tokio::test]
+    async fn delete_image_rules() {
+        let toml = IMAGE_TOML.replace("logo.png", "LOGO.png");
+        let f = fx_with(&toml, config::parse(&toml).unwrap());
+        put_image(&f, "logo.png", &png(b"logo"));
+        put_image(&f, "other.png", &png(b"other"));
+        let dir = f.state.images_dir.clone();
+
+        let (s, _, _) = send_raw(&f, LOCAL, editor_req(&f, "DELETE", "/api/editor/image/other.png", None)).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(!dir.join("other.png").exists());
+
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "DELETE", "/api/editor/image/logo.png", None)).await;
+        assert_eq!((s, v), (StatusCode::CONFLICT, json!({ "error": "This image is used by a button" })));
+        assert!(dir.join("logo.png").exists());
+
+        for uri in ["/api/editor/image/..%5Ctapamori.toml", "/api/editor/image/missing.png"] {
+            let (s, _, _) = send_raw(&f, LOCAL, editor_req(&f, "DELETE", uri, None)).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
+        }
+        assert!(f.cfg.exists());
+    }
+
+    #[tokio::test]
+    async fn delete_image_falls_back_to_deck_when_toml_is_broken() {
+        let f = fx_images();
+        std::fs::write(&f.cfg, "columns = \n").unwrap();
+        let (s, _, _) = send_raw(&f, LOCAL, editor_req(&f, "DELETE", "/api/editor/image/logo.png", None)).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert!(f.state.images_dir.join("logo.png").exists());
+    }
+
+    #[tokio::test]
+    async fn deck_sends_image_with_version() {
+        let f = fx_images();
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let buttons = all_buttons(&v);
+        let logo = buttons[0]["image"].as_str().expect("image for button 0");
+        let (name, version) = logo.split_once("?v=").unwrap();
+        assert_eq!(name, "logo.png");
+        let (len, mtime) = version.split_once('-').unwrap();
+        for part in [len, mtime] {
+            assert!(!part.is_empty() && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{logo}");
+        }
+        assert_eq!(buttons[1]["image"], Value::Null);
+        assert_eq!(buttons[2]["image"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn deck_rev_matches_the_image_urls_it_sends() {
+        let f = fx_images();
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let sent: Vec<Option<String>> = all_buttons(&v).iter().map(|b| b["image"].as_str().map(str::to_owned)).collect();
+        let deck = f.state.deck.lock().unwrap().clone();
+        assert_eq!(v["rev"], revision_with(&deck, &sent));
+        assert_eq!(revision_with(&deck, &sent), deck_revision(&deck, &f.state.images_dir));
+        let other: Vec<_> = sent.iter().map(|r| r.as_ref().map(|r| format!("{r}0"))).collect();
+        assert_ne!(revision_with(&deck, &other), revision_with(&deck, &sent));
+    }
+
+    #[tokio::test]
+    async fn rev_changes_when_image_file_changes() {
+        let f = fx_images();
+        let t = pair(&f).await;
+        let old = deck_rev(&f, &t).await;
+        put_image(&f, "logo.png", &png(b"a longer logo"));
+        assert_ne!(deck_rev(&f, &t).await, old);
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":2}"#, &old).await;
+        assert_eq!((s, v), (StatusCode::CONFLICT, json!({ "error": "Deck changed" })));
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn image_route_requires_token_and_valid_name() {
+        let f = fx_images();
+        let t = pair(&f).await;
+        put_image(&f, "fake.png", b"<html><script>alert(1)</script></html>");
+        let get = |uri: &str, token: Option<&str>| {
+            let mut b = Request::builder().uri(uri).header("host", "192.168.1.2:7878");
+            if let Some(token) = token {
+                b = b.header("authorization", format!("Bearer {token}"));
+            }
+            b.body(Body::empty()).unwrap()
+        };
+        let (s, _, _) = send_raw(&f, REMOTE, get("/api/image/logo.png", None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, h, body) = send_raw(&f, REMOTE, get("/api/image/logo.png?v=1", Some(&t))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, png(b"logo"));
+        assert_eq!(h["content-type"], "image/png");
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["cache-control"], "private, max-age=31536000");
+        for uri in ["/api/image/..%5Ctapamori.toml", "/api/image/fake.png", "/api/image/missing.png"] {
+            let (s, _, body) = send_raw(&f, REMOTE, get(uri, Some(&t))).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
+            assert!(!String::from_utf8_lossy(&body).contains("<html>"), "{uri}");
+        }
+        let (s, _, _) = send_raw(&f, LOCAL, editor_req(&f, "GET", "/api/image/logo.png", None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
 
     type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;

@@ -35,6 +35,11 @@ fn os_bytes<const N: usize>() -> [u8; N] {
     b
 }
 
+/// 32 bytes from the OS RNG as 64 lowercase hex characters.
+pub fn random_hex() -> String {
+    os_bytes::<32>().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Uniform 6-digit code from the OS RNG (rejection sampling avoids modulo bias).
 fn new_code_string() -> String {
     loop {
@@ -113,7 +118,7 @@ impl Pairing {
             }
             return PairResult::WrongCode;
         }
-        let token: String = os_bytes::<32>().iter().map(|b| format!("{b:02x}")).collect();
+        let token = random_hex();
         self.state.tokens.push(token.clone());
         if let Err(e) = write_state(&self.path, &self.state) {
             self.state.tokens.pop();
@@ -157,6 +162,14 @@ mod tests {
 
     fn load(p: &Path) -> Pairing {
         Pairing::load_or_create(p).unwrap().0
+    }
+
+    #[test]
+    fn random_hex_is_64_lowercase_hex_and_differs() {
+        let a = random_hex();
+        assert_eq!(a.len(), 64);
+        assert!(a.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_ne!(a, random_hex());
     }
 
     #[test]

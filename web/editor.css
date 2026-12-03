@@ -1,0 +1,396 @@
+/*
+  Tapamori editor
+
+  Same world as the iPad deck (see app.css): near-black field, keys a shade
+  lifted, hairline edges, one pale ice accent that lights an edge only when
+  something is chosen. This page is a desk tool for mouse and keyboard at
+  1024px and up, so it stays quiet: three columns (pages, preview, form),
+  plain labels over fields, no cards around cards. The preview keys are the
+  deck's own keys; the chosen one is lit like a latched key. Unsaved state
+  is a small accent LED, like mute on the deck.
+*/
+
+:root {
+  --bg: #0b0c0e;
+  --key-top: #16181c;
+  --key-bottom: #111316;
+  --line: #2a2e35;
+  --text: #e8eaed;
+  --muted: #9aa0a8;
+  --accent-default: #7fb4ff;
+  --ok: #3ddc84;
+  --err: #ff5d5d;
+  --gap: 12px;
+  --radius: 18px;
+  --field: #0f1013;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 var(--font);
+  -webkit-font-smoothing: antialiased;
+  accent-color: var(--accent-default);
+  scrollbar-color: var(--line) transparent;
+}
+
+[hidden] { display: none !important; }
+::selection { background: var(--accent-default); color: var(--bg); }
+:focus-visible { outline: 2px solid var(--accent-default); outline-offset: 2px; }
+
+h1, h2 { margin: 0; font-weight: 600; }
+h1 { font-size: 15px; }
+h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
+
+.nosecret { max-width: 48ch; margin: 22vh auto 0; padding: 0 16px; color: var(--muted); font-size: 16px; text-align: center; }
+
+/* Buttons */
+.btn {
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: 600 13px/1 var(--font);
+  cursor: pointer;
+  transition: border-color .15s ease-out, background-color .15s ease-out;
+}
+.btn:hover:not(:disabled) { border-color: #3d434c; background: var(--key-top); }
+.btn:disabled { opacity: .4; cursor: default; }
+.btn.primary { border-color: var(--accent-default); color: var(--accent-default); }
+.btn.primary:hover:not(:disabled) { background: #7fb4ff1f; border-color: var(--accent-default); }
+.btn.danger { color: #ff8a8a; }
+.btn.danger:hover:not(:disabled) { border-color: #5c2328; background: #2a1214; }
+
+/* Top bar */
+.top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 56px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+.mark { border-radius: 6px; }
+.dirty { display: flex; align-items: center; gap: 8px; margin: 0 auto 0 12px; color: var(--muted); font-size: 13px; }
+.dirty:not(:empty)::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-default); }
+.port { display: flex; align-items: center; gap: 8px; margin-right: 8px; color: var(--muted); font-size: 13px; }
+.port input { width: 84px; font-variant-numeric: tabular-nums; }
+
+/* Message bar */
+.bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 20px;
+  border-bottom: 1px solid #5c2328;
+  background: #2a1214;
+  color: #ffd2d2;
+  overflow-wrap: anywhere;
+}
+.bar.info { border-color: #23395c; background: #0f1a2b; color: #d6e6ff; }
+.bar > span { flex: 1; min-width: 0; }
+.bar .btn { flex: none; border-color: currentColor; color: inherit; }
+.bar .btn:hover { background: #ffffff14; }
+
+/* Three columns */
+.layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr) 320px;
+}
+.col { min-width: 0; overflow-y: auto; padding: 20px; }
+.pages-col { border-right: 1px solid var(--line); }
+.form-col { border-left: 1px solid var(--line); }
+.preview-col { padding: 20px 28px; }
+.preview-col h2 { color: var(--text); font-size: 15px; overflow-wrap: anywhere; }
+/* Centered like the deck on the iPad; keys stop growing at about 130px. */
+.preview-col > * { max-width: calc(var(--cols, 5) * 140px); margin-left: auto; margin-right: auto; }
+
+/* Page list */
+.page-list { margin: 0 0 8px; padding: 0; list-style: none; }
+.page-list button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  margin-bottom: 2px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 14px/1.2 var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+.page-list button:hover { color: var(--text); background: var(--key-bottom); }
+.page-list button[aria-current] { background: linear-gradient(var(--key-top), var(--key-bottom)); color: var(--text); }
+.page-list button[aria-current]::before {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  border: 1px solid var(--accent-default);
+  border-radius: inherit;
+  pointer-events: none;
+}
+.page-list .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-list .count { color: var(--muted); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
+.btn.add { width: 100%; border-style: dashed; color: var(--muted); }
+.btn.add:hover:not(:disabled) { color: var(--text); }
+.pages-col .fields { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+
+/* Fields */
+.fields { display: flex; flex-direction: column; gap: 14px; }
+.field { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+.field > legend { padding: 0; margin-bottom: 6px; }
+input[type="text"], input[type="number"], select {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--text);
+  caret-color: var(--accent-default);
+  font: 400 14px/1 var(--font);
+}
+input[type="text"]::placeholder, input[type="number"]::placeholder { color: #80868f; }
+input[type="text"]:hover, input[type="number"]:hover, select:hover { border-color: #3d434c; }
+input[type="text"]:focus, input[type="number"]:focus, select:focus { outline: none; border-color: var(--accent-default); }
+input:disabled { opacity: .4; }
+select { cursor: pointer; }
+select option { background: var(--key-top); color: var(--text); }
+.color { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 14px; }
+.color > legend { width: 100%; }
+input[type="color"] { width: 52px; height: 36px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); cursor: pointer; }
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
+.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; font-weight: 400; cursor: pointer; }
+.check input { width: 16px; height: 16px; margin: 0; }
+.hint { margin: -6px 0 0; color: var(--muted); font-size: 12px; }
+.row { display: flex; gap: 8px; }
+.row > .btn { flex: 1; }
+.row.end { justify-content: flex-end; }
+.row.end > .btn { flex: none; min-width: 88px; }
+.form-col .row { margin-top: 6px; }
+.empty { margin: 0; color: var(--muted); }
+
+/* Preview: the deck's own keys */
+.grid {
+  display: grid;
+  /* --cols columns while keys stay at least 64px wide, else fewer (they wrap, as on the iPad).
+     The .1px keeps rounding from dropping a column when they fit exactly. */
+  grid-template-columns: repeat(auto-fill, minmax(max(64px, calc((100% - (var(--cols, 5) - 1) * var(--gap)) / var(--cols, 5) - .1px)), 1fr));
+  gap: var(--gap);
+}
+.key {
+  --accent: var(--accent-default);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  aspect-ratio: 1 / .92;
+  padding: 8px 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: linear-gradient(var(--key-top), var(--key-bottom));
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  container-type: inline-size;
+  isolation: isolate;
+}
+.key::before, .key::after {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: opacity .15s ease-out;
+}
+.key > * { position: relative; z-index: 1; }
+.key::before { border: 1px solid var(--accent); opacity: .5; }
+.key::after { background: var(--accent); opacity: 0; }
+.key:hover::before { opacity: .8; }
+.key.is-sel::before { opacity: 1; }
+.key.is-sel::after { opacity: .12; }
+.key.is-sel .label { color: var(--text); }
+.icon {
+  max-width: 100%;
+  font-size: clamp(18px, 34cqi, 46px);
+  line-height: 1.1;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.icon-img { display: block; flex: none; width: clamp(22px, 34cqi, 48px); height: clamp(22px, 34cqi, 48px); object-fit: contain; }
+.key.slider .icon-img { width: 28px; height: 28px; }
+.icon.is-text { font-size: clamp(13px, 20cqi, 28px); letter-spacing: -.01em; }
+.label {
+  max-width: 100%;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: clamp(11px, 11cqi, 14px);
+  font-weight: 600;
+  text-align: center;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: break-word;
+}
+/* The volume slider is a full-row key on the deck too. */
+.key.slider { grid-column: 1 / -1; aspect-ratio: auto; min-height: 64px; flex-direction: row; justify-content: flex-start; padding: 0 20px; }
+.key.slider .icon { font-size: 26px; }
+.key.slider .label { margin: 0 0 0 12px; font-size: 14px; -webkit-line-clamp: 1; }
+.key.add-key { background: transparent; color: var(--muted); font-weight: 600; }
+.key.add-key::before { border: 1px dashed var(--line); opacity: 1; }
+.key.add-key:hover { color: var(--text); }
+.key.add-key:hover::before { border-color: var(--accent-default); }
+
+/* Confirm dialog */
+/* Image in the form */
+.img-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; min-width: 0; }
+.img-view {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--field);
+}
+.img-view .icon-img { width: 36px; height: 36px; }
+.img-name { min-width: 0; color: var(--text); font-size: 13px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.keys-hint { margin-top: 10px; line-height: 1.7; }
+kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--key-top);
+  color: var(--text);
+  font: 600 11px/18px var(--font);
+  text-align: center;
+}
+
+/* Drag: the key lifts out of the grid, a ghost follows the pointer, an ice line marks the slot. */
+.key { touch-action: none; }
+.key.is-lifted { opacity: .35; }
+.ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 30;
+  margin: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+  opacity: .92;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .55);
+}
+.ghost::before { opacity: 1; }
+.drop-mark {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 29;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent-default);
+  pointer-events: none;
+}
+body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
+.page-list button.is-drop { background: #7fb4ff1f; color: var(--text); }
+.page-list button.is-drop::before {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  border: 1px dashed var(--accent-default);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* Image picker */
+.pick {
+  width: min(720px, calc(100% - 32px));
+  max-height: min(640px, calc(100% - 64px));
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .55);
+}
+.pick[open] { display: flex; flex-direction: column; }
+.pick::backdrop { background: rgba(11, 12, 14, .8); }
+.pick-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.pick-head h2 { margin: 0; color: var(--text); font-size: 15px; }
+.pick-msg { margin: 0; padding: 0 20px; color: #ffb3b3; font-size: 13px; }
+.pick-msg:not(:empty) { padding: 12px 20px 0; }
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  list-style: none;
+}
+.tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tile-use {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(var(--key-top), var(--key-bottom));
+  color: var(--muted);
+  font: 400 12px/1.2 var(--font);
+  cursor: pointer;
+}
+.tile-use:hover { border-color: #3d434c; color: var(--text); }
+.tile-use[aria-current] { border-color: var(--accent-default); color: var(--text); }
+.tile-view { display: flex; align-items: center; justify-content: center; width: 72px; height: 72px; }
+.tile-view .icon-img { width: 72px; height: 72px; }
+.tile-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-del { min-height: 30px; font-size: 12px; }
+.pick > .empty { padding: 20px; }
+
+.ask {
+  width: min(440px, calc(100% - 32px));
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: linear-gradient(var(--key-top), var(--key-bottom));
+  color: var(--text);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .55);
+}
+.ask::backdrop { background: rgba(11, 12, 14, .8); }
+.ask p { margin: 0 0 20px; font-size: 15px; line-height: 1.5; }
+
+@media (prefers-reduced-motion: reduce) {
+  .btn, .key::before, .key::after { transition: none; }
+}
