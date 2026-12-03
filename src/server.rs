@@ -58,16 +58,16 @@ async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAdd
     match result {
         PairResult::Ok(token) => Json(json!({ "token": token })).into_response(),
         PairResult::WrongCode => {
-            eprintln!("[pair] wrong code from {}", addr.ip());
+            logln!("[pair] wrong code from {}", addr.ip());
             err(StatusCode::UNAUTHORIZED, "Wrong code")
         }
         PairResult::SaveFailed(error) => {
             let message = format!("Could not save pairing: {error}");
-            eprintln!("[pair] {message} (from {})", addr.ip());
+            logln!("[pair] {message} (from {})", addr.ip());
             err(StatusCode::INTERNAL_SERVER_ERROR, &message)
         }
         PairResult::Locked { retry_after_secs } => {
-            eprintln!("[pair] wrong code from {}", addr.ip());
+            logln!("[pair] wrong code from {}", addr.ip());
             (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "Too many attempts", "retry_after": retry_after_secs }))).into_response()
         }
     }
@@ -101,7 +101,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         Err(e) => {
             let mut last = st.last_error.lock().unwrap();
             if last.as_deref() != Some(&e) {
-                eprintln!("[config] {e}");
+                logln!("[config] {e}");
                 *last = Some(e.clone());
             }
             Some(e)
@@ -147,25 +147,25 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             .and_then(|rev| rev.to_str().ok())
             .is_some_and(|rev| rev == deck_revision(&deck));
         if !rev_matches {
-            eprintln!("[press] rejected: deck changed");
+            logln!("[press] rejected: deck changed");
             return err(StatusCode::CONFLICT, "Deck changed");
         }
         let Some(button) = deck.buttons.get(req.id) else {
-            eprintln!("[press] rejected: unknown button {}", req.id);
+            logln!("[press] rejected: unknown button {}", req.id);
             return err(StatusCode::NOT_FOUND, "Unknown button");
         };
         (button.label.clone(), button.action.clone())
     };
-    println!("[press] {label}");
+    logln!("[press] {label}");
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
         Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
         Ok(Err(e)) => {
-            eprintln!("[press] {label} failed: {e}");
+            logln!("[press] {label} failed: {e}");
             err(StatusCode::INTERNAL_SERVER_ERROR, &e)
         }
         Err(e) => {
-            eprintln!("[press] {label} failed: {e}");
+            logln!("[press] {label} failed: {e}");
             err(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")
         }
     }

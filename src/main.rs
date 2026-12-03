@@ -1,3 +1,5 @@
+#[macro_use]
+mod log;
 mod actions;
 mod audio;
 mod config;
@@ -29,6 +31,7 @@ async fn main() -> ExitCode {
         Ok(instance) => instance,
         Err(error) => return startup_failed(&error),
     };
+    log::init(&dir.join("tapamori.log"));
     if let Err(error) = start(&dir).await {
         return startup_failed(&error);
     }
@@ -90,7 +93,7 @@ async fn start(dir: &Path) -> Result<(), String> {
     {
         Ok(deck) => (deck, None),
         Err(error) => {
-            eprintln!("[config] {error}");
+            logln!("[config] {error}");
             (
                 Deck {
                     port: 7878,
@@ -119,7 +122,7 @@ async fn start(dir: &Path) -> Result<(), String> {
     let (pairing, warning) = Pairing::load_or_create(&dir.join("tapamori-state.json"))
         .map_err(|error| format!("Could not load or create tapamori-state.json: {error}"))?;
     if let Some(warning) = warning {
-        eprintln!("{warning}");
+        logln!("{warning}");
     }
 
     let state = Arc::new(AppState {
@@ -177,7 +180,7 @@ fn pairing_keys(state: &AppState) {
         let mut pairing = state.pairing.lock().unwrap();
         match pairing.new_code() {
             Ok(()) => println!("Pairing code: {}", pairing.code()),
-            Err(error) => eprintln!("Could not generate a new pairing code: {error}"),
+            Err(error) => logln!("Could not generate a new pairing code: {error}"),
         }
     }
 }
