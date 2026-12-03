@@ -78,13 +78,24 @@ fn check_text(raw: &str) -> Result<String, &'static str> {
     Ok(text)
 }
 
+/// The host of a link without its scheme: `https://user@[::1]:443/x` gives `::1`, `https://:443` gives "".
+fn link_host(rest: &str) -> &str {
+    // Browsers end the authority at `\` too for http(s).
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    match host_port.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map_or("", |(h, _)| h),
+        None => host_port.split(':').next().unwrap_or(""),
+    }
+}
+
 fn check_link(link: &str) -> Result<(), &'static str> {
     let rest = ["http://", "https://"].iter().find_map(|p| {
         link.get(..p.len())
             .filter(|head| head.eq_ignore_ascii_case(p))
             .map(|_| &link[p.len()..])
     });
-    if rest.is_none_or(|r| r.starts_with(['/', '?', '#']) || r.is_empty()) {
+    if rest.is_none_or(|r| link_host(r).is_empty()) {
         return Err("`url` needs an http:// or https:// link");
     }
     if link.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -2030,12 +2041,12 @@ action='lock'
     #[test]
     fn url_rules_for_links() {
         let url = |u: &str| one_button(&format!("action='url'\ntarget = \"{u}\"\n"));
-        for ok in ["https://docs.rs", "HTTP://EXAMPLE.com/x?y=1#z", "http://host:8080", &format!("https://{}", "a".repeat(2040))] {
+        for ok in ["https://docs.rs", "HTTP://EXAMPLE.com/x?y=1#z", "http://host:8080", "https://user@host/x", "http://[::1]:8080/", &format!("https://{}", "a".repeat(2040))] {
             assert_eq!(url(ok).unwrap().button(0).unwrap().action, Action::Url { url: ok.into() });
         }
         let too_long = format!("https://{}", "a".repeat(2041));
         let cases = [
-            ("`url` needs an http:// or https:// link", vec!["ftp://x", "javascript:alert(1)", "file:///C:/x", "https://", "http:///pfad", "https://?q=1", "docs.rs"]),
+            ("`url` needs an http:// or https:// link", vec!["ftp://x", "javascript:alert(1)", "file:///C:/x", "https://", "http:///pfad", "https://?q=1", "docs.rs", "https://:443/path", "https://user@/x", "https://[]:80", "https://\\\\x"]),
             ("`url` link must not contain spaces or control characters", vec!["https://a b", "https://a\\tb"]),
             ("`url` link must be at most 2048 characters", vec![too_long.as_str()]),
         ];

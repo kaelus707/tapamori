@@ -194,8 +194,12 @@ async function load() {
 /** Mirrors the server's check_link. */
 function linkOk(s) {
   if (chars(s) > 2048 || /[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/.test(s)) return false;
-  const m = /^https?:\/\/([^/?#]*)/i.exec(s);
-  return !!m && m[1] !== "";
+  const m = /^https?:\/\/([^/?#\\]*)/i.exec(s);
+  if (!m) return false;
+  // The host, without user info and port: "https://:443" has none.
+  const hostPort = m[1].slice(m[1].lastIndexOf("@") + 1);
+  const host = hostPort.startsWith("[") ? (/^\[([^\]]*)\]/.exec(hostPort) || ["", ""])[1] : hostPort.split(":")[0];
+  return host !== "";
 }
 
 /** The message for a key or a step that cannot be saved, or null. */
