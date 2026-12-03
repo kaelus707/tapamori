@@ -105,6 +105,7 @@ impl AdguardHandle {
             self.settings.borrow().clone().ok_or_else(|| {
                 AdguardError::Unreachable("AdGuard Home is not configured".into())
             })?;
+        let deadline = std::time::Instant::now() + self.timeout;
         let result = time::timeout(self.timeout, async {
             let io = session.io.clone().lock_owned().await;
             let known = {
@@ -117,7 +118,7 @@ impl AdguardHandle {
             let agent = self.agent.clone();
             let target = session.clone();
             let job = task::spawn_blocking(move || {
-                let result = toggle_blocking(&agent, &target.settings, known);
+                let result = toggle_blocking(&agent, &target.settings, known, deadline);
                 (Some(io), result)
             });
             let (_io, result) = job
@@ -298,13 +299,22 @@ fn toggle_blocking(
     agent: &ureq::Agent,
     s: &AdguardSettings,
     known: Option<bool>,
+    deadline: std::time::Instant,
 ) -> Result<bool, String> {
     let current = match known {
         Some(value) => value,
         None => status(agent, s)?,
     };
+    // The press has already failed on the paired device past its deadline: never toggle then.
+    let remaining = deadline
+        .checked_duration_since(std::time::Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or("press deadline passed before the toggle")?;
     let mut req = agent
         .post(format!("{}/control/protection", s.base))
+        .config()
+        .timeout_global(Some(remaining))
+        .build()
         .header(header::CONTENT_TYPE, "application/json");
     if let Some(auth) = &s.auth {
         req = req.header(header::AUTHORIZATION, auth.as_str());
@@ -627,7 +637,12 @@ mod tests {
         let fake = start_fake().await;
         let settings = settings(&fake.url, "pw");
         let result =
-            task::spawn_blocking(move || toggle_blocking(&agent(&Timing::FAST), &settings, None))
+            task::spawn_blocking(move || toggle_blocking(
+                &agent(&Timing::FAST),
+                &settings,
+                None,
+                std::time::Instant::now() + Duration::from_secs(5),
+            ))
                 .await
                 .unwrap();
         assert_eq!(result, Ok(false));
@@ -677,6 +692,24 @@ mod tests {
             Err(AdguardError::Timeout | AdguardError::Unreachable(_))
         ));
         assert_eq!(handle.current(), None);
+    }
+
+    #[tokio::test]
+    async fn no_toggle_is_sent_after_the_press_deadline() {
+        let fake = start_fake().await;
+        fake.set_delay(Duration::from_millis(150));
+        let settings = settings(&fake.url, "pw");
+        // The status GET ends after the deadline, as after a long wait for a poll.
+        let deadline = std::time::Instant::now() + Duration::from_millis(100);
+        let result = task::spawn_blocking(move || {
+            toggle_blocking(&agent(&Timing::FAST), &settings, None, deadline)
+        })
+        .await
+        .unwrap();
+        assert!(result.is_err());
+        time::sleep(Duration::from_millis(300)).await;
+        assert!(fake.seen().iter().all(|(method, ..)| method != "POST"));
+        assert!(fake.protection());
     }
 
     #[tokio::test]
