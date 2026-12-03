@@ -33,7 +33,7 @@ Right-click the tray icon. A left click shows the connect page.
 
 Tick **Start with Windows** in the tray menu. This writes a per-user entry (`HKCU\...\Run`) and needs no administrator rights. Untick it to remove the entry.
 
-If you used a `shell:startup` shortcut with v0.1, delete it. Otherwise Tapamori starts twice.
+If you used a `shell:startup` shortcut with v0.1, delete it. Otherwise Tapamori starts twice. Tapamori reminds you and opens the Startup folder when you turn "Start with Windows" on.
 
 ## Pairing the iPad
 
