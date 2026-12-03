@@ -9,7 +9,7 @@ use std::{
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 use windows::{
@@ -173,16 +173,12 @@ impl Extras {
 }
 
 struct WinSources {
-    manager: Option<SessionManager>,
+    media: watch::Receiver<Option<Media>>,
 }
 
 impl Sources for WinSources {
     fn media(&mut self) -> Option<Media> {
-        let session = self.manager.as_ref()?.GetCurrentSession().ok()?;
-        let properties = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
-        let title = clean_media_text(&properties.Title().ok()?.to_string_lossy());
-        let artist = clean_media_text(&properties.Artist().ok()?.to_string_lossy());
-        (title.is_some() || artist.is_some()).then_some(Media { title, artist })
+        self.media.borrow().clone()
     }
 
     fn cpu_times(&mut self) -> Option<CpuTimes> {
@@ -209,6 +205,78 @@ impl Sources for WinSources {
     fn minute_of_day(&mut self) -> u16 {
         let local = unsafe { GetLocalTime() };
         local.wHour * 60 + local.wMinute
+    }
+}
+
+fn read_media(session: WindowsResult<MediaSession>) -> Option<Media> {
+    let properties = session
+        .ok()?
+        .TryGetMediaPropertiesAsync()
+        .ok()?
+        .join()
+        .ok()?;
+    let title = clean_media_text(&properties.Title().ok()?.to_string_lossy());
+    let artist = clean_media_text(&properties.Artist().ok()?.to_string_lossy());
+    (title.is_some() || artist.is_some()).then_some(Media { title, artist })
+}
+
+fn request_session_manager() -> WindowsResult<SessionManager> {
+    SessionManager::RequestAsync()?.join()
+}
+
+fn spawn_media_worker(wants: Arc<Wants>) -> watch::Receiver<Option<Media>> {
+    let (tx, media) = watch::channel(None);
+    thread::spawn(move || {
+        let mut apartment = None;
+        let mut manager = None;
+        run_media_worker(&wants, tx, || {
+            if apartment.is_none() {
+                apartment = Some(MediaApartment::initialize()?);
+            }
+            let current_manager = match &mut manager {
+                Some(manager) => manager,
+                slot @ None => slot.insert(request_session_manager()?),
+            };
+            if !wants.media.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+
+            let session = current_manager.GetCurrentSession();
+            if matches!(&session, Err(error) if *error != Error::empty()) {
+                manager = None;
+            }
+            Ok(read_media(session))
+        });
+    });
+    media
+}
+
+fn run_media_worker(
+    wants: &Wants,
+    tx: watch::Sender<Option<Media>>,
+    mut read: impl FnMut() -> WindowsResult<Option<Media>>,
+) {
+    let mut retry_at = Instant::now();
+    while !tx.is_closed() {
+        if !wants.media.load(Ordering::Relaxed) {
+            tx.send_if_modified(|media| media.take().is_some());
+        } else if Instant::now() >= retry_at {
+            // The WinRT request may block. Do it before acquiring the watch channel's write lock.
+            let media = match read() {
+                Ok(media) => media,
+                Err(_) => {
+                    retry_at = Instant::now() + Duration::from_secs(30);
+                    None
+                }
+            };
+            let media = if wants.media.load(Ordering::Relaxed) {
+                media
+            } else {
+                None
+            };
+            tx.send_replace(media);
+        }
+        thread::sleep(Duration::from_secs(1));
     }
 }
 
@@ -293,11 +361,14 @@ pub fn set_volume(level: u8) -> Result<(), String> {
 pub fn spawn_poller(tx: watch::Sender<LiveState>, wants: Arc<Wants>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let apartment = MediaApartment::initialize();
-        let mut src = WinSources { manager: None };
+        let mut playback_manager = None;
+        let mut src = WinSources {
+            media: spawn_media_worker(wants.clone()),
+        };
         let mut extras = Extras::default();
         while !tx.is_closed() {
             let mut next = if apartment.is_ok() {
-                read_live_state_in_apartment(&mut src.manager)
+                read_live_state_in_apartment(&mut playback_manager)
             } else {
                 LiveState::default()
             };
@@ -361,9 +432,7 @@ fn read_audio_state() -> LiveState {
 fn read_live_state_in_apartment(session_manager: &mut Option<SessionManager>) -> LiveState {
     let mut state = read_audio_state();
     if session_manager.is_none() {
-        *session_manager = SessionManager::RequestAsync()
-            .and_then(|request| request.join())
-            .ok();
+        *session_manager = request_session_manager().ok();
     }
     if let Some(manager) = session_manager.as_ref() {
         match session_playback(manager.GetCurrentSession()) {
@@ -389,7 +458,7 @@ fn session_playback(session: WindowsResult<MediaSession>) -> WindowsResult<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::VecDeque, time::Instant};
+    use std::{collections::VecDeque, sync::mpsc};
     use windows::Win32::Foundation::E_FAIL;
 
     #[derive(Default)]
@@ -492,6 +561,62 @@ mod tests {
             assert_eq!(media, if tick < 8 { a.clone() } else { None });
             assert_eq!(stats, Stats::default());
         }
+    }
+
+    #[tokio::test]
+    async fn blocked_media_read_does_not_delay_extras_poll() {
+        let expected = Some(Media {
+            title: Some("A".into()),
+            ..Default::default()
+        });
+        let mut fake = FakeSources {
+            media: [expected.clone()].into(),
+            ..Default::default()
+        };
+        let wants = Arc::new(Wants::default());
+        wants.set(true, false, false, false);
+
+        let (cache_tx, mut cache) = watch::channel(None);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker_wants = wants.clone();
+        let worker = thread::spawn(move || {
+            run_media_worker(&worker_wants, cache_tx, || {
+                started_tx.send(()).ok();
+                release_rx.recv().ok();
+                let media = fake.media();
+                fake.media.push_back(media.clone());
+                Ok(media)
+            });
+        });
+
+        let timeout = Duration::from_secs(5);
+        started_rx.recv_timeout(timeout).unwrap();
+        let poll_wants = wants.clone();
+        let mut src = WinSources {
+            media: cache.clone(),
+        };
+        let (completed_tx, completed_rx) = mpsc::channel();
+        let poller = thread::spawn(move || {
+            let result = Extras::default().poll(&poll_wants, &mut src);
+            completed_tx.send(result).unwrap();
+        });
+        let while_blocked = completed_rx.recv_timeout(timeout);
+        release_tx.send(()).unwrap();
+        drop(release_tx);
+        assert_eq!(while_blocked.unwrap(), (None, Stats::default()));
+        poller.join().unwrap();
+
+        let published = tokio::time::timeout(timeout, cache.wait_for(Option::is_some))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*published, expected);
+        drop(published);
+        let mut src = WinSources { media: cache };
+        assert_eq!(Extras::default().poll(&wants, &mut src).0, expected);
+        drop(src);
+        worker.join().unwrap();
     }
 
     #[test]
@@ -627,7 +752,8 @@ mod tests {
 
     #[test]
     fn real_stat_sources_never_panic() {
-        let mut src = WinSources { manager: None };
+        let (_, media) = watch::channel(None);
+        let mut src = WinSources { media };
         let cpu = src.cpu_times().unwrap();
         assert!(cpu.kernel >= cpu.idle);
         assert!(src.memory_load().unwrap() <= 100);
@@ -638,17 +764,13 @@ mod tests {
     #[ignore = "reads the real media session; run by hand"]
     fn real_media_timing() {
         let _apartment = MediaApartment::initialize().unwrap();
-        let manager = SessionManager::RequestAsync()
-            .and_then(|request| request.join())
-            .expect("could not initialize the media session manager");
-        let mut src = WinSources {
-            manager: Some(manager.clone()),
-        };
+        let manager =
+            request_session_manager().expect("could not initialize the media session manager");
         let mut samples = [Duration::ZERO; 20];
         let mut found = false;
         for sample in &mut samples {
             let start = Instant::now();
-            found |= src.media().is_some();
+            found |= read_media(manager.GetCurrentSession()).is_some();
             *sample = start.elapsed();
         }
         if !found {
