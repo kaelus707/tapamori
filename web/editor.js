@@ -240,12 +240,13 @@ async function save() {
   saving = true;
   renderTop();
   const sent = edits;
+  const secrets = sentSecrets();
   const { status, data } = await api("PUT", "/api/editor/config", { rev, config: cfg });
   saving = false;
   if (status === 200) {
     rev = data.rev;
     dirty = edits !== sent;
-    settleSecrets(cfg);
+    settleSecrets(secrets);
     // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
     const notes = [data.warning, data.restart && "Restart Tapamori to use the new port"].filter(Boolean);
     showBar(notes.join(" "), data.warning ? "error" : "info");
@@ -278,17 +279,24 @@ function render() {
   renderIntegrations();
 }
 
-/** After a 200: the file now holds what was sent, so the fields show it as set, never the text. */
-function settleSecrets(c) {
-  for (const s of [c.obs, c.adguard]) {
-    if (!s) continue;
-    s.password_set = s.clear_password ? false : (s.password ? true : s.password_set);
-    s.password = null;
-    s.clear_password = false;
+/** The password intents a save sends, so its 200 settles only those. */
+function sentSecrets() {
+  return SECTIONS.filter(([key]) => cfg[key])
+    .map(([key, id]) => ({ key, id, s: cfg[key], password: cfg[key].password, clear: cfg[key].clear_password }));
+}
+
+/** After a 200: the file now holds what was sent, so the fields show it as set, never the text.
+ *  A password typed or a Clear changed during the save is newer and stays to be sent. */
+function settleSecrets(sent) {
+  for (const { key, id, s, password, clear } of sent) {
+    s.password_set = clear ? false : (password ? true : s.password_set);
+    if (s.password === password) {
+      s.password = null;
+      if (cfg[key] === s) $(id + "-pw").value = ""; // the field may belong to a section switched on anew
+    }
+    if (s.clear_password === clear) s.clear_password = false;
   }
   stash = {}; // a stashed section no longer matches the file
-  $("obs-pw").value = "";
-  $("ag-pw").value = "";
   renderIntegrations();
 }
 
