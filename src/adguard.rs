@@ -53,18 +53,21 @@ impl fmt::Display for AdguardError {
 pub struct Timing {
     pub poll: Duration,
     pub timeout: Duration,
+    pub connect: Duration,
 }
 
 impl Timing {
     pub const REAL: Self = Self {
         poll: Duration::from_secs(5),
         timeout: Duration::from_secs(3),
+        connect: Duration::from_secs(1),
     };
 
     #[cfg(test)]
     pub const FAST: Self = Self {
         poll: Duration::from_millis(200),
         timeout: Duration::from_millis(300),
+        connect: Duration::from_millis(100),
     };
 }
 
@@ -291,6 +294,8 @@ fn agent(t: &Timing) -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .timeout_global(Some(t.timeout))
+            // Windows retries a refused connect for ~2 s; without its own limit the global deadline wins.
+            .timeout_connect(Some(t.connect))
             .max_redirects(0)
             .proxy(None)
             .http_status_as_error(false)
@@ -303,6 +308,9 @@ fn ok_response(
 ) -> Result<Response<ureq::Body>, AdguardError> {
     // Avoid exposing request details or server-supplied response text.
     let response = response.map_err(|error| match error {
+        ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound => AdguardError::Unreachable("HTTP connect failed".into()),
         ureq::Error::Timeout(_) => AdguardError::Timeout,
         ureq::Error::Io(error) => {
             AdguardError::Unreachable(format!("HTTP I/O error ({:?})", error.kind()))
@@ -699,18 +707,30 @@ mod tests {
     async fn unreachable_is_error() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let accept = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+        let handle = spawn_with(Timing::FAST);
+        handle.configure(Some(settings(&base, "pw")));
+        let result = handle.toggle(None).await;
+        accept.abort();
+        assert!(matches!(result, Err(AdguardError::Unreachable(_))), "{result:?}");
+        assert_eq!(handle.current(), None);
+    }
+
+    #[tokio::test]
+    async fn refused_connect_is_unreachable() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
         let handle = spawn_with(Timing::FAST);
         handle.configure(Some(settings(&base, "pw")));
-        let result = time::timeout(Duration::from_secs(1), handle.toggle(None))
-            .await
-            .unwrap();
-        // A refused loopback connect on Windows can outlast the FAST timeout.
-        assert!(matches!(
-            result,
-            Err(AdguardError::Timeout | AdguardError::Unreachable(_))
-        ));
-        assert_eq!(handle.current(), None);
+        let start = std::time::Instant::now();
+        let result = handle.toggle(None).await;
+        assert!(matches!(result, Err(AdguardError::Unreachable(_))), "{result:?}");
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[tokio::test]
@@ -723,10 +743,7 @@ mod tests {
         let result = time::timeout(Duration::from_secs(1), handle.toggle(None))
             .await
             .unwrap();
-        assert!(matches!(
-            result,
-            Err(AdguardError::Timeout | AdguardError::Unreachable(_))
-        ));
+        assert_eq!(result, Err(AdguardError::Timeout));
         assert_eq!(handle.current(), None);
     }
 
@@ -755,6 +772,7 @@ mod tests {
         let handle = spawn_with(Timing {
             poll: Duration::from_secs(60),
             timeout: Duration::from_secs(2),
+            connect: Duration::from_millis(100),
         });
         handle.configure(Some(settings(&fake.url, "pw")));
         wait_for_protection(&handle, true).await;
