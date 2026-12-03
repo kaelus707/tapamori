@@ -267,9 +267,12 @@ fn apply_event(state: &mut ObsState, d: &Value) -> bool {
         Some("CurrentProgramSceneChanged") => data["sceneName"]
             .as_str()
             .is_some_and(|name| replace_if_changed(&mut state.scene, Some(name.to_owned()))),
-        Some("RecordStateChanged") => data["outputActive"]
-            .as_bool()
-            .is_some_and(|active| replace_if_changed(&mut state.recording, active)),
+        // Paused reports outputActive false, yet GetRecordStatus and ToggleRecord treat it as recording.
+        Some("RecordStateChanged") => match data["outputState"].as_str() {
+            Some("OBS_WEBSOCKET_OUTPUT_PAUSED" | "OBS_WEBSOCKET_OUTPUT_RESUMED") => Some(true),
+            _ => data["outputActive"].as_bool(),
+        }
+        .is_some_and(|active| replace_if_changed(&mut state.recording, active)),
         Some("StreamStateChanged") => data["outputActive"]
             .as_bool()
             .is_some_and(|active| replace_if_changed(&mut state.streaming, active)),
@@ -1065,6 +1068,22 @@ mod tests {
             &mut state,
             &json!({"eventType": "ExitStarted"})
         ));
+    }
+
+    #[test]
+    fn paused_recording_stays_on() {
+        let record = |active: bool, output_state: &str| {
+            json!({"eventType": "RecordStateChanged",
+                   "eventData": {"outputActive": active, "outputState": output_state}})
+        };
+        let mut state = ObsState::default();
+        assert!(apply_event(&mut state, &record(true, "OBS_WEBSOCKET_OUTPUT_STARTED")));
+        // OBS reports outputActive false while paused, but ToggleRecord still stops it.
+        assert!(!apply_event(&mut state, &record(false, "OBS_WEBSOCKET_OUTPUT_PAUSED")));
+        assert!(!apply_event(&mut state, &record(false, "OBS_WEBSOCKET_OUTPUT_RESUMED")));
+        assert!(state.recording);
+        assert!(apply_event(&mut state, &record(false, "OBS_WEBSOCKET_OUTPUT_STOPPED")));
+        assert!(!state.recording);
     }
 
     #[test]
