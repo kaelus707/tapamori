@@ -191,6 +191,7 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.icon-img { width: var(--icon, 40px); height: var(--icon, 40px); object-fit: contain; display: block; flex: none; }
 .icon.is-text { font-size: calc(var(--icon, 40px) * .6); letter-spacing: -.01em; }
 .label {
   max-width: 100%;
@@ -245,6 +246,7 @@ body {
   touch-action: pan-y; /* vertical swipes still scroll the deck; app.js only takes horizontal drags and taps */
 }
 .slider .icon { font-size: calc(var(--icon, 40px) * .75); }
+.slider .icon-img { width: calc(var(--icon, 40px) * .75); height: calc(var(--icon, 40px) * .75); }
 .slider .label { margin: 0 0 0 14px; text-align: left; -webkit-line-clamp: 1; }
 .slider > .pct {
   flex: none;

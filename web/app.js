@@ -51,6 +51,7 @@ var returnPage = null, autoPage = null; // page names: where a profile switch ca
 var livePending = null; // a live page this deck does not have yet (another client edited it); applied when a deck with it arrives
 var livePage;         // last live `page` of this socket; undefined until its first message
 var swipe = null;     // the one swipe candidate: { pointerId, x0, y0 }
+var images = {};      // key image path (name?v=version) -> { src: blob URL | null, p: Promise }
 
 function show(view) {
   deck.hidden = view !== 'deck';
@@ -245,7 +246,7 @@ function validDeck(d) {
       return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && Array.isArray(p.buttons) &&
         p.buttons.every(function (b) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
-            typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) &&
+            typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.kind !== 'page' || (Number.isInteger(b.page) && b.page >= 0 && b.page < d.pages.length));
         });
     });
@@ -253,6 +254,7 @@ function validDeck(d) {
 
 function unpair() {
   stopHold();
+  pruneImages([]);
   setToken(null);
   show('pair');
 }
@@ -275,6 +277,7 @@ function render(d) {
     b.addEventListener('click', function () { showPage(n, true); });
     pagesNav.appendChild(b);
   });
+  pruneImages(pages);
   show('deck');
   current = i; // the same page redrawn: no slide
   showPage(i, false);
@@ -374,8 +377,67 @@ function face(el, b) {
   el.label = b.label;
   if (b.color) el.style.setProperty('--accent', b.color);
   // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
-  if (b.icon) span(el, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon).setAttribute('aria-hidden', 'true');
+  var ic = null;
+  if (b.icon) {
+    ic = span(el, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon);
+    ic.setAttribute('aria-hidden', 'true');
+  }
+  if (b.image) {
+    var cached = images[b.image];
+    if (cached && cached.src) {
+      var im = imgEl(cached.src);
+      if (ic) el.replaceChild(im, ic); else el.appendChild(im);
+    } else {
+      // The icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
+      loadImage(b.image).then(function (src) {
+        if (!src || !el.isConnected) return;
+        var im = imgEl(src);
+        if (ic && ic.parentNode === el) el.replaceChild(im, ic); else if (!el.querySelector('.icon-img')) el.insertBefore(im, el.firstChild);
+      });
+    }
+  }
   span(el, 'label', b.label);
+}
+
+function imgEl(src) {
+  var im = document.createElement('img');
+  im.className = 'icon icon-img';
+  im.alt = '';
+  im.setAttribute('aria-hidden', 'true');
+  im.src = src;
+  return im;
+}
+
+// Resolves to a blob URL, or null on any failure (the entry is dropped, so the next render retries).
+function loadImage(path) {
+  var e = images[path];
+  if (e) return e.p;
+  e = images[path] = { src: null };
+  var sid = session, sent = token;
+  e.p = (async function () {
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, FETCH_MS);
+    var src = null;
+    try {
+      var res = await fetch('/api/image/' + path, { headers: { Authorization: 'Bearer ' + sent }, cache: 'no-store', signal: ctl.signal });
+      if (res.status === 200) src = URL.createObjectURL(await res.blob());
+    } catch (x) { /* timeout or offline: the icon stays */ } finally { clearTimeout(timer); }
+    if (src && (sid !== session || images[path] !== e)) { URL.revokeObjectURL(src); src = null; } // old session or pruned meanwhile
+    if (src) e.src = src; else if (images[path] === e) delete images[path];
+    return src;
+  })();
+  return e.p;
+}
+
+// Frees every image no key of `pages` uses any more.
+function pruneImages(pages) {
+  var used = {};
+  pages.forEach(function (p) { p.buttons.forEach(function (b) { if (b.image) used[b.image] = true; }); });
+  Object.keys(images).forEach(function (k) {
+    if (used[k]) return;
+    if (images[k].src) URL.revokeObjectURL(images[k].src);
+    delete images[k];
+  });
 }
 
 function makeKey(b) {
