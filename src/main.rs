@@ -14,6 +14,7 @@ mod obs;
 mod pairing;
 mod server;
 mod tray;
+mod update;
 
 use std::{
     fs,
