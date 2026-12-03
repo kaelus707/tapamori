@@ -133,9 +133,10 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         logln!("{warning}");
     }
 
-    let (live_tx, live_rx) = tokio::sync::watch::channel(audio::LiveState::default());
+    // The poller stops when no receiver is left, so main keeps one for its whole run.
+    let (live_tx, _live_keepalive) = tokio::sync::watch::channel(audio::LiveState::default());
     let wants = Arc::new(audio::Wants::default());
-    audio::spawn_poller(live_tx, wants.clone());
+    audio::spawn_poller(live_tx.clone(), wants.clone());
     // Scoped: the guard borrows the runtime, which `shutdown_background` consumes at the end.
     let (obs, adguard) = {
         let _rt = runtime.enter();
@@ -149,7 +150,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         last_error: Mutex::new(last_error),
         port,
         config_port,
-        live: live_rx,
+        live: live_tx,
         editor_secret: editor_secret(),
         images_dir: dir.join("images"),
         obs,

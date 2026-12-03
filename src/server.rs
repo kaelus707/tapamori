@@ -10,7 +10,7 @@ use axum::{
     body::Bytes,
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
-        rejection::JsonRejection,
+        rejection::{BytesRejection, JsonRejection},
         ConnectInfo, DefaultBodyLimit, FromRequest, Path as UrlPath, Request, State,
     },
     http::{header, HeaderMap, Method, StatusCode},
@@ -41,7 +41,7 @@ pub struct AppState {
     pub port: u16,
     /// `port` from the TOML at startup; differs from `port` when it is 0 and the OS picked one.
     pub config_port: u16,
-    pub live: tokio::sync::watch::Receiver<crate::audio::LiveState>,
+    pub live: tokio::sync::watch::Sender<crate::audio::LiveState>,
     /// New at every start; only the `/edit` page carries it, and `/api/editor/*` requires it.
     pub editor_secret: String,
     pub images_dir: PathBuf,
@@ -206,6 +206,16 @@ fn deck_revision(deck: &Deck, images_dir: &Path) -> String {
     revision_with(deck, &image_refs(deck, images_dir))
 }
 
+/// Publishes a reloaded deck; a changed one also wakes the live sockets so they resend the profile page.
+fn replace_deck(st: &AppState, deck: &mut Deck, new: Deck) {
+    let changed = *deck != new;
+    *deck = new;
+    sync_integrations(st, deck);
+    if changed {
+        st.live.send_modify(|_| {});
+    }
+}
+
 async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
     if !authorized(&st, &headers) {
         return err(StatusCode::UNAUTHORIZED, "Not paired");
@@ -217,8 +227,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         .and_then(|src| config::parse(&src));
     let error = match loaded {
         Ok(new) => {
-            *deck = new;
-            sync_integrations(&st, &deck);
+            replace_deck(&st, &mut deck, new);
             *st.last_error.lock().unwrap() = None;
             None
         }
@@ -396,7 +405,7 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
         Ok(result) => result.map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, &e)),
-        Err(e) => Err(Failure { status: StatusCode::INTERNAL_SERVER_ERROR, reply: "Action panicked".into(), log: e.to_string() }),
+        Err(_) => Err(Failure { status: StatusCode::INTERNAL_SERVER_ERROR, reply: "Action panicked".into(), log: "Action panicked".into() }),
     }
 }
 
@@ -505,8 +514,8 @@ async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Inte
     match task.await {
         Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
         Ok(Err((status, reply))) => err(status, &reply),
-        Err(e) => {
-            logln!("[press] {label} failed: {e}");
+        Err(_) => {
+            logln!("[press] {label} failed: Action panicked");
             err(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")
         }
     }
@@ -545,7 +554,7 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
     // Before the first check in the loop, so an unpair right after auth still wakes it.
     let mut paired = st.pairing.lock().unwrap().subscribe();
     let mut paired_alive = true;
-    let mut live = st.live.clone();
+    let mut live = st.live.subscribe();
     let mut obs = st.obs.subscribe();
     let mut adguard = st.adguard.subscribe();
     // A closed integration channel only switches its branch off; the socket keeps serving the rest.
@@ -605,8 +614,8 @@ struct Online {
 
 impl Drop for Online {
     fn drop(&mut self) {
-        if let Ok(mut pairing) = self.st.pairing.lock() {
-            pairing.disconnected(&self.token, pairing::unix_now());
+        if let Ok(mut p) = self.st.pairing.lock() {
+            p.disconnected(&self.token, pairing::unix_now());
         }
     }
 }
@@ -830,8 +839,7 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         }
     };
     let restart = new.port != st.config_port;
-    *deck = new;
-    sync_integrations(&st, &deck);
+    replace_deck(&st, &mut deck, new);
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
     Json(json!({ "rev": fnv_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
@@ -865,7 +873,12 @@ async fn editor_get_image(State(st): State<Shared>, UrlPath(name): UrlPath<Strin
     image_response(&st.images_dir, &name, "no-store")
 }
 
-async fn editor_upload_image(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+async fn editor_upload_image(State(st): State<Shared>, headers: HeaderMap, body: Result<Bytes, BytesRejection>) -> Response {
+    let body = match body {
+        Ok(body) => body,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return err(StatusCode::PAYLOAD_TOO_LARGE, "Use an image of at most 1 MB"),
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e.body_text()),
+    };
     let original = headers.get("x-file-name").and_then(|v| v.to_str().ok()).unwrap_or("image");
     // Under the deck lock, so a delete cannot race a save that starts using the image.
     let _deck = st.deck.lock().unwrap();
@@ -925,9 +938,9 @@ async fn editor_rename_device(State(st): State<Shared>, UrlPath(id): UrlPath<Str
     let Some(label) = label else {
         return err(StatusCode::BAD_REQUEST, "Use 1 to 32 characters without control characters.");
     };
-    let mut pairing = st.pairing.lock().unwrap();
-    match pairing.rename(&id, label) {
-        Change::Done => match pairing.devices().into_iter().find(|d| d.id == id) {
+    let mut p = st.pairing.lock().unwrap();
+    match p.rename(&id, label) {
+        Change::Done => match p.devices().into_iter().find(|d| d.id == id) {
             Some(device) => Json(device).into_response(),
             None => change_response(Change::NotFound),
         },
@@ -953,6 +966,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/image/{name}", get(editor_get_image).delete(editor_delete_image))
         .route("/devices", get(editor_list_devices))
         .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
+        .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND })
         .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
     Router::new()
         .route("/", get(|| async { asset("text/html; charset=utf-8", include_bytes!("../web/index.html")) }))
@@ -994,6 +1008,8 @@ mod tests {
         calls: Arc<Mutex<Vec<Action>>>,
         cfg: PathBuf,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
+        // Keeps `send` working before any socket subscribes.
+        _live_rx: tokio::sync::watch::Receiver<crate::audio::LiveState>,
         obs: obs::TestObs,
     }
 
@@ -1014,7 +1030,7 @@ mod tests {
             rec.lock().unwrap().push(a.clone());
             outcome(a)
         });
-        let (live_tx, live) = tokio::sync::watch::channel(crate::audio::LiveState::default());
+        let (live_tx, live_rx) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
@@ -1025,7 +1041,7 @@ mod tests {
             pairing: Mutex::new(pairing),
             runner,
             last_error: Mutex::new(None),
-            live,
+            live: live_tx.clone(),
             editor_secret: crate::pairing::random_hex(),
             images_dir: dir.join("images"),
             obs,
@@ -1035,7 +1051,7 @@ mod tests {
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, cfg, live_tx, obs: test_obs }
+        Fx { app, state, calls, cfg, live_tx, _live_rx: live_rx, obs: test_obs }
     }
 
     fn fx() -> Fx {
@@ -1129,7 +1145,7 @@ mod tests {
             last_error: Mutex::new(None),
             port: 7878,
             config_port: 7878,
-            live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
+            live: tokio::sync::watch::channel(crate::audio::LiveState::default()).0,
             editor_secret: crate::pairing::random_hex(),
             images_dir: f.cfg.with_file_name("images"),
             obs: f.state.obs.clone(),
@@ -3233,5 +3249,81 @@ mod tests {
         assert!(saved.contains("[[page.button.steps]]"), "{saved}");
         let again = get_config(&f).await;
         assert_eq!(again["config"]["pages"][0]["buttons"][GO]["steps"], config["pages"][0]["buttons"][GO]["steps"]);
+    }
+
+    #[tokio::test]
+    async fn editor_api_unknown_method_is_404() {
+        let f = fx();
+        for (m, uri) in [("OPTIONS", "/api/editor/config"), ("PATCH", "/api/editor/config"), ("POST", "/api/editor/devices")] {
+            let (s, _, body) = send_raw(&f, LOCAL, editor_req(&f, m, uri, None)).await;
+            assert_eq!((s, body.len()), (StatusCode::NOT_FOUND, 0), "{m} {uri}");
+            let mut bare = editor_req(&f, m, uri, None);
+            bare.headers_mut().remove("x-tapamori-editor");
+            let (s, _, body) = send_raw(&f, LOCAL, bare).await;
+            assert_eq!((s, body.len()), (StatusCode::NOT_FOUND, 0), "{m} {uri} without secret");
+        }
+        let (s, _, _) = send_raw(&f, LOCAL, editor_req(&f, "HEAD", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn image_too_large_is_json() {
+        let f = fx();
+        let (s, _, body) = send_raw(&f, LOCAL, upload_req(&f, "big.png", vec![0; crate::images::MAX_IMAGE_BYTES + 1])).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(String::from_utf8(body).unwrap(), r#"{"error":"Use an image of at most 1 MB"}"#);
+    }
+
+    #[tokio::test]
+    async fn image_save_failure_is_500() {
+        let f = fx();
+        std::fs::write(&f.state.images_dir, b"file").unwrap();
+        let (s, v, _, _) = send(&f, LOCAL, upload_req(&f, "a.png", png(b"a"))).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(v["error"].as_str().unwrap().starts_with("Could not save image: "), "{v}");
+    }
+
+    #[tokio::test]
+    async fn deck_change_resends_profile_page() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        f.live_tx.send(foreground(Some("game.exe"))).unwrap();
+        // The foreground switch maps to no page, so nothing is sent; the next message is the proof.
+        let got = get_config(&f).await;
+        let mut config = got["config"].clone();
+        let pages = config["pages"].as_array().unwrap();
+        assert!(pages.len() >= 2, "default deck needs a second page");
+        let name = pages[1]["name"].clone();
+        config["pages"][1]["apps"] = json!(["game.exe"]);
+        let (s, v) = put_config(&f, &got["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), next_msg(&mut ws)).await.expect("no resend after deck change");
+        assert_eq!(live_json(msg)["page"], name);
+    }
+
+    #[tokio::test]
+    async fn rename_save_failure_is_500() {
+        let f = fx();
+        pair(&f).await;
+        let id = device_id(&f, "Device").await;
+        let state_file = f.cfg.with_file_name("state.json");
+        std::fs::remove_file(&state_file).unwrap();
+        std::fs::create_dir(&state_file).unwrap();
+        let uri = format!("/api/editor/devices/{id}");
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "PATCH", &uri, Some(r#"{"label":"New"}"#))).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(v["error"].as_str().unwrap().starts_with("Could not save: "), "{v}");
+        assert_eq!(list_devices(&f).await.0[0]["label"], "Device");
+    }
+
+    #[test]
+    fn byte_range_rejects_malformed() {
+        for h in ["bytes=a-b", "bytes=", "bytes=-", "bytes=99999999999999999999-", ""] {
+            assert_eq!(byte_range(Some(h), 100), Ok(None), "{h:?}");
+        }
+        assert_eq!(byte_range(Some("bytes=0-"), 0), Err(()));
     }
 }
