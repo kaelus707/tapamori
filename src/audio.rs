@@ -63,7 +63,6 @@ pub fn set_volume(level: u8) -> Result<(), String> {
     result.map_err(|error| format!("could not set volume: {error}"))
 }
 
-#[allow(dead_code)]
 pub fn spawn_poller(tx: watch::Sender<LiveState>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let apartment = MediaApartment::initialize();

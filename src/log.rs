@@ -29,7 +29,6 @@ pub fn init(path: &Path) {
         .map(|file| Sink { file, path: path.to_path_buf(), written: 0 });
 }
 
-#[allow(dead_code)]
 pub fn path() -> Option<PathBuf> {
     slot().lock().ok()?.as_ref().map(|s| s.path.clone())
 }

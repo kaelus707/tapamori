@@ -1,7 +1,4 @@
-use qrcode::{
-    render::{svg, unicode::Dense1x2},
-    QrCode,
-};
+use qrcode::{render::svg, QrCode};
 use std::{
     collections::HashSet,
     net::{IpAddr, Ipv4Addr},
@@ -61,16 +58,6 @@ fn ranked_lan_urls(mut interfaces: Vec<(Ipv4Addr, String)>, port: u16) -> Vec<St
         .collect()
 }
 
-pub fn qr_text(url: &str) -> String {
-    QrCode::new(url)
-        .expect("LAN URL fits in a QR code")
-        .render::<Dense1x2>()
-        // Use the light console foreground for the quiet zone.
-        .dark_color(Dense1x2::Light)
-        .light_color(Dense1x2::Dark)
-        .build()
-}
-
 /// Inline SVG (no XML prolog) with black modules on white for reliable scanning.
 pub fn qr_svg(url: &str) -> String {
     let svg = QrCode::new(url)
@@ -81,39 +68,9 @@ pub fn qr_svg(url: &str) -> String {
     svg[svg.find("<svg").unwrap_or(0)..].to_owned()
 }
 
-#[cfg(windows)]
-pub fn read_key() -> char {
-    extern "C" {
-        fn _getch() -> i32;
-    }
-
-    // _getch reads one console keystroke without waiting for Enter or echoing it.
-    match unsafe { _getch() } {
-        -1 => '\0',
-        0 | 0xe0 => {
-            // Extended keys have a second scan-code byte.
-            unsafe { _getch() };
-            char::REPLACEMENT_CHARACTER
-        }
-        key => char::from(key as u8),
-    }
-}
-
-pub fn wait_for_enter() {
-    println!("Press Enter to exit.");
-    let _ = std::io::stdin().read_line(&mut String::new());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn qr_text_is_square_block_art() {
-        let q = qr_text("http://192.168.1.20:7878");
-        assert!(q.lines().count() > 10);
-        assert!(q.contains('\u{2588}') || q.contains('\u{2580}') || q.contains('\u{2584}'));
-    }
 
     #[test]
     fn qr_svg_is_inline_svg() {

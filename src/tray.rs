@@ -74,7 +74,6 @@ impl Command {
     }
 }
 
-#[allow(dead_code)]
 pub fn run(
     tooltip: &str,
     autostart_checked: &dyn Fn() -> bool,
@@ -372,7 +371,6 @@ fn popup_menu(hwnd: HWND, autostart_checked: bool) -> Option<Command> {
     selection.ok().flatten()
 }
 
-#[allow(dead_code)]
 pub fn confirm(text: &str) -> bool {
     let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
@@ -385,7 +383,6 @@ pub fn confirm(text: &str) -> bool {
     }
 }
 
-#[allow(dead_code)]
 pub fn error_box(text: &str) {
     let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
@@ -398,12 +395,22 @@ pub fn error_box(text: &str) {
     };
 }
 
-#[allow(dead_code)]
 pub fn open(target: &str) -> bool {
-    if target.contains('\0') {
+    shell_open(target, None)
+}
+
+/// Opens `program` with `arg` as one quoted argument.
+pub fn open_with(program: &str, arg: &str) -> bool {
+    shell_open(program, Some(&format!("\"{arg}\"")))
+}
+
+fn shell_open(file: &str, parameters: Option<&str>) -> bool {
+    if file.contains('\0') || parameters.is_some_and(|p| p.contains('\0')) {
         return false;
     }
-    let target: Vec<u16> = target.encode_utf16().chain([0]).collect();
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let file = wide(file);
+    let parameters = parameters.map(wide);
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     if com.is_err() && com != RPC_E_CHANGED_MODE {
         return false;
@@ -412,8 +419,10 @@ pub fn open(target: &str) -> bool {
         ShellExecuteW(
             None,
             w!("open"),
-            PCWSTR(target.as_ptr()),
-            PCWSTR::null(),
+            PCWSTR(file.as_ptr()),
+            parameters
+                .as_ref()
+                .map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr())),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )

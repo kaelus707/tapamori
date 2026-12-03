@@ -29,7 +29,6 @@ pub fn matches(existing: &str, exe: &Path) -> bool {
         .is_some_and(|exe| existing.to_lowercase() == exe.to_lowercase())
 }
 
-#[allow(dead_code)]
 pub fn is_enabled(exe: &Path) -> bool {
     RunKey::open(KEY_QUERY_VALUE)
         .ok()
@@ -37,7 +36,6 @@ pub fn is_enabled(exe: &Path) -> bool {
         .is_some_and(|existing| matches(&existing, exe))
 }
 
-#[allow(dead_code)]
 pub fn set_enabled(exe: &Path, on: bool) -> Result<(), String> {
     if on {
         if exe.to_str().is_none() {

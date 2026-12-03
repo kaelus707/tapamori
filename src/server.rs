@@ -1,6 +1,6 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::config::{self, Action, Deck};
-use crate::console::{lan_urls, qr_svg};
+use crate::lan::{lan_urls, qr_svg};
 use crate::pairing::{PairResult, Pairing};
 use axum::{
     extract::{

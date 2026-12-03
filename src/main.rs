@@ -1,18 +1,20 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 #[macro_use]
 mod log;
 mod actions;
 mod audio;
 mod autostart;
 mod config;
-mod console;
 mod keys;
+mod lan;
 mod pairing;
 mod server;
 mod tray;
 
 use std::{
     fs,
-    io::{ErrorKind, IsTerminal},
+    io::ErrorKind,
     net::SocketAddr,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -21,40 +23,40 @@ use std::{
 };
 
 use config::{parse, Deck, DEFAULT_TOML};
-use console::{lan_urls, qr_text, read_key, wait_for_enter};
+use lan::lan_urls;
 use pairing::Pairing;
 use server::{router, AppState};
 use tokio::net::TcpListener;
+use tray::Command;
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let (dir, _instance_lock) = match locate_and_lock() {
+fn main() -> ExitCode {
+    let (exe, dir, _instance_lock) = match locate_and_lock() {
         Ok(instance) => instance,
-        Err(error) => return startup_failed(&error),
+        Err(error) => {
+            tray::error_box(&error);
+            return ExitCode::FAILURE;
+        }
     };
     log::init(&dir.join("tapamori.log"));
-    if let Err(error) = start(&dir).await {
+    if let Err(error) = start(&exe, &dir) {
         logln!("[startup] {error}");
-        return startup_failed(&error);
+        tray::error_box(&error);
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-fn startup_failed(error: &str) -> ExitCode {
-    eprintln!("{error}");
-    wait_for_enter();
-    ExitCode::FAILURE
-}
-
-fn locate_and_lock() -> Result<(PathBuf, fs::File), String> {
+/// Returns the uncanonicalized exe path (canonicalize would put a `\\?\` path in the Run key).
+fn locate_and_lock() -> Result<(PathBuf, PathBuf, fs::File), String> {
     let exe = std::env::current_exe()
         .map_err(|error| format!("Could not locate tapamori.exe: {error}"))?;
     let dir = exe
         .parent()
-        .ok_or("Could not locate the folder containing tapamori.exe.")?;
-    let lock = open_instance_lock(dir)?;
-    Ok((dir.to_path_buf(), lock))
+        .ok_or("Could not locate the folder containing tapamori.exe.")?
+        .to_path_buf();
+    let lock = open_instance_lock(&dir)?;
+    Ok((exe, dir, lock))
 }
 
 fn open_instance_lock(dir: &Path) -> Result<fs::File, String> {
@@ -74,7 +76,8 @@ fn open_instance_lock(dir: &Path) -> Result<fs::File, String> {
         })
 }
 
-async fn start(dir: &Path) -> Result<(), String> {
+/// Starts the server and runs the tray until Quit.
+fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     let config_path = dir.join("tapamori.toml");
 
     let source = match fs::read_to_string(&config_path) {
@@ -108,9 +111,13 @@ async fn start(dir: &Path) -> Result<(), String> {
         }
     };
 
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("Could not start the async runtime: {error}"))?;
     let port = deck.port;
-    let listener = TcpListener::bind(("0.0.0.0", port))
-        .await
+    let listener = runtime
+        .block_on(TcpListener::bind(("0.0.0.0", port)))
         .map_err(|error| match error.kind() {
             ErrorKind::AddrInUse => format!(
                 "Port {port} is already in use. Is Tapamori already running? You can change \"port\" in tapamori.toml."
@@ -128,8 +135,8 @@ async fn start(dir: &Path) -> Result<(), String> {
         logln!("{warning}");
     }
 
-    // Sender stays alive for the server's lifetime; Task 8 hands it to the audio poller.
-    let (_live_tx, live_rx) = tokio::sync::watch::channel(audio::LiveState::default());
+    let (live_tx, live_rx) = tokio::sync::watch::channel(audio::LiveState::default());
+    audio::spawn_poller(live_tx);
     let state = Arc::new(AppState {
         config_path,
         deck: Mutex::new(deck),
@@ -140,56 +147,66 @@ async fn start(dir: &Path) -> Result<(), String> {
         live: live_rx,
     });
 
-    println!("Tapamori v{}", env!("CARGO_PKG_VERSION"));
-    let urls = lan_urls(port);
-    for url in &urls {
-        println!("{url}");
-    }
-    if let Some(url) = urls.first() {
-        println!("{}", qr_text(url));
-    } else {
-        println!("No network found. Connect this PC to your local network.");
-    }
-    println!("Pairing code: {}", state.pairing.lock().unwrap().code());
-    println!("Press N for a new pairing code");
-
-    if std::io::stdin().is_terminal() {
-        let keyboard_state = Arc::clone(&state);
-        std::thread::spawn(move || pairing_keys(&keyboard_state));
-    }
-
-    axum::serve(
-        listener,
-        router(state).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .map_err(|error| format!("Could not serve Tapamori: {error}"))
-}
-
-fn pairing_keys(state: &AppState) {
-    loop {
-        match read_key() {
-            'n' | 'N' => {}
-            '\0' => return,
-            _ => continue,
+    let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>();
+    runtime.spawn(async move {
+        if let Err(error) = axum::serve(listener, app).await {
+            logln!("[server] Could not serve Tapamori: {error}");
         }
+    });
 
-        println!("Generate a new code and unpair all devices? (Y/N)");
-        match read_key() {
-            'y' | 'Y' => {}
-            '\0' => return,
-            _ => {
-                println!("Cancelled");
-                continue;
+    let connect_url = format!("http://127.0.0.1:{port}/connect");
+    if !state.pairing.lock().unwrap().has_devices() {
+        tray::open(&connect_url);
+    }
+
+    let tooltip = match lan_urls(port).first() {
+        Some(url) => format!("Tapamori – {url}"),
+        None => "Tapamori".to_owned(),
+    };
+    let result = tray::run(&tooltip, &|| autostart::is_enabled(exe), &mut |command| {
+        match command {
+            Command::ShowConnect => {
+                tray::open(&connect_url);
             }
+            Command::NewCode => {
+                if !tray::confirm("Generate a new code and unpair all devices?") {
+                    return;
+                }
+                let result = state.pairing.lock().unwrap().new_code();
+                match result {
+                    Ok(()) => {
+                        tray::open(&connect_url);
+                    }
+                    Err(error) => {
+                        let error = format!("Could not generate a new pairing code: {error}");
+                        logln!("[pairing] {error}");
+                        tray::error_box(&error);
+                    }
+                }
+            }
+            Command::EditButtons => {
+                let path = state.config_path.to_string_lossy();
+                if !tray::open(&path) {
+                    tray::open_with("notepad.exe", &path);
+                }
+            }
+            Command::OpenLog => {
+                if let Some(path) = log::path() {
+                    tray::open(&path.to_string_lossy());
+                }
+            }
+            Command::ToggleAutostart => {
+                if let Err(error) = autostart::set_enabled(exe, !autostart::is_enabled(exe)) {
+                    logln!("[autostart] {error}");
+                    tray::error_box(&error);
+                }
+            }
+            Command::Quit => {}
         }
-
-        let mut pairing = state.pairing.lock().unwrap();
-        match pairing.new_code() {
-            Ok(()) => println!("Pairing code: {}", pairing.code()),
-            Err(error) => logln!("Could not generate a new pairing code: {error}"),
-        }
-    }
+    });
+    // Exit without waiting for in-flight connections or key presses.
+    runtime.shutdown_background();
+    result.map_err(|error| format!("Could not start the Tapamori tray icon: {error}"))
 }
 
 #[cfg(test)]
