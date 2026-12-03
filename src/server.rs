@@ -144,7 +144,7 @@ struct PairReq {
 }
 
 async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(req): Json<PairReq>) -> Response {
-    let result = st.pairing.lock().unwrap().try_pair(&req.code, Instant::now());
+    let result = st.pairing.lock().unwrap().try_pair(&req.code, Instant::now(), "Device", crate::pairing::unix_now());
     match result {
         PairResult::Ok(token) => Json(json!({ "token": token })).into_response(),
         PairResult::WrongCode => {
