@@ -88,7 +88,7 @@ impl Timing {
         backoff_max: Duration::from_millis(200),
         auth_retry: Duration::from_secs(1),
         ping_every: Duration::from_millis(100),
-        dead_after: Duration::from_millis(400),
+        dead_after: Duration::from_millis(600),
     };
 }
 
@@ -349,7 +349,7 @@ impl Worker {
                 Ok(Ok((mut socket, secrets))) => {
                     backoff = self.timing.backoff_min;
                     logged_failure = false;
-                    logln!("[obs] connected to {}", redact(&settings.url, &secrets));
+                    logln!("[obs] connected to {}", settings.url);
                     self.state.send_replace(Some(ObsState::default()));
                     let result = tokio::select! {
                         biased;

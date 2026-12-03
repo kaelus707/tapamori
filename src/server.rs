@@ -1,8 +1,10 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
+use crate::adguard::{self, AdguardError};
 use crate::audio::LiveState;
 use crate::config::{self, Action, Deck, EditConfig};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
+use crate::obs::{self, ObsCommand, ObsError};
 use crate::pairing::{PairResult, Pairing};
 use axum::{
     body::Bytes,
@@ -43,6 +45,22 @@ pub struct AppState {
     /// New at every start; only the `/edit` page carries it, and `/api/editor/*` requires it.
     pub editor_secret: String,
     pub images_dir: PathBuf,
+    pub obs: obs::ObsHandle,
+    pub adguard: adguard::AdguardHandle,
+}
+
+/// Hands the deck's `[obs]` and `[adguard]` to the handles; equal settings keep the connection,
+/// so a password change reconnects even though the deck `rev` ignores it.
+pub fn sync_integrations(st: &AppState, deck: &Deck) {
+    st.obs.configure(deck.obs.as_ref().map(|o| obs::ObsSettings {
+        url: o.url.clone(),
+        password: o.password.clone(),
+        inputs: deck.obs_inputs(),
+    }));
+    st.adguard.configure(deck.adguard.as_ref().map(|a| adguard::AdguardSettings {
+        base: a.url.clone(),
+        auth: adguard::auth_header(a.username.as_deref(), a.password.as_deref()),
+    }));
 }
 
 type Shared = Arc<AppState>;
@@ -138,6 +156,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
     let error = match loaded {
         Ok(new) => {
             *deck = new;
+            sync_integrations(&st, &deck);
             *st.last_error.lock().unwrap() = None;
             None
         }
@@ -168,11 +187,19 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::VolumeDown => Some("volume_down"),
                         Action::Volume { .. } => Some("volume"),
                         Action::Page { .. } => Some("page"),
+                        Action::ObsScene { .. } => Some("obs_scene"),
+                        Action::ObsRecord => Some("obs_record"),
+                        Action::ObsStream => Some("obs_stream"),
+                        Action::ObsMute { .. } => Some("obs_mute"),
+                        Action::AdguardProtection => Some("adguard_protection"),
                         _ => None,
                     };
                     let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
-                    if let Action::Page { page } = b.action {
-                        button["page"] = json!(page);
+                    match &b.action {
+                        Action::Page { page } => button["page"] = json!(page),
+                        // The UI lights these by name from the live state.
+                        Action::ObsScene { scene: target } | Action::ObsMute { input: target } => button["target"] = json!(target),
+                        _ => {}
                     }
                     id += 1;
                     button
@@ -254,6 +281,12 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         }
     };
     logln!("[press] {label}");
+    if matches!(
+        action,
+        Action::ObsScene { .. } | Action::ObsRecord | Action::ObsStream | Action::ObsMute { .. } | Action::AdguardProtection
+    ) {
+        return press_integration(&st, &label, action).await;
+    }
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
         Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
@@ -266,6 +299,36 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             err(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")
         }
     }
+}
+
+/// OBS and AdGuard presses; each handle bounds its own wait, so nothing here adds a timeout.
+async fn press_integration(st: &AppState, label: &str, action: Action) -> Response {
+    // (status, reply, log reason); the reply is the reason except for AdGuard's own error text.
+    let fail = |status, text: &str| (status, text.to_owned(), text.to_owned());
+    let (status, reply, reason) = if let Action::AdguardProtection = action {
+        match st.adguard.toggle().await {
+            Ok(_) => return Json(json!({ "ok": true })).into_response(),
+            // Never carries a header or a URL.
+            Err(AdguardError::Unreachable(e)) => (StatusCode::SERVICE_UNAVAILABLE, "AdGuard Home is not reachable".to_owned(), e),
+            Err(AdguardError::Timeout) => fail(StatusCode::GATEWAY_TIMEOUT, "AdGuard Home did not answer in time"),
+        }
+    } else {
+        let cmd = match action {
+            Action::ObsScene { scene } => ObsCommand::SetScene(scene),
+            Action::ObsRecord => ObsCommand::ToggleRecord,
+            Action::ObsStream => ObsCommand::ToggleStream,
+            Action::ObsMute { input } => ObsCommand::ToggleMute(input),
+            _ => unreachable!("press only routes integration actions here"),
+        };
+        match st.obs.request(cmd).await {
+            Ok(()) => return Json(json!({ "ok": true })).into_response(),
+            Err(ObsError::NotConnected) => fail(StatusCode::SERVICE_UNAVAILABLE, "OBS is not connected"),
+            Err(ObsError::Failed(comment)) => fail(StatusCode::BAD_GATEWAY, &comment),
+            Err(ObsError::Timeout) => fail(StatusCode::GATEWAY_TIMEOUT, "OBS did not answer in time"),
+        }
+    };
+    logln!("[press] {label} failed: {reason}");
+    err(status, &reply)
 }
 
 /// How long a live client has to send its token.
@@ -297,6 +360,10 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
         return not_paired(socket).await;
     };
     let mut live = st.live.clone();
+    let mut obs = st.obs.subscribe();
+    let mut adguard = st.adguard.subscribe();
+    // A closed integration channel only switches its branch off; the socket keeps serving the rest.
+    let (mut obs_alive, mut adguard_alive) = (true, true);
     let mut recheck = tokio::time::interval(LIVE_RECHECK);
     let mut send_state = true;
     let mut last_sent = String::new();
@@ -322,6 +389,14 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
                 }
                 send_state = true;
             }
+            changed = obs.changed(), if obs_alive => {
+                obs_alive = changed.is_ok();
+                send_state = obs_alive;
+            }
+            changed = adguard.changed(), if adguard_alive => {
+                adguard_alive = changed.is_ok();
+                send_state = adguard_alive;
+            }
             _ = recheck.tick() => send_state = false,
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
@@ -331,11 +406,27 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
     }
 }
 
-/// Live JSON: the state plus the page for the foreground app; the app name itself never leaves the PC.
+/// Live JSON: the state, the page for the foreground app, and OBS and AdGuard state.
+/// The app name and any OBS scene or input no button names never leave the PC.
 fn live_message(st: &AppState, s: &LiveState) -> String {
-    let page = s.foreground.as_deref().and_then(|exe| st.deck.lock().unwrap().page_for_app(exe).map(str::to_owned));
+    let deck = st.deck.lock().unwrap();
+    let page = s.foreground.as_deref().and_then(|exe| deck.page_for_app(exe).map(str::to_owned));
+    let obs = deck.obs.as_ref().and(st.obs.current()).map(|o| {
+        let (scenes, inputs) = (deck.obs_scenes(), deck.obs_inputs());
+        let muted: serde_json::Map<_, _> =
+            o.inputs_muted.into_iter().filter(|(name, _)| inputs.contains(name)).map(|(name, m)| (name, json!(m))).collect();
+        json!({
+            "scene": o.scene.filter(|scene| scenes.contains(scene)),
+            "recording": o.recording,
+            "streaming": o.streaming,
+            "inputs_muted": muted,
+        })
+    });
+    let adguard = deck.adguard.as_ref().map(|_| json!({ "protection": st.adguard.current() }));
     let mut message = json!(s);
     message["page"] = json!(page);
+    message["obs"] = json!(obs);
+    message["adguard"] = json!(adguard);
     message.to_string()
 }
 
@@ -610,6 +701,7 @@ mod tests {
         calls: Arc<Mutex<Vec<Action>>>,
         cfg: PathBuf,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
+        obs: obs::TestObs,
     }
 
     fn fx_with(toml: &str, deck: Deck) -> Fx {
@@ -625,6 +717,7 @@ mod tests {
             Ok(())
         });
         let (live_tx, live) = tokio::sync::watch::channel(crate::audio::LiveState::default());
+        let (obs, test_obs) = obs::test_handle();
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
             // `port = 0` lets the OS pick; model that with a fixed bound port.
@@ -637,9 +730,12 @@ mod tests {
             live,
             editor_secret: crate::pairing::random_hex(),
             images_dir: dir.join("images"),
+            obs,
+            adguard: adguard::spawn_with(adguard::Timing::FAST),
         });
+        sync_integrations(&state, &state.deck.lock().unwrap());
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, cfg, live_tx }
+        Fx { app, state, calls, cfg, live_tx, obs: test_obs }
     }
 
     fn fx() -> Fx {
@@ -736,6 +832,8 @@ mod tests {
             live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
             editor_secret: crate::pairing::random_hex(),
             images_dir: f.cfg.with_file_name("images"),
+            obs: f.state.obs.clone(),
+            adguard: f.state.adguard.clone(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -1674,7 +1772,7 @@ mod tests {
         f.live_tx.send(first).unwrap();
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null, "page": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null, "page": null, "obs": null, "adguard": null }));
         f.live_tx
             .send(crate::audio::LiveState {
                 volume: Some(42),
@@ -1683,7 +1781,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true, "page": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true, "page": null, "obs": null, "adguard": null }));
     }
 
     fn live_text(msg: WsMsg) -> String {
@@ -1766,5 +1864,262 @@ mod tests {
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, None).await;
         assert_not_paired(next_msg(&mut ws).await);
+    }
+
+    const INTEGRATION_TOML: &str = "[obs]\npassword = 'hunter2-obs'\n\
+        [adguard]\nurl = 'ADGUARD_URL'\nusername = 'admin'\npassword = 'hunter2-ag'\n\
+        [[page]]\nname='Main'\n\
+        [[page.button]]\nlabel='Scene'\nicon='S'\naction='obs_scene'\ntarget='Spiel'\n\
+        [[page.button]]\nlabel='Record'\nicon='R'\naction='obs_record'\n\
+        [[page.button]]\nlabel='Stream'\nicon='T'\naction='obs_stream'\n\
+        [[page.button]]\nlabel='Mic'\nicon='M'\naction='obs_mute'\ntarget='Mic'\n\
+        [[page.button]]\nlabel='Ads'\nicon='A'\naction='adguard_protection'\n\
+        [[page.button]]\nlabel='Mute'\nicon='V'\naction='mute'\n";
+    /// Nothing listens here; polls fail, so `protection` stays null.
+    const DEAD_URL: &str = "http://127.0.0.1:1";
+
+    fn integration_toml(adguard_url: &str) -> String {
+        INTEGRATION_TOML.replace("ADGUARD_URL", adguard_url)
+    }
+
+    fn fx_integration(adguard_url: &str) -> Fx {
+        let toml = integration_toml(adguard_url);
+        fx_with(&toml, config::parse(&toml).unwrap())
+    }
+
+    type ObsAnswer = tokio::sync::oneshot::Sender<Result<(), ObsError>>;
+
+    /// Moves the command side out of `f`, so a test can answer while a press still borrows `f`.
+    fn take_commands(f: &mut Fx) -> tokio::sync::mpsc::Receiver<(ObsCommand, ObsAnswer)> {
+        std::mem::replace(&mut f.obs.commands, tokio::sync::mpsc::channel(1).1)
+    }
+
+    /// Presses button `id` while OBS answers its single command with `answer`.
+    async fn press_obs(
+        f: &Fx,
+        commands: &mut tokio::sync::mpsc::Receiver<(ObsCommand, ObsAnswer)>,
+        t: &str,
+        rev: &str,
+        id: usize,
+        answer: Result<(), ObsError>,
+    ) -> (StatusCode, Value, ObsCommand) {
+        let body = json!({ "id": id }).to_string();
+        let ((s, v, _), cmd) = tokio::join!(press_with_revision(f, Some(t), &body, rev), async {
+            let (cmd, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("press reached OBS").expect("command");
+            let _ = reply.send(answer);
+            cmd
+        });
+        (s, v, cmd)
+    }
+
+    #[tokio::test]
+    async fn deck_reports_integration_kind_and_target() {
+        let f = fx_integration(DEAD_URL);
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let buttons = all_buttons(&v);
+        let kinds: Vec<_> = buttons.iter().map(|b| b["kind"].clone()).collect();
+        assert_eq!(kinds, [json!("obs_scene"), json!("obs_record"), json!("obs_stream"), json!("obs_mute"), json!("adguard_protection"), json!("mute")]);
+        assert_eq!(buttons[0]["target"], "Spiel");
+        assert_eq!(buttons[3]["target"], "Mic");
+        for b in [&buttons[1], &buttons[2], &buttons[4], &buttons[5]] {
+            assert!(b.get("target").is_none(), "{b}");
+        }
+        let body = call(&f, "GET", "/api/deck", Some(&t), None).await.1.to_string();
+        for secret in ["hunter2", "password", "username"] {
+            assert!(!body.contains(secret), "{secret} in {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn standard_buttons_have_no_target() {
+        let f = fx();
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        for b in all_buttons(&v) {
+            assert!(b.get("target").is_none(), "{b}");
+        }
+    }
+
+    #[tokio::test]
+    async fn press_obs_maps_to_commands() {
+        let mut f = fx_integration(DEAD_URL);
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let expected = [
+            ObsCommand::SetScene("Spiel".into()),
+            ObsCommand::ToggleRecord,
+            ObsCommand::ToggleStream,
+            ObsCommand::ToggleMute("Mic".into()),
+        ];
+        for (id, want) in expected.into_iter().enumerate() {
+            let (s, v, cmd) = press_obs(&f, &mut commands, &t, &rev, id, Ok(())).await;
+            assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+            assert_eq!(cmd, want);
+        }
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn press_obs_not_connected_is_503() {
+        let mut f = fx_integration(DEAD_URL);
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, v, _) = press_obs(&f, &mut commands, &t, &rev, 1, Err(ObsError::NotConnected)).await;
+        assert_eq!((s, v), (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "OBS is not connected" })));
+    }
+
+    #[tokio::test]
+    async fn press_obs_error_is_502_with_comment() {
+        let mut f = fx_integration(DEAD_URL);
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let comment = "No source was found by the name of `Spiel`.";
+        let (s, v, _) = press_obs(&f, &mut commands, &t, &rev, 0, Err(ObsError::Failed(comment.into()))).await;
+        assert_eq!((s, v), (StatusCode::BAD_GATEWAY, json!({ "error": comment })));
+    }
+
+    #[tokio::test]
+    async fn press_obs_no_answer_is_504() {
+        let mut f = fx_integration(DEAD_URL);
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let mut held = None;
+        let ((s, v, _), ()) = tokio::join!(press_with_revision(&f, Some(&t), r#"{"id":2}"#, &rev), async {
+            held = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.ok().flatten();
+        });
+        assert!(held.is_some());
+        assert_eq!((s, v), (StatusCode::GATEWAY_TIMEOUT, json!({ "error": "OBS did not answer in time" })));
+    }
+
+    /// Waits up to 2 s for `check` on the AdGuard state.
+    async fn wait_adguard(f: &Fx, check: impl Fn(Option<bool>) -> bool) {
+        let mut rx = f.state.adguard.subscribe();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !check(*rx.borrow_and_update()) {
+                rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("AdGuard state in time");
+    }
+
+    #[tokio::test]
+    async fn press_adguard_toggles_via_fake() {
+        let fake = adguard::fake::start("127.0.0.1:0", Some(("admin", "hunter2-ag"))).await;
+        let f = fx_integration(&fake.url);
+        wait_adguard(&f, |p| p == Some(true)).await;
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        assert_eq!(live_json(next_msg(&mut ws).await)["adguard"], json!({ "protection": true }));
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":4}"#, &rev).await;
+        assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+        assert!(!fake.protection());
+        assert_eq!(live_json(next_msg(&mut ws).await)["adguard"], json!({ "protection": false }));
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn press_adguard_unreachable_is_503() {
+        // Accepts and hangs up at once: a refused connect on Windows retries for ~2 s, past the press limit.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+        let f = fx_integration(&url);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let started = Instant::now();
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":4}"#, &rev).await;
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert_eq!((s, v), (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "AdGuard Home is not reachable" })));
+    }
+
+    fn obs_state(scene: &str) -> Option<obs::ObsState> {
+        Some(obs::ObsState {
+            scene: Some(scene.into()),
+            recording: true,
+            streaming: false,
+            inputs_muted: [("Mic".to_owned(), true), ("Other".to_owned(), false)].into(),
+        })
+    }
+
+    #[tokio::test]
+    async fn live_sends_obs_and_adguard() {
+        let f = fx();
+        let t = pair(&f).await;
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!((&v["obs"], &v["adguard"]), (&Value::Null, &Value::Null));
+
+        let f = fx_integration(DEAD_URL);
+        let t = pair(&f).await;
+        f.obs.state.send(obs_state("Spiel")).unwrap();
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let mut texts = vec![live_text(next_msg(&mut ws).await)];
+        let v: Value = serde_json::from_str(&texts[0]).unwrap();
+        assert_eq!(v["obs"], json!({ "scene": "Spiel", "recording": true, "streaming": false, "inputs_muted": { "Mic": true } }));
+        assert_eq!(v["adguard"], json!({ "protection": null }));
+
+        f.obs.state.send(obs_state("Geheim")).unwrap();
+        texts.push(live_text(next_msg(&mut ws).await));
+        let v: Value = serde_json::from_str(&texts[1]).unwrap();
+        assert_eq!(v["obs"]["scene"], Value::Null);
+        assert_eq!(v["obs"]["recording"], true);
+
+        f.obs.state.send(None).unwrap();
+        texts.push(live_text(next_msg(&mut ws).await));
+        let v: Value = serde_json::from_str(&texts[2]).unwrap();
+        assert_eq!(v["obs"], Value::Null);
+        assert!(texts.iter().all(|t| !t.contains("Geheim") && !t.contains("Other")), "{texts:?}");
+    }
+
+    #[tokio::test]
+    async fn deck_reload_reconfigures_integrations() {
+        let f = fx_integration(DEAD_URL);
+        let t = pair(&f).await;
+        let settings = || f.obs.settings.borrow().clone();
+        let start = settings().expect("OBS settings at start");
+        assert_eq!(start.url, "ws://127.0.0.1:4455");
+        assert_eq!(start.inputs, ["Mic"]);
+
+        let desk = integration_toml(DEAD_URL) + "[[page.button]]\nlabel='Desk'\nicon='D'\naction='obs_mute'\ntarget='Desk'\n";
+        std::fs::write(&f.cfg, &desk).unwrap();
+        deck_rev(&f, &t).await;
+        assert_eq!(settings().unwrap().inputs, ["Desk", "Mic"]);
+
+        std::fs::write(&f.cfg, "columns = \n").unwrap();
+        deck_rev(&f, &t).await;
+        assert_eq!(settings().unwrap().inputs, ["Desk", "Mic"]);
+
+        let without_obs = "[[page]]\nname='Main'\n[[page.button]]\nlabel='Mute'\nicon='V'\naction='mute'\n";
+        std::fs::write(&f.cfg, without_obs).unwrap();
+        deck_rev(&f, &t).await;
+        assert_eq!(settings(), None);
+    }
+
+    #[tokio::test]
+    async fn passwords_never_leave_the_pc() {
+        let f = fx_integration(DEAD_URL);
+        let t = pair(&f).await;
+        let mut texts = vec![call(&f, "GET", "/api/deck", Some(&t), None).await.1.to_string()];
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        texts.push(live_text(next_msg(&mut ws).await));
+        f.obs.state.send(obs_state("Spiel")).unwrap();
+        texts.push(live_text(next_msg(&mut ws).await));
+        for text in &texts {
+            for secret in ["hunter2", "4455", "Basic "] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+        }
     }
 }

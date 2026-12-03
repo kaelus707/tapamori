@@ -140,6 +140,11 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
 
     let (live_tx, live_rx) = tokio::sync::watch::channel(audio::LiveState::default());
     audio::spawn_poller(live_tx);
+    // Scoped: the guard borrows the runtime, which `shutdown_background` consumes at the end.
+    let (obs, adguard) = {
+        let _rt = runtime.enter();
+        (obs::spawn(), adguard::spawn())
+    };
     let state = Arc::new(AppState {
         config_path,
         deck: Mutex::new(deck),
@@ -151,7 +156,10 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         live: live_rx,
         editor_secret: editor_secret(),
         images_dir: dir.join("images"),
+        obs,
+        adguard,
     });
+    server::sync_integrations(&state, &state.deck.lock().unwrap());
 
     let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>();
     runtime.spawn(async move {
