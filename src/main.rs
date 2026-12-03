@@ -32,13 +32,7 @@ use pairing::Pairing;
 use server::{router, AppState};
 use tokio::net::TcpListener;
 use tray::Command;
-use windows::{
-    core::{w, PCWSTR},
-    Win32::{
-        Foundation::ERROR_SHARING_VIOLATION,
-        UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_SETFOREGROUND},
-    },
-};
+use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 fn main() -> ExitCode {
     let (exe, dir, _instance_lock) = match locate_and_lock() {
@@ -240,7 +234,39 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
                     warn_legacy_startup_shortcut();
                 }
             }
-            Command::Quit => {}
+            Command::CheckUpdates => {
+                // The network call stays off the tray thread; `busy` keeps a second click out.
+                if let Some(busy) = update::try_begin() {
+                    std::thread::spawn(move || {
+                        let _busy = busy;
+                        let current = env!("CARGO_PKG_VERSION");
+                        let outcome = update::outcome(
+                            update::fetch(&update::api_url(), update::TIMEOUT),
+                            current,
+                        );
+                        if let update::Outcome::Failed(reason) = &outcome {
+                            logln!("[update] {reason}");
+                        }
+                        let (text, ask) = update::prompt(&outcome, current);
+                        match ask {
+                            update::Ask::YesNo => {
+                                if tray::confirm(&text) {
+                                    if let update::Outcome::Newer { url, .. } = &outcome {
+                                        tray::open(url);
+                                    }
+                                }
+                            }
+                            update::Ask::Info => tray::info_box(&text),
+                            update::Ask::Error => tray::error_box(&text),
+                        }
+                    });
+                }
+            }
+            Command::Quit => {
+                if let Err(error) = state.pairing.lock().unwrap().flush() {
+                    logln!("[pairing] could not save last seen: {error}");
+                }
+            }
         }
     });
     // Exit without waiting for in-flight connections or key presses.
@@ -288,15 +314,7 @@ fn warn_legacy_startup_shortcut() {
         names.join(", ")
     );
     logln!("[autostart] {text}");
-    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    unsafe {
-        MessageBoxW(
-            None,
-            PCWSTR(wide.as_ptr()),
-            w!("Tapamori"),
-            MB_ICONINFORMATION | MB_SETFOREGROUND,
-        )
-    };
+    tray::info_box(&text);
     tray::open(&folder.to_string_lossy());
 }
 

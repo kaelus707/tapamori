@@ -27,7 +27,7 @@ use windows::{
                 LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
                 RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
                 TrackPopupMenu, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON,
-                IDI_APPLICATION, IDYES, IMAGE_ICON, LR_SHARED, MB_ICONERROR, MB_ICONQUESTION,
+                IDI_APPLICATION, IDYES, IMAGE_ICON, LR_SHARED, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
                 MB_SETFOREGROUND, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
                 SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
                 TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL,
@@ -52,18 +52,24 @@ pub enum Command {
     EditToml,
     OpenLog,
     ToggleAutostart,
+    CheckUpdates,
     Quit,
 }
 
-const MENU: [(Command, PCWSTR); 7] = [
+const MENU: [(Command, PCWSTR); 8] = [
     (Command::ShowConnect, w!("Show address / QR code")),
     (Command::NewCode, w!("New pairing code…")),
     (Command::EditButtons, w!("Edit buttons")),
     (Command::EditToml, w!("Edit tapamori.toml")),
     (Command::OpenLog, w!("Open log")),
     (Command::ToggleAutostart, w!("Start with Windows")),
+    (Command::CheckUpdates, w!("Check for updates…")),
     (Command::Quit, w!("Quit")),
 ];
+
+fn separator_before(c: Command) -> bool {
+    matches!(c, Command::ToggleAutostart | Command::CheckUpdates)
+}
 
 impl Command {
     fn id(self) -> u32 {
@@ -346,7 +352,7 @@ fn popup_menu(hwnd: HWND, autostart_checked: bool) -> Option<Command> {
     let menu = unsafe { CreatePopupMenu() }.ok()?;
     let selection: windows::core::Result<_> = (|| unsafe {
         for (command, label) in MENU {
-            if matches!(command, Command::ToggleAutostart | Command::Quit) {
+            if separator_before(command) {
                 AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?;
             }
             let mut flags = MF_STRING;
@@ -396,6 +402,18 @@ pub fn error_box(text: &str) {
             PCWSTR(text.as_ptr()),
             TITLE,
             MB_ICONERROR | MB_SETFOREGROUND,
+        )
+    };
+}
+
+pub fn info_box(text: &str) {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            TITLE,
+            MB_ICONINFORMATION | MB_SETFOREGROUND,
         )
     };
 }
@@ -467,6 +485,7 @@ mod tests {
             Command::EditToml,
             Command::OpenLog,
             Command::ToggleAutostart,
+            Command::CheckUpdates,
             Command::Quit,
         ] {
             assert_eq!(Command::from_id(command.id()), Some(command));
@@ -479,6 +498,23 @@ mod tests {
     fn menu_lists_edit_toml_after_edit_buttons() {
         let position = |wanted| MENU.iter().position(|&(command, _)| command == wanted).unwrap();
         assert_eq!(position(Command::EditToml), position(Command::EditButtons) + 1);
-        assert_eq!(MENU.len(), 7);
+        assert_eq!(MENU.len(), 8);
+    }
+
+    #[test]
+    fn menu_puts_check_for_updates_right_before_quit() {
+        let position = |wanted| MENU.iter().position(|&(command, _)| command == wanted).unwrap();
+        assert_eq!(position(Command::CheckUpdates), position(Command::Quit) - 1);
+        assert_eq!(MENU.len(), 8);
+        let label = MENU[position(Command::CheckUpdates)].1;
+        assert_eq!(unsafe { label.to_string() }.unwrap(), "Check for updates…");
+    }
+
+    #[test]
+    fn separators_before_autostart_and_updates() {
+        assert!(separator_before(Command::ToggleAutostart));
+        assert!(separator_before(Command::CheckUpdates));
+        assert!(!separator_before(Command::Quit));
+        assert!(!separator_before(Command::OpenLog));
     }
 }
