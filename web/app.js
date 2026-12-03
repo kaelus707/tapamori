@@ -106,7 +106,7 @@ async function heartbeat() {
   beating = false;
   if (stale(r) || pollTimer) return;
   if (r.net) { goOffline(); return; }
-  if (r.status === 200 && validDeck(r.data) && r.data.rev === rev) return;
+  if (r.status === 200 && validDeck(r.data) && r.data.rev === rev) { setBanner(r.data.error); return; } // error can change without a new rev
   applyDeck(r);
 }
 
@@ -136,8 +136,7 @@ function render(d) {
   stopHold(); // its key is about to be replaced; the finger stays owned until its up/cancel reaches window
   loaded = true;
   rev = d.rev;
-  bar.textContent = d.error || '';
-  bar.hidden = !d.error;
+  setBanner(d.error);
   columns = d.columns;
   buttonCount = d.buttons.length;
   grid.textContent = '';
@@ -145,6 +144,13 @@ function render(d) {
   empty.hidden = buttonCount > 0;
   show('deck');
   layout();
+}
+
+function setBanner(err) {
+  if (bar.textContent !== (err || '')) bar.textContent = err || '';
+  var was = bar.hidden;
+  bar.hidden = !err;
+  if (was !== bar.hidden) layout(); // the bar changes the height left for the grid
 }
 
 function makeKey(b) {
