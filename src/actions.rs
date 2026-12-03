@@ -49,6 +49,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::PlayPause => tap_media_key(VK_MEDIA_PLAY_PAUSE),
         Action::Next => tap_media_key(VK_MEDIA_NEXT_TRACK),
         Action::Previous => tap_media_key(VK_MEDIA_PREV_TRACK),
+        Action::Volume { .. } => Err("Volume slider not available yet".into()),
         Action::Lock => unsafe { LockWorkStation() }
             .map_err(|error| format!("could not lock workstation: {error}")),
     }

@@ -16,6 +16,8 @@ pub enum Action {
     Next,
     Previous,
     Lock,
+    /// Slider; `level` is filled in by the server from the press, never from the TOML.
+    Volume { level: Option<u8> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +103,12 @@ pub fn parse(src: &str) -> Result<Deck, String> {
             "next" => Action::Next,
             "previous" => Action::Previous,
             "lock" => Action::Lock,
+            "volume" => {
+                if b.repeat.is_some() {
+                    return Err(err(span.clone(), "`volume` does not take `repeat`".into()));
+                }
+                Action::Volume { level: None }
+            }
             other => return Err(err(aspan, format!("unknown action `{other}`"))),
         };
         if let Some(c) = &b.color {
@@ -146,11 +154,22 @@ mod tests {
             ("Next", Action::Next),
             ("Lock", Action::Lock),
             ("Settings", launch("ms-settings:")),
+            ("Volume", Action::Volume { level: None }),
         ];
         let got: Vec<_> = d.buttons.iter().map(|b| (b.label.as_str(), b.action.clone())).collect();
         assert_eq!(got.len(), want.len());
         for (g, w) in got.iter().zip(want.iter()) { assert_eq!(g.0, w.0); assert_eq!(g.1, w.1); }
     }
+    #[test] fn volume_action_parses() { let d = parse("[[button]]
+label='v'
+action='volume'
+").unwrap(); assert_eq!(d.buttons[0].action, Action::Volume { level: None }); assert!(!d.buttons[0].repeat); }
+    #[test] fn volume_rejects_repeat() { for r in ["true", "false"] { let e = parse(&format!("[[button]]
+label='v'
+action='volume'
+repeat={r}
+")).unwrap_err(); assert!(e.starts_with("line 1:"), "{e}"); } }
+    #[test] fn default_deck_has_volume_slider() { let d = parse(DEFAULT_TOML).unwrap(); let b = d.buttons.last().unwrap(); assert_eq!((b.label.as_str(), b.icon.as_str()), ("Volume", "🔊")); assert_eq!(b.action, Action::Volume { level: None }); }
     #[test] fn repeat_defaults() { let d = parse(DEFAULT_TOML).unwrap(); for b in &d.buttons { assert_eq!(b.repeat, matches!(b.action, Action::VolumeUp | Action::VolumeDown)); } }
     #[test] fn repeat_override() { let d = parse("[[button]]\nlabel='x'\naction='mute'\nrepeat=true\n").unwrap(); assert!(d.buttons[0].repeat); }
     #[test] fn unknown_action_has_line() { let e = parse("columns = 4\n\n[[button]]\nlabel='x'\naction='explode'\n").unwrap_err(); assert!(e.starts_with("line 5:"), "{e}"); assert!(e.contains("explode")); }

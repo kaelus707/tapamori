@@ -1,4 +1,5 @@
 mod actions;
+mod audio;
 mod config;
 mod console;
 mod keys;

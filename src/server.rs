@@ -351,7 +351,7 @@ mod tests {
         let t = pair(&f).await;
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 15);
+        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
         assert_eq!(v["buttons"][0]["id"], 0);
         assert!(v["error"].is_null());
         assert!(!v.to_string().contains("action"));
@@ -454,12 +454,12 @@ mod tests {
         let f = fx();
         let t = pair(&f).await;
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 15);
+        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
         let rev = v["rev"].as_str().expect("deck revision");
         std::fs::write(&f.cfg, "columns = \n").unwrap();
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 15);
+        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
         assert_eq!(v["rev"], rev);
         let (s, _, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, rev).await;

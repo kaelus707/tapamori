@@ -102,3 +102,9 @@ label = "Settings"
 icon = "⚙"
 action = "launch"
 target = "ms-settings:"
+
+# Slider: drag to set the PC volume (0-100). Takes no `repeat`.
+[[button]]
+label = "Volume"
+icon = "🔊"
+action = "volume"
