@@ -79,6 +79,8 @@
           <option value="volume_up">Volume up</option>
           <option value="volume_down">Volume down</option>
           <option value="mute">Mute</option>
+          <option value="now_playing">Now playing: title, play or pause</option>
+          <option value="stat">Show CPU, RAM or the time</option>
           <option value="play_pause">Play or pause</option>
           <option value="next">Next track</option>
           <option value="previous">Previous track</option>
@@ -104,6 +106,11 @@
         <button class="btn add" id="step-add" type="button">+ Step</button>
         <p class="count" id="f-steps-sum"></p>
       </div>
+      <label class="field" data-field="stat">Shows <select id="f-stat">
+        <option value="cpu">CPU</option>
+        <option value="ram">RAM</option>
+        <option value="clock">Clock</option>
+      </select></label>
       <label class="field" data-field="page">Page <select id="f-page"></select></label>
       <label class="check" id="f-repeat-row"><input id="f-repeat" type="checkbox"> Repeat while held</label>
       <div class="row">

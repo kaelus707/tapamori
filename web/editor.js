@@ -13,8 +13,10 @@ const ACTIONS = {
   text: ["text"], url: ["target"], multi: ["steps"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
   obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [], adguard_protection: [],
+  now_playing: [], stat: ["stat"],
 };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection", "text", "url", "multi"];
+const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection", "text", "url", "multi", "now_playing", "stat"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
@@ -218,6 +220,7 @@ function actionProblem(k, c, names) {
     if (chars(t) > MAX_TEXT) return "Text can be at most " + MAX_TEXT + " characters.";
     if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(t)) return "Text can only contain tab and line break as control characters.";
   }
+  if (a === "stat" && !Object.hasOwn(STATS, k.stat)) return "Choose what the tile shows.";
   if (a === "url" && !linkOk(k.target || "")) return "Enter an http:// or https:// link.";
   return null;
 }
@@ -490,6 +493,15 @@ function renderGrid() {
     const label = document.createElement("span");
     label.className = "label";
     label.textContent = k.label;
+    // Placeholders only: the editor never shows a real title or reading.
+    const ph = k.action === "now_playing" ? ["Song title", "Artist"] : k.action === "stat" ? [k.stat === "clock" ? "12:34" : "42 %"] : [];
+    ph.forEach((t, n) => {
+      const d = document.createElement("span");
+      d.className = n ? "ph ph-sub" : "ph";
+      d.textContent = t;
+      d.setAttribute("aria-hidden", "true");
+      el.append(d);
+    });
     el.append(label);
     if (k.image) showImage(el, k.image, icon);
     grid.append(el);
@@ -559,6 +571,7 @@ function renderForm() {
   setVal($("f-target"), k.target || "");
   setVal($("f-args"), k.args || "");
   setVal($("f-keys"), k.keys || "");
+  $("f-stat").value = k.stat || "";
   setVal($("f-text"), k.text || "");
   showCount($("f-text-count"), k.text || "");
   renderSteps();
@@ -1039,10 +1052,11 @@ function wire() {
       e.target.value = "multi";
       return;
     }
-    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, steps: next === "multi" ? [] : null, repeat: null });
+    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null });
     linkOf.delete(k);
     changed();
   });
+  $("f-stat").addEventListener("change", (e) => { button().stat = e.target.value; changed(); });
   $("f-page").addEventListener("change", (e) => {
     const pg = cfg.pages[e.target.value];
     if (pg) linkOf.set(button(), pg); else linkOf.delete(button());
