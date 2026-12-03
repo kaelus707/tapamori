@@ -2216,4 +2216,15 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    #[ignore = "E2E helper: fake OBS on 127.0.0.1:4456 and fake AdGuard on 127.0.0.1:3001 for 15 minutes"]
+    async fn e2e_fakes() {
+        let obs = obs::fake::start("127.0.0.1:4456", Some("e2e-secret")).await;
+        let ag = adguard::fake::start("127.0.0.1:3001", Some(("admin", "e2e-secret"))).await;
+        for _ in 0..900 {
+            println!("OBS requests: {:?}", obs.requests());
+            println!("AdGuard requests: {:?}", ag.seen());
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
 }

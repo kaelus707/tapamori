@@ -108,6 +108,12 @@ Each `[[button]]` (or `[[page.button]]`, see below) is one button, shown in file
 - `lock`: lock the PC.
 - `page`: switch to another page by name. Needs `target`, takes no `repeat`.
 - `volume`: a full-width slider that sets the system volume directly. Takes no `repeat`.
+- `obs_scene`: switch OBS to the scene named in `target`.
+- `obs_record`, `obs_stream`: toggle recording or streaming in OBS.
+- `obs_mute`: mute or unmute the OBS audio source named in `target`.
+- `adguard_protection`: toggle AdGuard Home protection.
+
+The integration actions take no `repeat`, and each needs its `[obs]` or `[adguard]` section (see Integrations).
 
 `mute`, `play_pause`, `volume_up` and `volume_down` show live state: mute and play/pause light up while on, and the volume keys show the current level.
 
@@ -204,6 +210,34 @@ An existing `tapamori.toml` is never changed. You add new buttons (such as the v
 
 Examples: `win+d`, `ctrl+shift+esc`, `alt+f4`.
 
+## Integrations
+
+Tapamori can control OBS and AdGuard Home. Both sections are optional; without one, its integration does not run.
+
+```toml
+[obs]
+url = "ws://127.0.0.1:4455"
+password = "..."
+
+[adguard]
+url = "http://192.168.1.2:3000"
+username = "admin"
+password = "..."
+
+[[page.button]]
+label = "Scene Game"
+action = "obs_scene"
+target = "Game"
+```
+
+**OBS** (version 28 or newer): in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
+
+**AdGuard Home**: set `url`, `username` and `password`. Only `http://` is supported. The password is stored in plain text in `tapamori.toml`.
+
+The five actions are `obs_scene` (needs `target`), `obs_record`, `obs_stream`, `obs_mute` (needs `target`) and `adguard_protection`. Buttons light up for the active scene, for recording, streaming or mute while on, and for AdGuard protection while on. When OBS or AdGuard cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback.
+
+Changes to these sections apply without restarting Tapamori. In the editor, stored passwords are never shown: the password fields stay empty, and leaving one empty keeps the old password.
+
 ## Log
 
 Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start and capped at 1 MB. When it is full, it stops writing until the next start. Open it from the tray menu with **Open log**.
@@ -220,6 +254,8 @@ Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start and 
 ## Privacy
 
 Tapamori reads the name of the foreground program on the PC to pick a page, but it sends only the name of the matching page to the iPad, never program or window names.
+
+OBS and AdGuard passwords never leave the PC. The scene and source names of your own buttons go to the iPad; other names do not.
 
 `tapamori.toml` holds no pairing secrets, but its `target` and `args` values may contain private paths or URLs, so check it before sharing. `tapamori-state.json` holds the pairing code and device keys. Never share it.
 
