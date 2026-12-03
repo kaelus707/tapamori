@@ -26,16 +26,7 @@
 #   repeat = hold the button to repeat the action (optional; default true
 #            for volume_up and volume_down, false for everything else)
 #
-# Integrations (optional): OBS Studio and AdGuard Home. Remove the # to use them.
-# [obs]
-# url      = "ws://127.0.0.1:4455"    # obs-websocket address (default)
-# password = "..."                    # if authentication is on in OBS
-#
-# [adguard]
-# url      = "http://192.168.1.2:3000"   # required, http only
-# username = "admin"
-# password = "..."
-#
+# Integrations (optional): OBS Studio and AdGuard Home, set up below `columns`.
 # Integration actions (none takes `repeat`):
 #     obs_scene           switch to a scene; needs `target` = scene name
 #     obs_record          start or stop recording
@@ -46,6 +37,16 @@
 
 port = 7878
 columns = 5
+
+# Remove the # to use an integration. These tables must stay below `port` and `columns`.
+# [obs]
+# url      = "ws://127.0.0.1:4455"    # obs-websocket address (default)
+# password = "..."                    # if authentication is on in OBS
+#
+# [adguard]
+# url      = "http://192.168.1.2:3000"   # required, http only
+# username = "admin"
+# password = "..."
 
 [[page]]
 name = "Main"
