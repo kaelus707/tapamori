@@ -486,10 +486,11 @@ pub enum Saved {
 }
 
 /// Saves only if the file exists and `unchanged` accepts its bytes, checked after staging so a hand edit made
-/// meanwhile is a conflict. The checked bytes become `.bak`, rotated in only once the save succeeded.
+/// meanwhile is a conflict. The checked bytes are staged apart and become `.bak` (or `.bak.new` if `.bak`
+/// cannot be replaced) only once the save succeeded, so a failed save never touches a recovery file.
 pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8]) -> bool) -> io::Result<Saved> {
     let temp = path.with_extension("toml.tmp");
-    let staged_bak = path.with_extension("toml.bak.new");
+    let staged_bak = path.with_extension("toml.bak.tmp");
     let mut staged = false;
     let result = (|| {
         let mut file = fs::File::create(&temp)?;
@@ -508,14 +509,16 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
         staged = true;
         fs::write(&staged_bak, &current)?;
         fs::rename(&temp, path)?;
-        Ok(match fs::rename(&staged_bak, path.with_extension("toml.bak")) {
-            Ok(()) => Saved::Done,
-            Err(_) => Saved::BackupAt(staged_bak.clone()),
-        })
+        if fs::rename(&staged_bak, path.with_extension("toml.bak")).is_ok() {
+            return Ok(Saved::Done);
+        }
+        let kept = path.with_extension("toml.bak.new");
+        // shortcut: if even this rename fails, the staged file itself is the recovery copy and the next save reuses its name.
+        Ok(Saved::BackupAt(if fs::rename(&staged_bak, &kept).is_ok() { kept } else { staged_bak.clone() }))
     })();
     let _ = fs::remove_file(&temp);
-    // Only a copy this call wrote, and never the one it hands back for recovery.
-    if staged && !matches!(result, Ok(Saved::BackupAt(_))) {
+    // Only a copy this call wrote, and never the one it hands back.
+    if staged && !matches!(&result, Ok(Saved::BackupAt(kept)) if *kept == staged_bak) {
         let _ = fs::remove_file(&staged_bak);
     }
     result
@@ -729,6 +732,28 @@ apps = ["obs64.exe"]
         assert_eq!(save_with_backup(&path, "b", |_| true).unwrap(), Saved::BackupAt(kept.clone()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "a");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_failure_leaves_a_kept_backup_alone() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        std::fs::write(dir.join("tapamori.toml.bak.new"), "kept").unwrap();
+        // A read-only target makes the final rename of tapamori.toml fail, after the backup was staged.
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms.clone()).unwrap();
+        let result = save_with_backup(&path, "b", |_| true);
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(dir.join("tapamori.toml.bak.new")).unwrap(), "kept");
+        assert!(!dir.join("tapamori.toml.bak").exists());
+        assert!(!dir.join("tapamori.toml.bak.tmp").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
