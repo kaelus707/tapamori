@@ -21,14 +21,16 @@ use windows::{
                 NIM_DELETE, NOTIFYICONDATAW,
             },
             WindowsAndMessaging::{
-                AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-                DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-                LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
-                RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu,
-                TranslateMessage, UnregisterClassW, GWLP_USERDATA, IDI_APPLICATION, IDYES,
-                MB_ICONERROR, MB_ICONQUESTION, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
-                SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE,
-                WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+                AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+                DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+                GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadImageW, MessageBoxW,
+                PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+                SetForegroundWindow, SetTimer, SetWindowLongPtrW, TrackPopupMenu, TranslateMessage,
+                UnregisterClassW, GWLP_USERDATA, HICON, IDI_APPLICATION, IDYES, IMAGE_ICON,
+                LR_SHARED, MB_ICONERROR, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MF_CHECKED,
+                MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL,
+                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+                WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
             },
         },
     },
@@ -38,6 +40,8 @@ const WINDOW_CLASS: PCWSTR = w!("TapamoriTrayWindow");
 const TITLE: PCWSTR = w!("Tapamori");
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_EVENT: u32 = WM_APP + 2;
+const ICON_RETRY_TIMER: usize = 1;
+const ICON_RETRY_INTERVAL_MS: u32 = 2_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
@@ -83,10 +87,7 @@ pub fn run(
     if taskbar_created == 0 {
         return Err(last_error("register TaskbarCreated"));
     }
-    let icon_handle = unsafe {
-        LoadIconW(Some(instance), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION))
-    }
-    .map_err(|error| format!("could not load a tray icon: {error}"))?;
+    let icon_handle = SmallIcon::load(instance)?;
 
     let class = WNDCLASSW {
         lpfnWndProc: Some(window_proc),
@@ -129,7 +130,7 @@ pub fn run(
         uID: 1,
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_TRAY_CALLBACK,
-        hIcon: icon_handle,
+        hIcon: icon_handle.handle,
         ..Default::default()
     };
     let mut offset = 0;
@@ -146,7 +147,7 @@ pub fn run(
         instance,
         taskbar_created,
         icon,
-        icon_added: Cell::new(false),
+        icon_state: Cell::new(IconState::Pending),
         autostart_checked,
         on_command: RefCell::new(on_command),
     };
@@ -159,18 +160,75 @@ pub fn run(
             return Err(last_error("set tray window data"));
         }
     }
-    if !unsafe { Shell_NotifyIconW(NIM_ADD, &state.icon) }.as_bool() {
-        return Err("could not add the Tapamori tray icon".into());
-    }
-    state.icon_added.set(true);
+    state.try_add_icon(false);
     state.message_loop()
+}
+
+struct SmallIcon {
+    handle: HICON,
+    owned: bool,
+}
+
+impl SmallIcon {
+    fn load(instance: HINSTANCE) -> Result<Self, String> {
+        unsafe {
+            let width = GetSystemMetrics(SM_CXSMICON);
+            let height = GetSystemMetrics(SM_CYSMICON);
+            // winresource 0.1.34's set_icon() embeds the application icon as resource ID 1.
+            if let Ok(handle) = LoadImageW(
+                Some(instance),
+                PCWSTR(1 as _),
+                IMAGE_ICON,
+                width,
+                height,
+                Default::default(),
+            ) {
+                return Ok(Self {
+                    handle: HICON(handle.0),
+                    owned: true,
+                });
+            }
+            let handle = LoadImageW(None, IDI_APPLICATION, IMAGE_ICON, width, height, LR_SHARED)
+                .map_err(|error| format!("could not load a tray icon: {error}"))?;
+            Ok(Self {
+                handle: HICON(handle.0),
+                owned: false,
+            })
+        }
+    }
+}
+
+impl Drop for SmallIcon {
+    fn drop(&mut self) {
+        if self.owned {
+            let _ = unsafe { DestroyIcon(self.handle) };
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum IconState {
+    Pending,
+    Adding,
+    Added,
+    Stopped,
+}
+
+impl IconState {
+    fn needs_add(self, taskbar_created: bool) -> bool {
+        match self {
+            Self::Pending => true,
+            Self::Added => taskbar_created,
+            Self::Adding | Self::Stopped => false,
+        }
+    }
 }
 
 struct TrayState<'a> {
     instance: HINSTANCE,
     taskbar_created: u32,
     icon: NOTIFYICONDATAW,
-    icon_added: Cell<bool>,
+    icon_state: Cell<IconState>,
     autostart_checked: &'a dyn Fn() -> bool,
     on_command: RefCell<&'a mut dyn FnMut(Command)>,
 }
@@ -191,14 +249,14 @@ impl TrayState<'_> {
                 }
                 continue;
             }
-            if !self.icon_added.get() {
+            if self.icon_state.get() == IconState::Stopped {
                 continue;
             }
 
             let command = match message.lParam.0 as u32 {
                 WM_LBUTTONUP => Some(Command::ShowConnect),
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
-                    popup_menu(self.icon.hWnd, (self.autostart_checked)())?
+                    popup_menu(self.icon.hWnd, (self.autostart_checked)())
                 }
                 WM_CLOSE => Some(Command::Quit),
                 _ => None,
@@ -215,8 +273,29 @@ impl TrayState<'_> {
         }
     }
 
+    fn try_add_icon(&self, taskbar_created: bool) {
+        if !self.icon_state.get().needs_add(taskbar_created) {
+            return;
+        }
+        // Shell_NotifyIconW can dispatch a nested TaskbarCreated during the attempt.
+        self.icon_state.set(IconState::Adding);
+        let hwnd = Some(self.icon.hWnd);
+        if unsafe { Shell_NotifyIconW(NIM_ADD, &self.icon) }.as_bool() {
+            self.icon_state.set(IconState::Added);
+            let _ = unsafe { KillTimer(hwnd, ICON_RETRY_TIMER) };
+        } else {
+            self.icon_state.set(IconState::Pending);
+            unsafe { SetTimer(hwnd, ICON_RETRY_TIMER, ICON_RETRY_INTERVAL_MS, None) };
+        }
+    }
+
     fn remove_icon(&self) {
-        if self.icon_added.replace(false) {
+        let previous = self.icon_state.replace(IconState::Stopped);
+        if previous == IconState::Stopped {
+            return;
+        }
+        let _ = unsafe { KillTimer(Some(self.icon.hWnd), ICON_RETRY_TIMER) };
+        if previous == IconState::Added {
             let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &self.icon) };
         }
     }
@@ -239,8 +318,9 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const TrayState<'_>;
     if let Some(state) = unsafe { state.as_ref() } {
-        if message == state.taskbar_created && state.icon_added.get() {
-            let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &state.icon) };
+        let taskbar_created = message == state.taskbar_created;
+        if taskbar_created || (message == WM_TIMER && wparam.0 == ICON_RETRY_TIMER) {
+            state.try_add_icon(taskbar_created);
             return LRESULT(0);
         }
 
@@ -258,10 +338,9 @@ unsafe extern "system" fn window_proc(
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-fn popup_menu(hwnd: HWND, autostart_checked: bool) -> Result<Option<Command>, String> {
-    let menu = unsafe { CreatePopupMenu() }
-        .map_err(|error| format!("could not create the tray menu: {error}"))?;
-    let selection = (|| unsafe {
+fn popup_menu(hwnd: HWND, autostart_checked: bool) -> Option<Command> {
+    let menu = unsafe { CreatePopupMenu() }.ok()?;
+    let selection: windows::core::Result<_> = (|| unsafe {
         for (command, label) in MENU {
             if matches!(command, Command::ToggleAutostart | Command::Quit) {
                 AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?;
@@ -290,7 +369,7 @@ fn popup_menu(hwnd: HWND, autostart_checked: bool) -> Result<Option<Command>, St
         Ok(Command::from_id(id.0 as u32))
     })();
     let _ = unsafe { DestroyMenu(menu) };
-    selection.map_err(|error: Error| format!("could not show the tray menu: {error}"))
+    selection.ok().flatten()
 }
 
 #[allow(dead_code)]
@@ -301,7 +380,7 @@ pub fn confirm(text: &str) -> bool {
             None,
             PCWSTR(text.as_ptr()),
             TITLE,
-            MB_YESNO | MB_ICONQUESTION,
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
         ) == IDYES
     }
 }
@@ -309,7 +388,14 @@ pub fn confirm(text: &str) -> bool {
 #[allow(dead_code)]
 pub fn error_box(text: &str) {
     let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), TITLE, MB_ICONERROR) };
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            TITLE,
+            MB_ICONERROR | MB_SETFOREGROUND,
+        )
+    };
 }
 
 #[allow(dead_code)]
@@ -345,6 +431,18 @@ fn last_error(action: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_registration_retries_until_added_or_stopped() {
+        assert!(IconState::Pending.needs_add(false));
+        assert!(IconState::Pending.needs_add(true));
+        assert!(!IconState::Adding.needs_add(false));
+        assert!(!IconState::Adding.needs_add(true));
+        assert!(!IconState::Added.needs_add(false));
+        assert!(IconState::Added.needs_add(true));
+        assert!(!IconState::Stopped.needs_add(false));
+        assert!(!IconState::Stopped.needs_add(true));
+    }
 
     #[test]
     fn command_ids_round_trip() {

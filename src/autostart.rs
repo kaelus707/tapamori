@@ -6,9 +6,9 @@ use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR},
         System::Registry::{
-            RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
-            HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ, RRF_NOEXPAND,
-            RRF_RT_REG_SZ,
+            RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
+            RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE,
+            REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_SZ,
         },
     },
 };
@@ -39,12 +39,6 @@ pub fn is_enabled(exe: &Path) -> bool {
 
 #[allow(dead_code)]
 pub fn set_enabled(exe: &Path, on: bool) -> Result<(), String> {
-    let key = match RunKey::open(KEY_SET_VALUE) {
-        Ok(key) => key,
-        Err(ERROR_FILE_NOT_FOUND) if !on => return Ok(()),
-        Err(status) => return Err(registry_error("open", status)),
-    };
-
     if on {
         if exe.to_str().is_none() {
             return Err(
@@ -56,11 +50,17 @@ pub fn set_enabled(exe: &Path, on: bool) -> Result<(), String> {
             .chain([0])
             .flat_map(u16::to_le_bytes)
             .collect();
+        let key = RunKey::create().map_err(|status| registry_error("open or create", status))?;
         let status = unsafe { RegSetValueExW(key.0, VALUE_NAME, None, REG_SZ, Some(&value)) };
         if status != ERROR_SUCCESS {
             return Err(registry_error("write", status));
         }
     } else {
+        let key = match RunKey::open(KEY_SET_VALUE) {
+            Ok(key) => key,
+            Err(ERROR_FILE_NOT_FOUND) => return Ok(()),
+            Err(status) => return Err(registry_error("open", status)),
+        };
         let status = unsafe { RegDeleteValueW(key.0, VALUE_NAME) };
         if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
             return Err(registry_error("delete", status));
@@ -72,6 +72,28 @@ pub fn set_enabled(exe: &Path, on: bool) -> Result<(), String> {
 struct RunKey(HKEY);
 
 impl RunKey {
+    fn create() -> Result<Self, WIN32_ERROR> {
+        let mut key = HKEY::default();
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                None,
+                &mut key,
+                None,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Ok(Self(key))
+        } else {
+            Err(status)
+        }
+    }
+
     fn open(access: REG_SAM_FLAGS) -> Result<Self, WIN32_ERROR> {
         let mut key = HKEY::default();
         let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, access, &mut key) };

@@ -3,8 +3,9 @@
 use std::{ptr, thread, time::Duration};
 use tokio::sync::watch;
 use windows::{
-    core::Result as WindowsResult,
+    core::{Error, Result as WindowsResult},
     Media::Control::{
+        GlobalSystemMediaTransportControlsSession as MediaSession,
         GlobalSystemMediaTransportControlsSessionManager as SessionManager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     },
@@ -33,7 +34,10 @@ pub struct LiveState {
 #[allow(dead_code)]
 pub fn read_live_state() -> LiveState {
     match MediaApartment::initialize() {
-        Ok(_apartment) => read_live_state_in_apartment(),
+        Ok(_apartment) => {
+            let mut session_manager = None;
+            read_live_state_in_apartment(&mut session_manager)
+        }
         Err(_) => LiveState::default(),
     }
 }
@@ -63,9 +67,10 @@ pub fn set_volume(level: u8) -> Result<(), String> {
 pub fn spawn_poller(tx: watch::Sender<LiveState>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let apartment = MediaApartment::initialize();
+        let mut session_manager = None;
         while !tx.is_closed() {
             let next = if apartment.is_ok() {
-                read_live_state_in_apartment()
+                read_live_state_in_apartment(&mut session_manager)
             } else {
                 LiveState::default()
             };
@@ -110,7 +115,7 @@ fn default_endpoint() -> WindowsResult<IAudioEndpointVolume> {
     }
 }
 
-fn read_live_state_in_apartment() -> LiveState {
+fn read_live_state_in_apartment(session_manager: &mut Option<SessionManager>) -> LiveState {
     let mut state = LiveState::default();
     if let Ok(endpoint) = default_endpoint() {
         state.volume = unsafe { endpoint.GetMasterVolumeLevelScalar() }
@@ -121,19 +126,43 @@ fn read_live_state_in_apartment() -> LiveState {
             .ok()
             .map(|muted| muted.as_bool());
     }
-    state.playing = read_playing().ok();
+    if session_manager.is_none() {
+        *session_manager = SessionManager::RequestAsync()
+            .and_then(|request| request.join())
+            .ok();
+    }
+    if let Some(manager) = session_manager.as_ref() {
+        match session_playback(manager.GetCurrentSession()) {
+            Ok(playing) => state.playing = playing,
+            Err(_) => *session_manager = None,
+        }
+    }
     state
 }
 
-fn read_playing() -> WindowsResult<bool> {
-    let manager = SessionManager::RequestAsync()?.join()?;
-    let session = manager.GetCurrentSession()?;
-    Ok(session.GetPlaybackInfo()?.PlaybackStatus()? == PlaybackStatus::Playing)
+fn session_playback(session: WindowsResult<MediaSession>) -> WindowsResult<Option<bool>> {
+    match session {
+        Ok(session) => {
+            let status = session.GetPlaybackInfo()?.PlaybackStatus()?;
+            Ok(Some(status == PlaybackStatus::Playing))
+        }
+        // windows-core maps a successful call with a null session to an empty error.
+        Err(error) if error == Error::empty() => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::E_FAIL;
+
+    #[test]
+    fn no_media_session_is_distinct_from_a_query_failure() {
+        assert_eq!(session_playback(Err(Error::empty())), Ok(None));
+        let error = Error::from_hresult(E_FAIL);
+        assert_eq!(session_playback(Err(error.clone())), Err(error));
+    }
 
     #[test]
     fn read_live_state_never_panics() {
