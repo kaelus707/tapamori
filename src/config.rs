@@ -191,7 +191,14 @@ pub fn parse(src: &str) -> Result<Deck, String> {
         let columns = parse_columns(src, page.columns.as_ref(), columns)?;
         let mut apps = Vec::new();
         for raw_app in page.apps.as_deref().unwrap_or_default() {
-            let app = raw_app.get_ref().trim().to_lowercase();
+            let raw = raw_app.get_ref();
+            if raw.starts_with(char::is_whitespace) || raw.ends_with(char::is_whitespace) {
+                return Err(err(
+                    raw_app.span(),
+                    "app names must not start or end with spaces".into(),
+                ));
+            }
+            let app = raw.to_lowercase();
             if app.contains(['\\', '/']) || !app.ends_with(".exe") || app == ".exe" {
                 return Err(err(
                     raw_app.span(),
@@ -495,11 +502,11 @@ apps = ["spotify.exe", "vlc.exe"]   # optional: Profil
 
     #[test]
     fn apps_rules() {
-        for app in [r"C:\obs\obs64.exe", "bin/obs64.exe", "obs64", ".exe", " .EXE "] {
+        for app in [r"C:\obs\obs64.exe", "bin/obs64.exe", "obs64", ".exe", " .EXE ", " obs64.exe", "obs64.exe "] {
             let e = parse(&format!("[[page]]\nname='OBS'\napps=['{app}']")).unwrap_err();
             assert!(e.starts_with("line 3:"), "{e}");
         }
-        let d = parse("[[page]]\nname='OBS'\napps=[' OBS64.EXE ']").unwrap();
+        let d = parse("[[page]]\nname='OBS'\napps=['OBS64.EXE']").unwrap();
         assert_eq!(d.pages[0].apps, ["obs64.exe"]);
         let e = parse(
             "[[page]]\nname='OBS'\napps=['obs64.exe']\n[[page]]\nname='Other'\napps=['OBS64.EXE']",

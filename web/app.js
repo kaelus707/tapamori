@@ -48,6 +48,7 @@ var out = { want: null, cur: null, last: 0, timer: 0, expire: 0 }; // want: { g,
 var lastDown = 0, toastTimer = 0;
 var pages = [], current = 0; // the deck's pages and the index of the one shown
 var returnPage = null, autoPage = null; // page names: where a profile switch came from / which page it chose
+var livePending = null; // a live page this deck does not have yet (another client edited it); applied when a deck with it arrives
 var livePage;         // last live `page` of this socket; undefined until its first message
 var swipe = null;     // the one swipe candidate: { pointerId, x0, y0 }
 
@@ -76,6 +77,7 @@ function liveConnect() {
   try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/live'); } catch (e) { liveRetry(); return; }
   live = ws;
   livePage = undefined;
+  livePending = null;
   ws.onopen = function () { if (live === ws) ws.send(JSON.stringify({ token: tok })); };
   ws.onmessage = function (e) {
     if (live !== ws) return;
@@ -274,6 +276,7 @@ function render(d) {
   show('deck');
   current = i; // the same page redrawn: no slide
   showPage(i, false);
+  if (livePending !== null && pageIndex(livePending) >= 0) { applyProfile(livePending); livePending = null; }
   liveConnect(); // the PC just answered, so a pending reconnect need not wait out its backoff
 }
 
@@ -322,15 +325,21 @@ function onLivePage(p) {
   if (livePage === undefined) { livePage = p; return; }
   if (p === livePage) return;
   livePage = p;
-  var i = pageIndex(p);
-  if (p !== null && i >= 0) {
-    if (returnPage === null) returnPage = pages[current].name;
-    autoPage = p;
-    showPage(i, false);
-  } else if (p === null && returnPage !== null) {
+  livePending = null;
+  if (p !== null && pageIndex(p) >= 0) applyProfile(p);
+  else if (p !== null) livePending = p;
+  else if (returnPage !== null) {
     if (pages[current].name === autoPage) showPage(Math.max(0, pageIndex(returnPage)), false);
     returnPage = autoPage = null;
   }
+}
+
+// Profile switch to the existing page `name`; the page already on screen is not redrawn.
+function applyProfile(name) {
+  var i = pageIndex(name);
+  if (returnPage === null) returnPage = pages[current].name;
+  autoPage = name;
+  if (i !== current) showPage(i, false);
 }
 
 function setBanner(err) {
