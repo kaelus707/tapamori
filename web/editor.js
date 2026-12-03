@@ -589,7 +589,7 @@ function showCount(el, t) {
 }
 
 let stepsOf = null;   // the key whose list is built
-let stepsShape = "";  // its steps' actions, in order
+let stepsBuilt = [];  // its step objects, in order: a swap of equal kinds still differs
 let stepFocus = null; // [index, button class] to focus after the next build
 
 function stepEl(i) { return $("f-steps").children[i]; }
@@ -617,6 +617,7 @@ function stepRow(k, s, i) {
   sel.value = s.wait !== undefined ? "wait" : s.action;
   sel.onchange = () => {
     k.steps[i] = sel.value === "wait" ? { wait: 500 } : { action: sel.value };
+    stepFocus = [i, "sel"];
     changed();
   };
   head.append(sel);
@@ -711,10 +712,9 @@ function renderSteps() {
   const k = button();
   if (!k || k.action !== "multi") { stepsOf = null; return; }
   const steps = k.steps || (k.steps = []);
-  const shape = steps.map((s) => (s.wait !== undefined ? "wait" : s.action)).join(",");
-  if (k !== stepsOf || shape !== stepsShape) {
+  if (k !== stepsOf || steps.length !== stepsBuilt.length || steps.some((s, i) => s !== stepsBuilt[i])) {
     stepsOf = k;
-    stepsShape = shape;
+    stepsBuilt = steps.slice();
     const list = $("f-steps");
     list.textContent = "";
     steps.forEach((s, i) => list.append(stepRow(k, s, i)));
