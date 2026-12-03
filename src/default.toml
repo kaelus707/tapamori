@@ -1,0 +1,104 @@
+# Tapamori deck. Edit this file, then reload the page on the iPad to apply changes (changing `port` needs a restart).
+#
+# Top level:
+#   port    = TCP port the server listens on (default 7878)
+#   columns = buttons per row, 1 to 12 (default 5)
+#
+# Each [[button]] is one touch button, shown in file order:
+#   label  = text under the icon (required)
+#   icon   = an emoji or short text (optional)
+#   color  = accent color, "#rgb" or "#rrggbb" (optional)
+#   action = what the button does (required), one of:
+#     launch      open a program, file, folder or URL; needs `target`, optional `args`
+#     hotkey      press a key combination; needs `keys`, e.g. "ctrl+shift+esc"
+#     volume_up, volume_down, mute, play_pause, next, previous   media keys
+#     lock        lock the PC
+#   repeat = hold the button to repeat the action (optional; default true
+#            for volume_up and volume_down, false for everything else)
+
+port = 7878
+columns = 5
+
+[[button]]
+label = "Explorer"
+icon = "📁"
+action = "launch"
+target = "explorer.exe"
+
+[[button]]
+label = "Calculator"
+icon = "🧮"
+action = "launch"
+target = "calc.exe"
+
+[[button]]
+label = "Notepad"
+icon = "📝"
+action = "launch"
+target = "notepad.exe"
+
+[[button]]
+label = "Browser"
+icon = "🌐"
+action = "launch"
+target = "https://github.com"
+
+[[button]]
+label = "Task Manager"
+icon = "📊"
+action = "hotkey"
+keys = "ctrl+shift+esc"
+
+[[button]]
+label = "Show Desktop"
+icon = "🖥"
+action = "hotkey"
+keys = "win+d"
+
+[[button]]
+label = "Screenshot"
+icon = "📸"
+action = "hotkey"
+keys = "win+shift+s"
+
+[[button]]
+label = "Volume Down"
+icon = "🔉"
+action = "volume_down"
+
+[[button]]
+label = "Volume Up"
+icon = "🔊"
+action = "volume_up"
+
+[[button]]
+label = "Mute"
+icon = "🔇"
+action = "mute"
+
+[[button]]
+label = "Previous"
+icon = "⏮"
+action = "previous"
+
+[[button]]
+label = "Play/Pause"
+icon = "⏯"
+action = "play_pause"
+
+[[button]]
+label = "Next"
+icon = "⏭"
+action = "next"
+
+[[button]]
+label = "Lock"
+icon = "🔒"
+color = "#f87171"
+action = "lock"
+
+[[button]]
+label = "Settings"
+icon = "⚙"
+action = "launch"
+target = "ms-settings:"
