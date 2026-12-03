@@ -227,7 +227,7 @@ async function heartbeat() {
   beating = false;
   if (stale(r) || r.superseded || pollTimer) return;
   if (r.net) { goOffline(); return; }
-  if (r.status === 200 && validDeck(r.data) && r.data.rev === rev) { setBanner(r.data.error); return; } // error can change without a new rev
+  if (r.status === 200 && validDeck(r.data) && r.data.rev === rev) { setBanner(r.data.error); retryImages(); return; } // error can change without a new rev
   applyDeck(r);
 }
 
@@ -383,20 +383,32 @@ function face(el, b) {
     ic.setAttribute('aria-hidden', 'true');
   }
   if (b.image) {
+    el.imagePath = b.image;
     var cached = images[b.image];
     if (cached && cached.src) {
       var im = imgEl(cached.src);
       if (ic) el.replaceChild(im, ic); else el.appendChild(im);
     } else {
-      // The icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
-      loadImage(b.image).then(function (src) {
-        if (!src || !el.isConnected) return;
-        var im = imgEl(src);
-        if (ic && ic.parentNode === el) el.replaceChild(im, ic); else if (!el.querySelector('.icon-img')) el.insertBefore(im, el.firstChild);
-      });
+      attachImage(el, b.image, ic);
     }
   }
   span(el, 'label', b.label);
+}
+
+// The icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
+function attachImage(el, path, ic) {
+  loadImage(path).then(function (src) {
+    if (!src || !el.isConnected || el.querySelector('.icon-img')) return;
+    var im = imgEl(src);
+    if (ic && ic.parentNode === el) el.replaceChild(im, ic); else el.insertBefore(im, el.firstChild);
+  });
+}
+
+// A failed fetch leaves no entry; an unchanged deck is not redrawn, so the keys on screen try again here.
+function retryImages() {
+  Array.prototype.forEach.call(grid.children, function (el) {
+    if (el.imagePath && !images[el.imagePath]) attachImage(el, el.imagePath, el.querySelector('.icon'));
+  });
 }
 
 function imgEl(src) {
@@ -408,7 +420,8 @@ function imgEl(src) {
   return im;
 }
 
-// Resolves to a blob URL, or null on any failure (the entry is dropped, so the next render retries).
+// Resolves to a blob URL the browser can decode, or null. A failed fetch drops the entry, so it is retried;
+// an undecodable file keeps it, since the same version would fail again.
 function loadImage(path) {
   var e = images[path];
   if (e) return e.p;
@@ -422,8 +435,11 @@ function loadImage(path) {
       var res = await fetch('/api/image/' + path, { headers: { Authorization: 'Bearer ' + sent }, cache: 'no-store', signal: ctl.signal });
       if (res.status === 200) src = URL.createObjectURL(await res.blob());
     } catch (x) { /* timeout or offline: the icon stays */ } finally { clearTimeout(timer); }
+    if (src) {
+      try { await imgEl(src).decode(); } catch (x) { URL.revokeObjectURL(src); src = null; e.bad = true; }
+    }
     if (src && (sid !== session || images[path] !== e)) { URL.revokeObjectURL(src); src = null; } // old session or pruned meanwhile
-    if (src) e.src = src; else if (images[path] === e) delete images[path];
+    if (src) e.src = src; else if (images[path] === e && !e.bad) delete images[path];
     return src;
   })();
   return e.p;
