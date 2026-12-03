@@ -1,16 +1,16 @@
 //! Live audio/media state shown on the deck.
 
-use std::{ptr, thread, time::Duration};
+use std::{process, ptr, thread, time::Duration};
 use tokio::sync::watch;
 use windows::{
-    core::{Error, Result as WindowsResult},
+    core::{Error, Result as WindowsResult, PWSTR},
     Media::Control::{
         GlobalSystemMediaTransportControlsSession as MediaSession,
         GlobalSystemMediaTransportControlsSessionManager as SessionManager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     },
     Win32::{
-        Foundation::RPC_E_CHANGED_MODE,
+        Foundation::{CloseHandle, RPC_E_CHANGED_MODE},
         Media::Audio::{
             eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
             MMDeviceEnumerator,
@@ -19,16 +19,65 @@ use windows::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
             },
+            Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
             WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
         },
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
     },
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct LiveState {
     pub volume: Option<u8>,
     pub muted: Option<bool>,
     pub playing: Option<bool>,
+    #[serde(skip)]
+    pub foreground: Option<String>,
+}
+
+pub fn foreground_exe() -> Option<String> {
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() {
+        return None;
+    }
+
+    let mut pid = 0;
+    if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
+        return None;
+    }
+    exe_of_pid(pid)
+}
+
+fn exe_of_pid(pid: u32) -> Option<String> {
+    if pid == 0 || pid == process::id() {
+        return None;
+    }
+
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let query = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    // Close the process handle even when the image query failed.
+    unsafe { CloseHandle(process) }.ok()?;
+    query.ok()?;
+
+    let path = String::from_utf16(path.get(..len as usize)?).ok()?;
+    exe_file_name(&path)
+}
+
+fn exe_file_name(path: &str) -> Option<String> {
+    let name = path.rsplit(['\\', '/']).next()?;
+    (!name.is_empty()).then(|| name.to_lowercase())
 }
 
 #[allow(dead_code)]
@@ -68,11 +117,12 @@ pub fn spawn_poller(tx: watch::Sender<LiveState>) -> thread::JoinHandle<()> {
         let apartment = MediaApartment::initialize();
         let mut session_manager = None;
         while !tx.is_closed() {
-            let next = if apartment.is_ok() {
+            let mut next = if apartment.is_ok() {
                 read_live_state_in_apartment(&mut session_manager)
             } else {
                 LiveState::default()
             };
+            next.foreground = foreground_exe();
             let changed = *tx.borrow() != next;
             if changed {
                 tx.send_if_modified(|current| {
@@ -181,5 +231,41 @@ mod tests {
             serde_json::to_value(LiveState::default()).unwrap(),
             serde_json::json!({"volume":null,"muted":null,"playing":null})
         );
+    }
+
+    #[test]
+    fn live_state_json_never_contains_foreground() {
+        assert_eq!(
+            serde_json::to_value(LiveState {
+                foreground: Some("obs64.exe".into()),
+                ..Default::default()
+            })
+            .unwrap(),
+            serde_json::json!({"volume":null,"muted":null,"playing":null})
+        );
+    }
+
+    #[test]
+    fn exe_file_name_is_lowercase_file_name() {
+        assert_eq!(
+            exe_file_name(r"C:\Program Files\OBS\bin\64bit\OBS64.EXE"),
+            Some("obs64.exe".into())
+        );
+        assert_eq!(exe_file_name(""), None);
+        assert_eq!(exe_file_name(r"C:\dir\"), None);
+    }
+
+    #[test]
+    fn foreground_exe_never_panics() {
+        if let Some(n) = foreground_exe() {
+            assert_eq!(n, n.to_lowercase());
+            assert!(!n.contains('\\'));
+        }
+    }
+
+    #[test]
+    fn own_and_idle_process_ids_give_none() {
+        assert_eq!(exe_of_pid(0), None);
+        assert_eq!(exe_of_pid(std::process::id()), None);
     }
 }

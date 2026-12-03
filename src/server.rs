@@ -252,7 +252,7 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
             return not_paired(socket).await;
         }
         if send_state {
-            let state = *live.borrow_and_update();
+            let state = live.borrow_and_update().clone();
             if !send_bounded(&mut socket, Message::Text(json!(state).to_string().into())).await {
                 return;
             }
@@ -874,12 +874,23 @@ mod tests {
     async fn live_sends_state_after_token() {
         let f = fx();
         let t = pair(&f).await;
-        let first = crate::audio::LiveState { volume: Some(30), muted: Some(false), playing: None };
+        let first = crate::audio::LiveState {
+            volume: Some(30),
+            muted: Some(false),
+            ..Default::default()
+        };
         f.live_tx.send(first).unwrap();
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
         assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null }));
-        f.live_tx.send(crate::audio::LiveState { volume: Some(42), muted: Some(true), playing: Some(true) }).unwrap();
+        f.live_tx
+            .send(crate::audio::LiveState {
+                volume: Some(42),
+                muted: Some(true),
+                playing: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true }));
     }
 
