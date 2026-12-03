@@ -166,6 +166,15 @@ pub fn version(dir: &Path, name: &str) -> Option<String> {
     Some(format!("{len:x}-{mtime_ms:x}"))
 }
 
+/// Deletes an image file; `Ok(false)` when `name` is not a usable image file in `dir`.
+pub fn remove(dir: &Path, name: &str) -> io::Result<bool> {
+    let _guard = IMAGE_FILES.write().unwrap();
+    let Some((path, _)) = fs::canonicalize(dir).ok().and_then(|real_dir| image_file(&real_dir, name)) else {
+        return Ok(false);
+    };
+    fs::remove_file(path).map(|()| true)
+}
+
 /// `real_dir` is the canonical images dir; a junction as the images folder itself is the user's choice.
 fn image_file(real_dir: &Path, name: &str) -> Option<(PathBuf, Metadata)> {
     if !usable_image_name(name) {

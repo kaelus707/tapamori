@@ -6,7 +6,6 @@ mod actions;
 mod audio;
 mod autostart;
 mod config;
-#[cfg_attr(not(test), allow(dead_code))] // Task 4 wires the image routes; drop this then.
 mod images;
 mod keys;
 mod lan;
