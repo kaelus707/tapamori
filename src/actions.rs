@@ -1,6 +1,6 @@
 #[cfg(windows)]
 use {
-    crate::{config::Action, keys::is_extended},
+    crate::{audio, config::Action, keys::is_extended},
     std::mem::size_of,
     windows::{
         core::{w, PCWSTR},
@@ -49,7 +49,8 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::PlayPause => tap_media_key(VK_MEDIA_PLAY_PAUSE),
         Action::Next => tap_media_key(VK_MEDIA_NEXT_TRACK),
         Action::Previous => tap_media_key(VK_MEDIA_PREV_TRACK),
-        Action::Volume { .. } => Err("Volume slider not available yet".into()),
+        Action::Volume { level: Some(level) } => audio::set_volume(*level),
+        Action::Volume { level: None } => Err("Volume needs a value".into()),
         Action::Lock => unsafe { LockWorkStation() }
             .map_err(|error| format!("could not lock workstation: {error}")),
     }
