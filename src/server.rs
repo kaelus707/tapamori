@@ -35,6 +35,8 @@ pub struct AppState {
     pub last_error: Mutex<Option<String>>,
     /// Listening port; `/connect` only answers a `Host` naming it.
     pub port: u16,
+    /// `port` from the TOML at startup; differs from `port` when it is 0 and the OS picked one.
+    pub config_port: u16,
     pub live: tokio::sync::watch::Receiver<crate::audio::LiveState>,
     /// New at every start; only the `/edit` page carries it, and `/api/editor/*` requires it.
     pub editor_secret: String,
@@ -381,19 +383,19 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Editor page with the secret embedded: only for this PC, never cached, never framed.
+/// Editor page: only for this PC, never cached, never framed. It never carries the secret;
+/// loopback means this machine, not this user, so the tray hands it over in the URL fragment.
 async fn edit_page(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
     if !local_request(st.port, &addr, &headers) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let html = include_str!("../web/editor.html").replace("{{EDITOR_SECRET}}", &st.editor_secret);
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
             (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
         ],
-        html,
+        include_bytes!("../web/editor.html"),
     )
         .into_response()
 }
@@ -453,8 +455,15 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
     if req.config.pages.is_empty() {
         return err(StatusCode::BAD_REQUEST, "Add at least one page");
     }
+    let checked = config::to_toml(&req.config).and_then(|toml| config::parse(&toml).map(|new| (toml, new)));
+    let (toml, new) = match checked {
+        Ok(checked) => checked,
+        Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
+    };
     // The deck lock also serializes saves; save_with_backup uses a fixed temp name. No await below.
     let mut deck = st.deck.lock().unwrap();
+    // Read the revision as late as possible, so a hand edit is not overwritten.
+    // shortcut: a write between this read and the rename still gets lost; a real fix needs a file lock both sides honour.
     let current = match std::fs::read(&st.config_path) {
         Ok(bytes) => bytes,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
@@ -462,17 +471,12 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
     if fnv_hex(&current) != req.rev {
         return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor");
     }
-    let checked = config::to_toml(&req.config).and_then(|toml| config::parse(&toml).map(|new| (toml, new)));
-    let (toml, new) = match checked {
-        Ok(checked) => checked,
-        Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
-    };
     if let Err(e) = config::save_with_backup(&st.config_path, &toml) {
         let message = format!("Could not save tapamori.toml: {e}");
         logln!("[editor] {message}");
         return err(StatusCode::INTERNAL_SERVER_ERROR, &message);
     }
-    let restart = new.port != st.port;
+    let restart = new.port != st.config_port;
     *deck = new;
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
@@ -535,7 +539,9 @@ mod tests {
         let (live_tx, live) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
-            port: deck.port,
+            // `port = 0` lets the OS pick; model that with a fixed bound port.
+            port: if deck.port == 0 { 54321 } else { deck.port },
+            config_port: deck.port,
             deck: Mutex::new(deck),
             pairing: Mutex::new(pairing),
             runner,
@@ -638,6 +644,7 @@ mod tests {
             runner,
             last_error: Mutex::new(None),
             port: 7878,
+            config_port: 7878,
             live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
             editor_secret: crate::pairing::random_hex(),
             images_dir: f.cfg.with_file_name("images"),
@@ -1095,8 +1102,8 @@ mod tests {
         let page = |host: String| Request::builder().uri("/edit").header("host", host).body(Body::empty()).unwrap();
         let (s, _, h, body) = send(&f, LOCAL, page(format!("127.0.0.1:{port}"))).await;
         assert_eq!(s, StatusCode::OK);
-        assert!(body.contains(&format!("<meta name=\"tapamori-editor\" content=\"{secret}\">")));
-        assert!(!body.contains("{{EDITOR_SECRET}}"));
+        assert!(body.contains("/editor.js"));
+        assert!(!body.contains(&secret), "the secret only travels in the tray's URL fragment");
         assert_eq!(h["cache-control"], "no-store");
         assert_eq!(h["content-security-policy"], "frame-ancestors 'none'");
         for (peer, host) in [(LOCAL, format!("evil.com:{port}")), (REMOTE, format!("127.0.0.1:{port}"))] {
@@ -1254,6 +1261,19 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(r["restart"], true);
         assert!(std::fs::read_to_string(&f.cfg).unwrap().contains("port = 7979"));
+    }
+
+    #[tokio::test]
+    async fn editor_put_with_port_zero_needs_no_restart() {
+        let toml = config::DEFAULT_TOML.replace("port = 7878", "port = 0");
+        let f = fx_with(&toml, config::parse(&toml).unwrap());
+        let v = get_config(&f).await;
+        assert_eq!(v["config"]["port"], 0);
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(r["restart"], false);
     }
 
     #[tokio::test]

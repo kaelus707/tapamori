@@ -6,6 +6,7 @@ mod actions;
 mod audio;
 mod autostart;
 mod config;
+#[cfg_attr(not(test), allow(dead_code))] // Task 4 wires the image routes; drop this then.
 mod images;
 mod keys;
 mod lan;
@@ -116,6 +117,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         .build()
         .map_err(|error| format!("Could not start the async runtime: {error}"))?;
     let port = deck.port;
+    let config_port = deck.port;
     let listener = runtime
         .block_on(TcpListener::bind(("0.0.0.0", port)))
         .map_err(|error| match error.kind() {
@@ -144,6 +146,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         runner: Arc::new(actions::run),
         last_error: Mutex::new(last_error),
         port,
+        config_port,
         live: live_rx,
         editor_secret: pairing::random_hex(),
         images_dir: dir.join("images"),
@@ -194,7 +197,13 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
                     }
                 }
             }
-            Command::EditButtons => open_url(&format!("http://127.0.0.1:{port}/edit")),
+            Command::EditButtons => {
+                if !tray::open(&editor_url(port, &state.editor_secret)) {
+                    let error = editor_open_failed(port);
+                    logln!("[open] {error}");
+                    tray::error_box(&error);
+                }
+            }
             Command::EditToml => {
                 let path = state.config_path.to_string_lossy();
                 if !tray::open(&path) && !tray::open_with("notepad.exe", &path) {
@@ -223,6 +232,17 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     // Exit without waiting for in-flight connections or key presses.
     runtime.shutdown_background();
     result.map_err(|error| format!("Could not start the Tapamori tray icon: {error}"))
+}
+
+/// The secret rides in the fragment: browsers never send it, and it stays out of the log.
+fn editor_url(port: u16, secret: &str) -> String {
+    format!("http://127.0.0.1:{port}/edit#{secret}")
+}
+
+/// Without the secret the bare URL only shows the hint, so say where the editor really opens from.
+fn editor_open_failed(port: u16) -> String {
+    format!("Open this address in your browser: http://127.0.0.1:{port}/edit
+Open the editor from the Tapamori tray menu (Edit buttons).")
 }
 
 fn open_failed(path: &str) {
@@ -260,6 +280,15 @@ fn warn_legacy_startup_shortcut() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_url_carries_the_secret_only_in_the_fragment() {
+        assert_eq!(editor_url(7878, "ab12"), "http://127.0.0.1:7878/edit#ab12");
+        let message = editor_open_failed(7878);
+        assert!(message.contains("http://127.0.0.1:7878/edit"), "{message}");
+        assert!(!message.contains('#'), "{message}");
+        assert!(message.contains("Open the editor from the Tapamori tray menu (Edit buttons)."), "{message}");
+    }
 
     #[test]
     fn instance_lock_excludes_a_second_open_until_released() {

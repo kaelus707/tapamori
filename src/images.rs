@@ -1,7 +1,7 @@
 use crate::config::valid_image_name;
 use std::{
     fs::{self, Metadata, OpenOptions},
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind, Read, Write},
     path::{Path, PathBuf},
     sync::RwLock,
     time::UNIX_EPOCH,
@@ -9,6 +9,8 @@ use std::{
 
 pub const MAX_IMAGE_BYTES: usize = 1_048_576;
 const MAX_STEM_LEN: usize = 40;
+/// Hand-placed files may exceed the upload cap; above this nothing is served.
+const MAX_SERVE_BYTES: usize = 8 * 1_048_576;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 // ponytail: one process-wide lock prevents reads during writes. Use per-directory locks if needed.
@@ -67,6 +69,7 @@ pub fn store(dir: &Path, original: &str, bytes: &[u8]) -> Result<String, StoreEr
     let stem = sanitize_stem(original);
     let _guard = IMAGE_FILES.write().unwrap();
     fs::create_dir_all(dir).map_err(StoreError::Io)?;
+    let dir = &fs::canonicalize(dir).map_err(StoreError::Io)?;
 
     'candidate: for index in 1..=999 {
         let name = if index == 1 {
@@ -82,7 +85,11 @@ pub fn store(dir: &Path, original: &str, bytes: &[u8]) -> Result<String, StoreEr
         let path = dir.join(&name);
         loop {
             match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_file() && meta.len() == bytes.len() as u64 => {
+                Ok(meta)
+                    if meta.is_file()
+                        && meta.len() == bytes.len() as u64
+                        && contained_file(dir, &name).is_some() =>
+                {
                     match fs::read(&path) {
                         Ok(existing) if existing == bytes => return Ok(name),
                         Ok(_) => continue 'candidate,
@@ -117,14 +124,16 @@ pub fn store(dir: &Path, original: &str, bytes: &[u8]) -> Result<String, StoreEr
 
 pub fn list(dir: &Path) -> Vec<String> {
     let _guard = IMAGE_FILES.read().unwrap();
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(dir) = fs::canonicalize(dir) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
     let mut names: Vec<_> = entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| usable_image_name(name))
+        .filter(|name| image_file(&dir, name).is_some())
         .collect();
     names.sort_unstable();
     names
@@ -132,15 +141,23 @@ pub fn list(dir: &Path) -> Vec<String> {
 
 pub fn read(dir: &Path, name: &str) -> Option<(Vec<u8>, &'static str)> {
     let _guard = IMAGE_FILES.read().unwrap();
-    let (path, _) = image_file(dir, name)?;
-    let bytes = fs::read(path).ok()?;
+    let (path, _) = image_file(&fs::canonicalize(dir).ok()?, name)?;
+    let file = fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_SERVE_BYTES as u64 {
+        return None;
+    }
+    // Sniff the first 12 bytes before reading the rest; `take` also caps a file that grows meanwhile.
+    let mut file = file.take(MAX_SERVE_BYTES as u64);
+    let mut bytes = Vec::new();
+    (&mut file).take(12).read_to_end(&mut bytes).ok()?;
     let (_, mime) = sniff(&bytes)?;
+    file.read_to_end(&mut bytes).ok()?;
     Some((bytes, mime))
 }
 
 pub fn version(dir: &Path, name: &str) -> Option<String> {
     let _guard = IMAGE_FILES.read().unwrap();
-    let (_, metadata) = image_file(dir, name)?;
+    let (_, metadata) = image_file(&fs::canonicalize(dir).ok()?, name)?;
     let len = metadata.len();
     let mtime_ms = match metadata.modified().ok()?.duration_since(UNIX_EPOCH) {
         Ok(elapsed) => elapsed.as_millis() as i128,
@@ -149,13 +166,25 @@ pub fn version(dir: &Path, name: &str) -> Option<String> {
     Some(format!("{len:x}-{mtime_ms:x}"))
 }
 
-fn image_file(dir: &Path, name: &str) -> Option<(PathBuf, Metadata)> {
+/// `real_dir` is the canonical images dir; a junction as the images folder itself is the user's choice.
+fn image_file(real_dir: &Path, name: &str) -> Option<(PathBuf, Metadata)> {
     if !usable_image_name(name) {
         return None;
     }
-    let path = dir.join(name);
+    contained_file(real_dir, name)
+}
+
+/// A plain file directly in `real_dir`: never a symlink or reparse point, never resolving elsewhere.
+fn contained_file(real_dir: &Path, name: &str) -> Option<(PathBuf, Metadata)> {
+    let path = real_dir.join(name);
     let metadata = fs::symlink_metadata(&path).ok()?;
-    metadata.is_file().then_some((path, metadata))
+    let plain = metadata.is_file() && !metadata.file_type().is_symlink();
+    (plain && real_parent_is(real_dir, &path)).then_some((path, metadata))
+}
+
+/// Containment: `path` resolves to a file whose parent is `real_dir`, the canonical images dir.
+fn real_parent_is(real_dir: &Path, path: &Path) -> bool {
+    fs::canonicalize(path).is_ok_and(|real| real.parent() == Some(real_dir))
 }
 
 fn usable_image_name(name: &str) -> bool {
@@ -178,7 +207,10 @@ fn windows_device_stem(stem: &str) -> bool {
 mod tests {
     use super::*;
     use crate::config::valid_image_name;
-    use std::{fs, path::PathBuf};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -376,6 +408,70 @@ mod tests {
         assert_eq!(read(&dir, "../tapamori.toml"), None);
         assert_eq!(read(&dir, "fake.png"), None);
         assert_eq!(read(&dir, "real.png"), Some((PNG.to_vec(), "image/png")));
+    }
+
+    #[test]
+    fn read_serves_nothing_above_the_serve_cap() {
+        let temp = TempDir::new();
+        let mut bytes = vec![0; MAX_SERVE_BYTES];
+        bytes[..PNG.len()].copy_from_slice(PNG);
+        fs::write(temp.0.join("max.png"), &bytes).unwrap();
+        assert_eq!(read(&temp.0, "max.png"), Some((bytes.clone(), "image/png")));
+        bytes.resize(9 * 1_048_576, 0);
+        fs::write(temp.0.join("big.png"), &bytes).unwrap();
+        assert_eq!(read(&temp.0, "big.png"), None);
+    }
+
+    /// `mklink /J` needs no admin rights, unlike a file symlink.
+    fn junction(link: &Path, target: &Path) {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn links_inside_images_are_never_used() {
+        let temp = TempDir::new();
+        let dir = temp.0.join("images");
+        let outside = temp.0.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(outside.join("secret.png"), PNG).unwrap();
+        junction(&dir.join("folder.png"), &outside);
+        let file_link = std::os::windows::fs::symlink_file(outside.join("secret.png"), dir.join("link.png")).is_ok();
+
+        assert!(list(&dir).is_empty());
+        for name in ["folder.png", "link.png"] {
+            assert_eq!(read(&dir, name), None, "{name}");
+            assert_eq!(version(&dir, name), None, "{name}");
+        }
+        if file_link {
+            assert_eq!(store(&dir, "link.png", PNG).unwrap(), "link-2.png");
+        } else {
+            eprintln!("file symlinks need Developer Mode or admin here; checked the junction only");
+        }
+    }
+
+    #[test]
+    fn images_dir_itself_may_be_a_junction() {
+        let temp = TempDir::new();
+        let real = temp.0.join("real");
+        fs::create_dir(&real).unwrap();
+        let dir = temp.0.join("images");
+        junction(&dir, &real);
+        assert_eq!(store(&dir, "logo.png", PNG).unwrap(), "logo.png");
+        assert_eq!(fs::read(real.join("logo.png")).unwrap(), PNG);
+        assert_eq!(list(&dir), ["logo.png"]);
+        assert_eq!(read(&dir, "logo.png"), Some((PNG.to_vec(), "image/png")));
+        assert!(version(&dir, "logo.png").is_some());
+        let canonical = |path: &Path| fs::canonicalize(path).unwrap();
+        assert!(real_parent_is(&canonical(&real), &dir.join("logo.png")));
+        assert!(!real_parent_is(&canonical(&temp.0), &dir.join("logo.png")));
     }
 
     #[test]
