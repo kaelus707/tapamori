@@ -49,15 +49,17 @@ pub enum Command {
     ShowConnect = 1,
     NewCode,
     EditButtons,
+    EditToml,
     OpenLog,
     ToggleAutostart,
     Quit,
 }
 
-const MENU: [(Command, PCWSTR); 6] = [
+const MENU: [(Command, PCWSTR); 7] = [
     (Command::ShowConnect, w!("Show address / QR code")),
     (Command::NewCode, w!("New pairing code…")),
     (Command::EditButtons, w!("Edit buttons")),
+    (Command::EditToml, w!("Edit tapamori.toml")),
     (Command::OpenLog, w!("Open log")),
     (Command::ToggleAutostart, w!("Start with Windows")),
     (Command::Quit, w!("Quit")),
@@ -462,6 +464,7 @@ mod tests {
             Command::ShowConnect,
             Command::NewCode,
             Command::EditButtons,
+            Command::EditToml,
             Command::OpenLog,
             Command::ToggleAutostart,
             Command::Quit,
@@ -470,5 +473,12 @@ mod tests {
         }
         assert_eq!(Command::from_id(0), None);
         assert_eq!(Command::from_id(99), None);
+    }
+
+    #[test]
+    fn menu_lists_edit_toml_after_edit_buttons() {
+        let position = |wanted| MENU.iter().position(|&(command, _)| command == wanted).unwrap();
+        assert_eq!(position(Command::EditToml), position(Command::EditButtons) + 1);
+        assert_eq!(MENU.len(), 7);
     }
 }

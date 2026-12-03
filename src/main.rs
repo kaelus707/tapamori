@@ -144,6 +144,8 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         last_error: Mutex::new(last_error),
         port,
         live: live_rx,
+        editor_secret: pairing::random_hex(),
+        images_dir: dir.join("images"),
     });
 
     let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>();
@@ -157,14 +159,15 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         }
     });
 
-    let connect_url = format!("http://127.0.0.1:{port}/connect");
-    let open_connect = || {
-        if !tray::open(&connect_url) {
-            let error = format!("Open this address in your browser: {connect_url}");
-            logln!("[connect] {error}");
+    let open_url = |url: &str| {
+        if !tray::open(url) {
+            let error = format!("Open this address in your browser: {url}");
+            logln!("[open] {error}");
             tray::error_box(&error);
         }
     };
+    let connect_url = format!("http://127.0.0.1:{port}/connect");
+    let open_connect = || open_url(&connect_url);
     if !state.pairing.lock().unwrap().has_devices() {
         open_connect();
     }
@@ -190,7 +193,8 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
                     }
                 }
             }
-            Command::EditButtons => {
+            Command::EditButtons => open_url(&format!("http://127.0.0.1:{port}/edit")),
+            Command::EditToml => {
                 let path = state.config_path.to_string_lossy();
                 if !tray::open(&path) && !tray::open_with("notepad.exe", &path) {
                     open_failed(&path);

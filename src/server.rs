@@ -1,14 +1,16 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::audio::LiveState;
-use crate::config::{self, Action, Deck};
+use crate::config::{self, Action, Deck, EditConfig};
 use crate::lan::{lan_urls, qr_svg};
 use crate::pairing::{PairResult, Pairing};
 use axum::{
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+        rejection::JsonRejection,
         ConnectInfo, FromRequest, Request, State,
     },
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -34,6 +36,10 @@ pub struct AppState {
     /// Listening port; `/connect` only answers a `Host` naming it.
     pub port: u16,
     pub live: tokio::sync::watch::Receiver<crate::audio::LiveState>,
+    /// New at every start; only the `/edit` page carries it, and `/api/editor/*` requires it.
+    pub editor_secret: String,
+    #[allow(dead_code)] // The image routes use this in Task 4.
+    pub images_dir: PathBuf,
 }
 
 type Shared = Arc<AppState>;
@@ -83,14 +89,18 @@ async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAdd
     }
 }
 
-fn deck_revision(deck: &Deck) -> String {
-    let debug = format!("{deck:?}");
+/// FNV-1a as 16 hex characters.
+fn fnv_hex(bytes: &[u8]) -> String {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in debug.bytes() {
-        hash ^= u64::from(byte);
+    for byte in bytes {
+        hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+fn deck_revision(deck: &Deck) -> String {
+    fnv_hex(format!("{deck:?}").as_bytes())
 }
 
 async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
@@ -314,16 +324,21 @@ async fn send_bounded(socket: &mut WebSocket, msg: Message) -> bool {
     matches!(tokio::time::timeout(LIVE_RECHECK, socket.send(msg)).await, Ok(Ok(())))
 }
 
-/// Local connect page with the pairing code: only for this PC, so loopback peer and loopback Host (blocks DNS rebinding).
-async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
-    let port = st.port;
+/// Only this PC: loopback peer and a loopback `Host` with our port (blocks DNS rebinding).
+fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
     let host_ok = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| {
         let host = h.strip_suffix(&format!(":{port}")).or((port == 80).then_some(h));
         host.is_some_and(|host| {
             ["127.0.0.1", "localhost", "[::1]"].iter().any(|allowed| host.eq_ignore_ascii_case(allowed))
         })
     });
-    if !addr.ip().is_loopback() || !host_ok {
+    addr.ip().is_loopback() && host_ok
+}
+
+/// Local connect page with the pairing code: only for this PC.
+async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let port = st.port;
+    if !local_request(port, &addr, &headers) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let code = st.pairing.lock().unwrap().code().to_owned();
@@ -361,12 +376,122 @@ ol {{ text-align: left; color: #9aa0a8; padding-left: 20px; margin: 0 0 24px; }}
     )
 }
 
+/// Constant time for equal lengths; the length itself is not secret.
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Editor page with the secret embedded: only for this PC, never cached, never framed.
+async fn edit_page(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if !local_request(st.port, &addr, &headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let html = include_str!("../web/editor.html").replace("{{EDITOR_SECRET}}", &st.editor_secret);
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        ],
+        html,
+    )
+        .into_response()
+}
+
+/// All of `/api/editor/*`: local request, the secret, and for writes a same-origin `Origin` if sent.
+/// Runs before any body is read; every failure is a bare 404.
+async fn editor_guard(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let secret_ok = headers
+        .get("x-tapamori-editor")
+        .is_some_and(|v| same_secret(v.as_bytes(), st.editor_secret.as_bytes()));
+    let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::DELETE);
+    let origin_ok = !writes
+        || headers.get(header::ORIGIN).is_none_or(|origin| {
+            headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
+        });
+    if !local_request(st.port, &addr, headers) || !secret_ok || !origin_ok {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
+}
+
+async fn editor_get_config(State(st): State<Shared>) -> Response {
+    let bytes = match std::fs::read(&st.config_path) {
+        Ok(bytes) => bytes,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
+    };
+    let parsed = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(config::parse_edit);
+    match parsed {
+        Ok(config) => Json(json!({ "rev": fnv_hex(&bytes), "config": config })).into_response(),
+        Err(e) => err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("tapamori.toml has an error: {e}. Fix it by hand, then reload the editor."),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveReq {
+    rev: String,
+    config: EditConfig,
+}
+
+/// The `line N: ` prefix points into the generated TOML, which the editor user never sees.
+fn without_line(e: &str) -> &str {
+    e.strip_prefix("line ")
+        .and_then(|rest| rest.split_once(": "))
+        .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(e, |(_, message)| message)
+}
+
+async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>, JsonRejection>) -> Response {
+    let req = match body {
+        Ok(Json(req)) => req,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e.body_text()),
+    };
+    if req.config.pages.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "Add at least one page");
+    }
+    // The deck lock also serializes saves; save_with_backup uses a fixed temp name. No await below.
+    let mut deck = st.deck.lock().unwrap();
+    let current = match std::fs::read(&st.config_path) {
+        Ok(bytes) => bytes,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
+    };
+    if fnv_hex(&current) != req.rev {
+        return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor");
+    }
+    let checked = config::to_toml(&req.config).and_then(|toml| config::parse(&toml).map(|new| (toml, new)));
+    let (toml, new) = match checked {
+        Ok(checked) => checked,
+        Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
+    };
+    if let Err(e) = config::save_with_backup(&st.config_path, &toml) {
+        let message = format!("Could not save tapamori.toml: {e}");
+        logln!("[editor] {message}");
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &message);
+    }
+    let restart = new.port != st.port;
+    *deck = new;
+    *st.last_error.lock().unwrap() = None;
+    logln!("[editor] saved tapamori.toml");
+    Json(json!({ "rev": fnv_hex(toml.as_bytes()), "restart": restart })).into_response()
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
+    let editor_api = Router::new()
+        .route("/config", get(editor_get_config).put(editor_put_config))
+        .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
     Router::new()
         .route("/", get(|| async { asset("text/html; charset=utf-8", include_bytes!("../web/index.html")) }))
         .route("/app.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/app.css")) }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/app.js")) }))
         .route("/icon.png", get(|| async { asset("image/png", include_bytes!("../web/icon.png")) }))
+        .route("/editor.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/editor.css")) }))
+        .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
+        .route("/edit", get(edit_page))
+        .nest("/api/editor", editor_api)
         .route("/api/pair", post(pair))
         .route("/api/deck", get(get_deck))
         .route("/api/press", post(press))
@@ -416,6 +541,8 @@ mod tests {
             runner,
             last_error: Mutex::new(None),
             live,
+            editor_secret: crate::pairing::random_hex(),
+            images_dir: dir.join("images"),
         });
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         Fx { app, state, calls, cfg, live_tx }
@@ -512,6 +639,8 @@ mod tests {
             last_error: Mutex::new(None),
             port: 7878,
             live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
+            editor_secret: crate::pairing::random_hex(),
+            images_dir: f.cfg.with_file_name("images"),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -909,6 +1038,239 @@ mod tests {
         assert_eq!(r.headers()["content-type"], "image/png");
         let (_, _, r) = call(&f, "GET", "/app.js", None, None).await;
         assert!(r.headers()["content-type"].to_str().unwrap().contains("javascript"));
+        let (s, _, r) = call(&f, "GET", "/editor.js", None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(r.headers()["content-type"].to_str().unwrap().contains("javascript"));
+        let (s, _, r) = call(&f, "GET", "/editor.css", None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
+    }
+
+    const LOCAL: [u8; 4] = [127, 0, 0, 1];
+    const REMOTE: [u8; 4] = [192, 168, 1, 5];
+
+    /// A request as the editor page sends it: loopback `Host` and the secret. Tests remove or change headers.
+    fn editor_req(f: &Fx, method: &str, uri: &str, body: Option<&str>) -> Request<Body> {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", format!("127.0.0.1:{}", f.state.port))
+            .header("x-tapamori-editor", &f.state.editor_secret);
+        if body.is_some() {
+            b = b.header("content-type", "application/json");
+        }
+        b.body(Body::from(body.unwrap_or("").to_owned())).unwrap()
+    }
+
+    /// Sends from the given peer; returns status, JSON (or Null), headers and the raw body.
+    async fn send(f: &Fx, peer: [u8; 4], req: Request<Body>) -> (StatusCode, Value, HeaderMap, String) {
+        let app = router(f.state.clone()).layer(MockConnectInfo(SocketAddr::from((peer, 5555))));
+        let res = app.oneshot(req).await.unwrap();
+        let (parts, body) = res.into_parts();
+        let text = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        (parts.status, serde_json::from_str(&text).unwrap_or(Value::Null), parts.headers, text)
+    }
+
+    async fn get_config(f: &Fx) -> Value {
+        let (s, v, _, _) = send(f, LOCAL, editor_req(f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        v
+    }
+
+    async fn put_config(f: &Fx, rev: &Value, config: &Value) -> (StatusCode, Value) {
+        let body = json!({ "rev": rev, "config": config }).to_string();
+        let (s, v, _, _) = send(f, LOCAL, editor_req(f, "PUT", "/api/editor/config", Some(&body))).await;
+        (s, v)
+    }
+
+    fn bak(f: &Fx) -> PathBuf {
+        f.cfg.with_extension("toml.bak")
+    }
+
+    #[tokio::test]
+    async fn edit_page_only_for_loopback() {
+        let f = fx();
+        let port = f.state.port;
+        let secret = f.state.editor_secret.clone();
+        let page = |host: String| Request::builder().uri("/edit").header("host", host).body(Body::empty()).unwrap();
+        let (s, _, h, body) = send(&f, LOCAL, page(format!("127.0.0.1:{port}"))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains(&format!("<meta name=\"tapamori-editor\" content=\"{secret}\">")));
+        assert!(!body.contains("{{EDITOR_SECRET}}"));
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(h["content-security-policy"], "frame-ancestors 'none'");
+        for (peer, host) in [(LOCAL, format!("evil.com:{port}")), (REMOTE, format!("127.0.0.1:{port}"))] {
+            let (s, _, _, body) = send(&f, peer, page(host.clone())).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{host}");
+            assert!(!body.contains(&secret), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn editor_api_requires_all_four_checks() {
+        let f = fx();
+        let port = f.state.port;
+        let token = pair(&f).await;
+        let uri = "/api/editor/config";
+        let (s, _, h, _) = send(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(h.get("access-control-allow-origin").is_none());
+
+        let secret = f.state.editor_secret.clone();
+        let flipped = format!("{}{}", &secret[..63], if secret.ends_with('0') { '1' } else { '0' });
+        let with = |name: &str, value: &str| {
+            let mut r = editor_req(&f, "GET", uri, None);
+            r.headers_mut().insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), value.parse().unwrap());
+            r
+        };
+        let without = |name: &str| {
+            let mut r = editor_req(&f, "GET", uri, None);
+            r.headers_mut().remove(name);
+            r
+        };
+        let mut bearer_only = without("x-tapamori-editor");
+        bearer_only.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let cases = [
+            ("no secret", LOCAL, without("x-tapamori-editor")),
+            ("no host", LOCAL, without("host")),
+            ("wrong secret", LOCAL, with("x-tapamori-editor", &flipped)),
+            ("longer secret", LOCAL, with("x-tapamori-editor", &format!("{secret}0"))),
+            ("foreign host", LOCAL, with("host", &format!("evil.com:{port}"))),
+            ("remote peer", REMOTE, editor_req(&f, "GET", uri, None)),
+            ("bearer only", LOCAL, bearer_only),
+        ];
+        for (name, peer, req) in cases {
+            let (s, _, h, body) = send(&f, peer, req).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{name}");
+            assert!(body.is_empty(), "{name}");
+            assert!(h.get("access-control-allow-origin").is_none(), "{name}");
+        }
+
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        let body = json!({ "rev": v["rev"], "config": config }).to_string();
+        let put = |origin: Option<&str>| {
+            let mut r = editor_req(&f, "PUT", uri, Some(&body));
+            if let Some(origin) = origin {
+                r.headers_mut().insert("origin", origin.parse().unwrap());
+            }
+            r
+        };
+        let (s, _, h, _) = send(&f, LOCAL, put(Some("http://evil.com"))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(h.get("access-control-allow-origin").is_none());
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), config::DEFAULT_TOML);
+        let (s, saved, h, _) = send(&f, LOCAL, put(Some(&format!("http://127.0.0.1:{port}")))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(h.get("access-control-allow-origin").is_none());
+        let body = json!({ "rev": saved["rev"], "config": config }).to_string();
+        let (s, _, h, _) = send(&f, LOCAL, editor_req(&f, "PUT", uri, Some(&body))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(h.get("access-control-allow-origin").is_none());
+    }
+
+    #[tokio::test]
+    async fn editor_get_config_returns_rev_and_full_config() {
+        let f = fx();
+        let v = get_config(&f).await;
+        assert_eq!(v["rev"], fnv_hex(config::DEFAULT_TOML.as_bytes()));
+        assert_eq!(v["config"]["port"], 7878);
+        assert_eq!(v["config"]["pages"][0]["buttons"][0]["target"], "explorer.exe");
+    }
+
+    #[tokio::test]
+    async fn editor_get_config_broken_toml_is_422() {
+        let f = fx();
+        std::fs::write(&f.cfg, "columns = \n").unwrap();
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let error = v["error"].as_str().unwrap();
+        assert!(error.starts_with("tapamori.toml has an error: line "), "{error}");
+        assert!(error.ends_with(". Fix it by hand, then reload the editor."), "{error}");
+    }
+
+    #[tokio::test]
+    async fn editor_put_saves_backup_and_deck() {
+        let f = fx();
+        let token = pair(&f).await;
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        let saved = std::fs::read_to_string(&f.cfg).unwrap();
+        assert_ne!(r["rev"], v["rev"]);
+        assert_eq!(r["rev"], fnv_hex(saved.as_bytes()));
+        assert!(saved.starts_with(config::EDITOR_HEADER));
+        assert_eq!(std::fs::read_to_string(bak(&f)).unwrap(), config::DEFAULT_TOML);
+        assert_eq!(r["restart"], false);
+        assert_eq!(f.state.deck.lock().unwrap().button(0).unwrap().label, "Files");
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&token), None).await;
+        assert_eq!(deck["buttons"][0]["label"], "Files");
+    }
+
+    #[tokio::test]
+    async fn editor_put_stale_rev_is_409() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let by_hand = config::DEFAULT_TOML.replace("explorer.exe", "notepad.exe");
+        std::fs::write(&f.cfg, &by_hand).unwrap();
+        let (s, r) = put_config(&f, &v["rev"], &v["config"]).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(r, json!({ "error": "tapamori.toml changed on disk; reload the editor" }));
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), by_hand);
+        assert!(!bak(&f).exists());
+    }
+
+    #[tokio::test]
+    async fn editor_put_invalid_is_400_and_writes_nothing() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["target"] = Value::Null;
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let error = r["error"].as_str().unwrap();
+        assert!(error.contains("target") && !error.starts_with("line "), "{error}");
+
+        let mut config = v["config"].clone();
+        config["pages"] = json!([]);
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(r["error"].is_string());
+
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), config::DEFAULT_TOML);
+        assert!(!bak(&f).exists());
+    }
+
+    #[tokio::test]
+    async fn editor_put_port_change_says_restart() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["port"] = json!(7979);
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(r["restart"], true);
+        assert!(std::fs::read_to_string(&f.cfg).unwrap().contains("port = 7979"));
+    }
+
+    #[tokio::test]
+    async fn editor_put_write_failure_is_500_and_keeps_file() {
+        let f = fx();
+        let token = pair(&f).await;
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["label"] = json!("Files");
+        std::fs::create_dir(f.cfg.with_extension("toml.tmp")).unwrap();
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        let error = r["error"].as_str().unwrap();
+        assert!(error.starts_with("Could not save tapamori.toml: "), "{error}");
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), config::DEFAULT_TOML);
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&token), None).await;
+        assert_eq!(deck["buttons"][0]["label"], "Explorer");
     }
 
     type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
