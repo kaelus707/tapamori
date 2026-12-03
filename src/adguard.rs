@@ -38,6 +38,15 @@ pub enum AdguardError {
     Timeout,
 }
 
+impl fmt::Display for AdguardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreachable(reason) => f.write_str(reason),
+            Self::Timeout => f.write_str("HTTP request timed out"),
+        }
+    }
+}
+
 pub struct Timing {
     pub poll: Duration,
     pub timeout: Duration,
@@ -121,11 +130,12 @@ impl AdguardHandle {
                 let result = toggle_blocking(&agent, &target.settings, known, deadline);
                 (Some(io), result)
             });
-            let (_io, result) = job
-                .await
-                .unwrap_or_else(|_| (None, Err("AdGuard request task failed".into())));
+            let (_io, result) = job.await.unwrap_or_else(|_| {
+                let failed = AdguardError::Unreachable("AdGuard request task failed".into());
+                (None, Err(failed))
+            });
             self.publish(&session, result.as_ref().ok().copied());
-            result.map_err(AdguardError::Unreachable)
+            result
         })
         .await;
 
@@ -214,7 +224,7 @@ async fn poll(
                 let target = session.clone();
                 let agent = agent.clone();
                 task::spawn_blocking(move || {
-                    let result = status(&agent, &target.settings);
+                    let result = status(&agent, &target.settings).map_err(|e| e.to_string());
                     (Some(io), result)
                 })
                 .await
@@ -268,20 +278,24 @@ fn agent(t: &Timing) -> ureq::Agent {
 
 fn ok_response(
     response: Result<Response<ureq::Body>, ureq::Error>,
-) -> Result<Response<ureq::Body>, String> {
+) -> Result<Response<ureq::Body>, AdguardError> {
     // Avoid exposing request details or server-supplied response text.
     let response = response.map_err(|error| match error {
-        ureq::Error::Timeout(_) => "HTTP request timed out".to_owned(),
-        ureq::Error::Io(error) => format!("HTTP I/O error ({:?})", error.kind()),
-        _ => "HTTP request failed".to_owned(),
+        ureq::Error::Timeout(_) => AdguardError::Timeout,
+        ureq::Error::Io(error) => {
+            AdguardError::Unreachable(format!("HTTP I/O error ({:?})", error.kind()))
+        }
+        _ => AdguardError::Unreachable("HTTP request failed".into()),
     })?;
     if response.status() != StatusCode::OK {
-        return Err(format!("HTTP {}", response.status().as_u16()));
+        let status = response.status().as_u16();
+        return Err(AdguardError::Unreachable(format!("HTTP {status}")));
     }
     Ok(response)
 }
 
-fn status(agent: &ureq::Agent, s: &AdguardSettings) -> Result<bool, String> {
+fn status(agent: &ureq::Agent, s: &AdguardSettings) -> Result<bool, AdguardError> {
+    let unreachable = |reason: &str| AdguardError::Unreachable(reason.into());
     let mut req = agent.get(format!("{}/control/status", s.base));
     if let Some(auth) = &s.auth {
         req = req.header(header::AUTHORIZATION, auth.as_str());
@@ -291,8 +305,8 @@ fn status(agent: &ureq::Agent, s: &AdguardSettings) -> Result<bool, String> {
         .with_config()
         .limit(64 * 1024)
         .read_to_string()
-        .map_err(|_| "could not read status body (64 KiB limit)".to_owned())?;
-    parse_status(&body)
+        .map_err(|_| unreachable("could not read status body (64 KiB limit)"))?;
+    parse_status(&body).map_err(|reason| unreachable(&reason))
 }
 
 fn toggle_blocking(
@@ -300,7 +314,7 @@ fn toggle_blocking(
     s: &AdguardSettings,
     known: Option<bool>,
     deadline: std::time::Instant,
-) -> Result<bool, String> {
+) -> Result<bool, AdguardError> {
     let current = match known {
         Some(value) => value,
         None => status(agent, s)?,
@@ -309,7 +323,7 @@ fn toggle_blocking(
     let remaining = deadline
         .checked_duration_since(std::time::Instant::now())
         .filter(|left| !left.is_zero())
-        .ok_or("press deadline passed before the toggle")?;
+        .ok_or(AdguardError::Timeout)?;
     let mut req = agent
         .post(format!("{}/control/protection", s.base))
         .config()
@@ -706,10 +720,25 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(result.is_err());
+        assert_eq!(result, Err(AdguardError::Timeout));
         time::sleep(Duration::from_millis(300)).await;
         assert!(fake.seen().iter().all(|(method, ..)| method != "POST"));
         assert!(fake.protection());
+    }
+
+    #[tokio::test]
+    async fn post_past_the_press_budget_is_a_timeout() {
+        let fake = start_fake().await;
+        fake.set_delay(Duration::from_millis(250));
+        let settings = settings(&fake.url, "pw");
+        // Less budget is left than the agent timeout: the POST hits the press deadline first.
+        let deadline = std::time::Instant::now() + Duration::from_millis(100);
+        let result = task::spawn_blocking(move || {
+            toggle_blocking(&agent(&Timing::FAST), &settings, Some(true), deadline)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, Err(AdguardError::Timeout));
     }
 
     #[tokio::test]
