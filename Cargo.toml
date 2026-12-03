@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 if-addrs = "0.15.0"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 rand = "0.10.4"
@@ -14,7 +14,9 @@ tokio = { version = "1.54.1", features = ["full"] }
 toml = "1.2.3"
 
 [dev-dependencies]
+futures-util = "0.3.34"
 http-body-util = "0.1.5"
+tokio-tungstenite = "0.29"
 tower = { version = "0.5.3", features = ["util"] }
 
 [target.'cfg(windows)'.dependencies]
