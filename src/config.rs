@@ -87,11 +87,11 @@ pub fn parse(src: &str) -> Result<Deck, String> {
         let aspan = act.span();
         let action = match act.get_ref().as_str() {
             "launch" => Action::Launch {
-                target: b.target.ok_or_else(|| err(aspan.clone(), "`launch` needs `target`".into()))?,
+                target: b.target.ok_or_else(|| err(span.clone(), "`launch` needs `target`".into()))?,
                 args: b.args,
             },
             "hotkey" => {
-                let k = b.keys.ok_or_else(|| err(aspan.clone(), "`hotkey` needs `keys`".into()))?;
+                let k = b.keys.ok_or_else(|| err(span.clone(), "`hotkey` needs `keys`".into()))?;
                 Action::Hotkey { keys: parse_keys(k.get_ref()).map_err(|m| err(k.span(), m))? }
             }
             "volume_up" => Action::VolumeUp,
@@ -124,14 +124,41 @@ pub fn parse(src: &str) -> Result<Deck, String> {
 mod tests {
     use super::*;
 
-    #[test] fn default_deck_parses() { let d = parse(DEFAULT_TOML).unwrap(); assert_eq!(d.buttons.len(), 15); assert_eq!(d.columns, 5); assert_eq!(d.port, 7878); }
+    #[test] fn default_deck_parses() {
+        let d = parse(DEFAULT_TOML).unwrap();
+        assert_eq!(d.columns, 5);
+        assert_eq!(d.port, 7878);
+        let launch = |t: &str| Action::Launch { target: t.into(), args: None };
+        let hot = |k: &str| Action::Hotkey { keys: parse_keys(k).unwrap() };
+        let want = [
+            ("Explorer", launch("explorer.exe")),
+            ("Calculator", launch("calc.exe")),
+            ("Notepad", launch("notepad.exe")),
+            ("Browser", launch("https://github.com")),
+            ("Task Manager", hot("ctrl+shift+esc")),
+            ("Show Desktop", hot("win+d")),
+            ("Screenshot", hot("win+shift+s")),
+            ("Volume Down", Action::VolumeDown),
+            ("Volume Up", Action::VolumeUp),
+            ("Mute", Action::Mute),
+            ("Previous", Action::Previous),
+            ("Play/Pause", Action::PlayPause),
+            ("Next", Action::Next),
+            ("Lock", Action::Lock),
+            ("Settings", launch("ms-settings:")),
+        ];
+        let got: Vec<_> = d.buttons.iter().map(|b| (b.label.as_str(), b.action.clone())).collect();
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(want.iter()) { assert_eq!(g.0, w.0); assert_eq!(g.1, w.1); }
+    }
     #[test] fn repeat_defaults() { let d = parse(DEFAULT_TOML).unwrap(); for b in &d.buttons { assert_eq!(b.repeat, matches!(b.action, Action::VolumeUp | Action::VolumeDown)); } }
     #[test] fn repeat_override() { let d = parse("[[button]]\nlabel='x'\naction='mute'\nrepeat=true\n").unwrap(); assert!(d.buttons[0].repeat); }
     #[test] fn unknown_action_has_line() { let e = parse("columns = 4\n\n[[button]]\nlabel='x'\naction='explode'\n").unwrap_err(); assert!(e.starts_with("line 5:"), "{e}"); assert!(e.contains("explode")); }
     #[test] fn unknown_key_has_line() { let e = parse("[[button]]\nlabel='x'\naction='hotkey'\nkeys='ctrl+nope'\n").unwrap_err(); assert!(e.starts_with("line 4:"), "{e}"); }
     #[test] fn syntax_error_has_line() { let e = parse("port = 7878\ncolumns = \n").unwrap_err(); assert!(e.starts_with("line 2:"), "{e}"); }
     #[test] fn rejects_bad_color() { assert!(parse("[[button]]\nlabel='x'\naction='lock'\ncolor='red; background:url(x)'\n").is_err()); assert!(parse("[[button]]\nlabel='x'\naction='lock'\ncolor='#38bdf8'\n").is_ok()); }
-    #[test] fn launch_needs_target() { assert!(parse("[[button]]\nlabel='x'\naction='launch'\n").is_err()); }
+    #[test] fn launch_needs_target() { let e = parse("columns = 4\n\n[[button]]\nlabel='x'\naction='launch'\n").unwrap_err(); assert!(e.starts_with("line 3:"), "{e}"); assert!(e.contains("target")); }
+    #[test] fn hotkey_needs_keys() { let e = parse("columns = 4\n\n[[button]]\nlabel='x'\naction='hotkey'\n").unwrap_err(); assert!(e.starts_with("line 3:"), "{e}"); assert!(e.contains("keys")); }
     #[test] fn rejects_unknown_field() { assert!(parse("[[button]]\nlabel='x'\naction='lock'\nlabl='y'\n").is_err()); }
     #[test] fn empty_deck_ok() { assert_eq!(parse("").unwrap().buttons.len(), 0); }
     #[test] fn columns_range() { assert!(parse("columns = 0").is_err()); assert!(parse("columns = 13").is_err()); assert!(parse("columns = 12").is_ok()); }
