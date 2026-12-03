@@ -252,7 +252,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
                             update::Ask::YesNo => {
                                 if tray::confirm(&text) {
                                     if let update::Outcome::Newer { url, .. } = &outcome {
-                                        tray::open(url);
+                                        open_url(url);
                                     }
                                 }
                             }

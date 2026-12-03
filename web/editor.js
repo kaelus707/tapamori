@@ -441,11 +441,14 @@ function devFail(status, data) {
   errorBar(status, data, false);
 }
 
+let devStale = false; // a refresh waited for an open rename field; that field reloads when it closes
 async function loadDevices(keepMsg) {
   const { status, data } = await api("GET", "/api/editor/devices");
   if (status !== 200 || !Array.isArray(data)) return errorBar(status, data, false);
   if (keepMsg !== true) $("dev-msg").textContent = "";
   const list = $("dev-list"), now = Math.floor(Date.now() / 1000);
+  if (list.querySelector("input")) { devStale = true; return; } // never drop a rename in progress
+  devStale = false;
   list.replaceChildren(...data.map((d) => deviceRow(d, now)));
   $("dev-empty").hidden = data.length > 0;
 }
@@ -471,16 +474,17 @@ function deviceRow(d, now) {
       if (done) return;
       const label = input.value;
       done = true;
-      if (!save || label === d.label) { input.replaceWith(name); if (!save) name.focus(); return; }
+      const close = () => { input.replaceWith(name); if (devStale) return loadDevices(true); };
+      if (!save || label === d.label) { const r = close(); if (!save) name.focus(); return r; }
       const { status, data } = await api("PATCH", "/api/editor/devices/" + encodeURIComponent(d.id), { label });
-      if (status === 200) return loadDevices();
+      if (status === 200) { input.replaceWith(name); return loadDevices(); }
       if (status === 400) { // keep the field open
         done = false;
         $("dev-msg").textContent = (data && data.error) || "Could not rename.";
         input.focus();
         return;
       }
-      input.replaceWith(name);
+      close();
       devFail(status, data);
     };
     input.onkeydown = (e) => {
@@ -511,7 +515,8 @@ function deviceRow(d, now) {
     if (!(await ask("Unpair " + d.label + "? It must enter the pairing code again.", "Unpair"))) return;
     const { status, data } = await api("DELETE", "/api/editor/devices/" + encodeURIComponent(d.id));
     if (status === 204) return loadDevices();
-    devFail(status, data);
+    if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
+    $("dev-msg").textContent = (data && data.error) || "Could not unpair.";
   };
   li.append(main, del);
   return li;

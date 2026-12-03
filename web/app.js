@@ -78,8 +78,10 @@ function isStandalone() {
 }
 
 // Keeps the screen on while the deck is shown: Screen Wake Lock where there is one, else a muted looping video.
-var wake = null, wakeAsking = false, wakeVideo = null;
-function keepAwake(on) {
+var wake = null, wakeAsking = false, wakeVideo = null, wakeWanted = false, wakePlayed = false;
+// `gesture` marks the call made from a deck gesture; the video never starts before one has played.
+function keepAwake(on, gesture) {
+  wakeWanted = on;
   if (navigator.wakeLock) {
     if (!on) {
       var l = wake;
@@ -89,6 +91,7 @@ function keepAwake(on) {
       wakeAsking = true;
       navigator.wakeLock.request('screen').then(function (l) {
         wakeAsking = false;
+        if (!wakeWanted) { l.release().catch(function () {}); return; } // left the deck while asking
         wake = l;
         // the system drops it (e.g. tab hidden): the next keepAwake(true) asks again
         l.addEventListener('release', function () { if (wake === l) wake = null; });
@@ -111,8 +114,9 @@ function keepAwake(on) {
     document.body.appendChild(v);
   }
   if (on) {
+    if (!wakePlayed && !gesture) return;
     var p = wakeVideo.play();
-    if (p && p.catch) p.catch(function () {}); // handled here; the caller still sees the rejection
+    if (p && p.then) p.then(function () { wakePlayed = true; }, function () {}); // handled here; the caller still sees the rejection
     return p;
   }
   wakeVideo.pause();
@@ -1019,7 +1023,7 @@ document.addEventListener('visibilitychange', function () {
 var gesturePending = false;
 function firstGesture() {
   if (gesturePending || deck.hidden || pollTimer) return;
-  var p = keepAwake(true);
+  var p = keepAwake(true, true);
   var done = function () { ['pointerdown', 'touchend', 'click'].forEach(function (t) { deck.removeEventListener(t, firstGesture, true); }); };
   if (!p) { done(); return; } // wake lock: nothing needs a gesture
   gesturePending = true;
