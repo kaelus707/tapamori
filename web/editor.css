@@ -407,6 +407,23 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 .int > legend { padding: 0; margin-bottom: 12px; color: var(--text); font-size: 14px; font-weight: 600; }
 .int-body > .hint { grid-column: 1 / -1; margin: 0; }
 
+/* Devices: one row per paired device; every target is 44px or more. */
+.devices { width: min(640px, calc(100% - 32px)); }
+.dev-hint { margin: 0; padding: 12px 20px 0; }
+.dev-list { margin: 0; padding: 8px 20px 20px; overflow-y: auto; list-style: none; }
+.dev-list li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.dev-list li:last-child { border-bottom: 0; }
+.dev-main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.dev-name, .dev-main input[type="text"] { width: 100%; min-height: 44px; font: 600 15px/1.2 var(--font); }
+.dev-name { padding: 0 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text); text-align: left; cursor: text; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-name:hover { border-color: var(--line); }
+.dev-meta { padding: 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.dev-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--ok); }
+.dev-list .btn { flex: none; min-height: 44px; }
+.dev-name:focus-visible, .dev-list .btn:focus-visible, #dev-close:focus-visible { outline: 2px solid var(--accent-default); outline-offset: 2px; }
+#dev-close { min-height: 44px; }
+.dev-list + .empty, #dev-empty { padding: 20px; }
+
 .ask {
   width: min(440px, calc(100% - 32px));
   padding: 22px;
