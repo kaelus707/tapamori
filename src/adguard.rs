@@ -36,6 +36,8 @@ pub fn auth_header(username: Option<&str>, password: Option<&str>) -> Option<Str
 pub enum AdguardError {
     Unreachable(String),
     Timeout,
+    /// The settings differ from the ones the caller approved; nothing was sent.
+    Changed,
 }
 
 impl fmt::Display for AdguardError {
@@ -43,6 +45,7 @@ impl fmt::Display for AdguardError {
         match self {
             Self::Unreachable(reason) => f.write_str(reason),
             Self::Timeout => f.write_str("HTTP request timed out"),
+            Self::Changed => f.write_str("AdGuard settings changed"),
         }
     }
 }
@@ -109,16 +112,32 @@ impl AdguardHandle {
         self.state.subscribe()
     }
 
-    pub async fn toggle(&self) -> Result<bool, AdguardError> {
-        let session =
-            self.settings.borrow().clone().ok_or_else(|| {
+    pub fn settings(&self) -> Option<AdguardSettings> {
+        self.settings.borrow().as_ref().map(|session| session.settings.clone())
+    }
+
+    /// With `approved`, answers `Changed` instead of toggling a server with other settings.
+    pub async fn toggle(&self, approved: Option<&AdguardSettings>) -> Result<bool, AdguardError> {
+        let changed = |configured: &Option<Arc<Session>>| {
+            approved.is_some_and(|a| configured.as_ref().map(|s| &s.settings) != Some(a))
+        };
+        let session = {
+            let configured = self.settings.borrow();
+            if changed(&configured) {
+                return Err(AdguardError::Changed);
+            }
+            configured.clone().ok_or_else(|| {
                 AdguardError::Unreachable("AdGuard Home is not configured".into())
-            })?;
+            })?
+        };
         let deadline = std::time::Instant::now() + self.timeout;
         let result = time::timeout(self.timeout, async {
             let io = session.io.clone().lock_owned().await;
             let known = {
                 let configured = self.settings.borrow();
+                if changed(&configured) {
+                    return Err(AdguardError::Changed);
+                }
                 if !is_active(&configured, &session) {
                     return Err(AdguardError::Unreachable("AdGuard settings changed".into()));
                 }
@@ -567,7 +586,7 @@ mod tests {
     #[tokio::test]
     async fn toggle_without_settings_is_unreachable() {
         assert!(matches!(
-            spawn_with(Timing::FAST).toggle().await,
+            spawn_with(Timing::FAST).toggle(None).await,
             Err(AdguardError::Unreachable(_))
         ));
     }
@@ -622,7 +641,7 @@ mod tests {
         assert_eq!(handle.current(), None);
         assert!(!fake.seen().is_empty());
         assert_eq!(
-            handle.toggle().await,
+            handle.toggle(None).await,
             Err(AdguardError::Unreachable("HTTP 401".into()))
         );
     }
@@ -633,7 +652,7 @@ mod tests {
         let handle = spawn_with(Timing::FAST);
         handle.configure(Some(settings(&fake.url, "pw")));
         wait_for_protection(&handle, true).await;
-        assert_eq!(handle.toggle().await, Ok(false));
+        assert_eq!(handle.toggle(None).await, Ok(false));
         assert_eq!(handle.current(), Some(false));
         assert!(!fake.protection());
 
@@ -683,7 +702,7 @@ mod tests {
         drop(listener);
         let handle = spawn_with(Timing::FAST);
         handle.configure(Some(settings(&base, "pw")));
-        let result = time::timeout(Duration::from_secs(1), handle.toggle())
+        let result = time::timeout(Duration::from_secs(1), handle.toggle(None))
             .await
             .unwrap();
         // A refused loopback connect on Windows can outlast the FAST timeout.
@@ -701,7 +720,7 @@ mod tests {
         handle.configure(Some(settings(&fake.url, "pw")));
         wait_for_protection(&handle, true).await;
         fake.set_delay(Duration::from_secs(2));
-        let result = time::timeout(Duration::from_secs(1), handle.toggle())
+        let result = time::timeout(Duration::from_secs(1), handle.toggle(None))
             .await
             .unwrap();
         assert!(matches!(
@@ -741,10 +760,10 @@ mod tests {
         wait_for_protection(&handle, true).await;
         fake.set_delay(Duration::from_millis(200));
         // A macro deadline drops the toggle while its POST is on the wire.
-        assert!(time::timeout(Duration::from_millis(50), handle.toggle())
+        assert!(time::timeout(Duration::from_millis(50), handle.toggle(None))
             .await
             .is_err());
-        assert_eq!(handle.toggle().await, Ok(true), "the second press reverses the first");
+        assert_eq!(handle.toggle(None).await, Ok(true), "the second press reverses the first");
         assert!(fake.protection());
     }
 
@@ -764,13 +783,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn approved_toggle_never_reaches_new_settings() {
+        let (old, new) = (start_fake().await, start_fake().await);
+        let handle = spawn_with(Timing::FAST);
+        handle.configure(Some(settings(&old.url, "pw")));
+        wait_for_protection(&handle, true).await;
+        let approved = handle.settings().expect("settings");
+
+        // Changed before the toggle snapshots its session.
+        handle.configure(Some(settings(&new.url, "pw")));
+        assert_eq!(handle.toggle(Some(&approved)).await, Err(AdguardError::Changed));
+
+        // Changed after the snapshot, while the toggle waits for the I/O lock.
+        handle.configure(Some(approved.clone()));
+        let session = handle.settings.borrow().clone().expect("session");
+        let io = session.io.clone().lock_owned().await;
+        let toggle = tokio::spawn({
+            let (handle, approved) = (handle.clone(), approved.clone());
+            async move { handle.toggle(Some(&approved)).await }
+        });
+        task::yield_now().await;
+        handle.configure(Some(settings(&new.url, "pw")));
+        drop(io);
+        assert_eq!(toggle.await.unwrap(), Err(AdguardError::Changed));
+
+        for fake in [&old, &new] {
+            assert!(fake.seen().iter().all(|(method, ..)| method != "POST"), "{:?}", fake.seen());
+        }
+        handle.configure(Some(approved.clone()));
+        assert_eq!(handle.toggle(Some(&approved)).await, Ok(false));
+    }
+
+    #[tokio::test]
     async fn redirect_is_not_followed() {
         let fake = start_fake().await;
         fake.set_redirect(true);
         let handle = spawn_with(Timing::FAST);
         handle.configure(Some(settings(&fake.url, "pw")));
         assert_eq!(
-            handle.toggle().await,
+            handle.toggle(None).await,
             Err(AdguardError::Unreachable("HTTP 302".into()))
         );
         assert_eq!(handle.current(), None);
@@ -787,7 +838,7 @@ mod tests {
         wait_for_protection(&handle, true).await;
         assert_eq!(handle.current(), Some(true));
         handle.configure(Some(settings(&format!("{}/agh/", fake.url), "pw")));
-        assert_eq!(handle.toggle().await, Ok(false));
+        assert_eq!(handle.toggle(None).await, Ok(false));
         assert!(fake
             .seen()
             .iter()

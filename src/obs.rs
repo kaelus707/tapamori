@@ -57,6 +57,8 @@ pub enum ObsError {
     NotConnected,
     Failed(String),
     Timeout,
+    /// The settings differ from the ones the caller approved; nothing was sent.
+    Changed,
 }
 
 pub struct Timing {
@@ -93,7 +95,8 @@ impl Timing {
 }
 
 type Response = oneshot::Sender<Result<(), ObsError>>;
-type Command = (ObsCommand, Response);
+/// The middle field is the settings the caller approved, if any; another session must not run it.
+type Command = (ObsCommand, Option<ObsSettings>, Response);
 
 #[derive(Clone)]
 pub struct ObsHandle {
@@ -117,11 +120,17 @@ impl ObsHandle {
         self.state.clone()
     }
 
-    pub async fn request(&self, cmd: ObsCommand) -> Result<(), ObsError> {
+    pub fn settings(&self) -> Option<ObsSettings> {
+        self.settings.borrow().clone()
+    }
+
+    /// With `approved`, the worker answers `Changed` instead of sending `cmd` on a session with other settings.
+    pub async fn request(&self, cmd: ObsCommand, approved: Option<&ObsSettings>) -> Result<(), ObsError> {
+        let approved = approved.cloned();
         time::timeout(self.request_timeout, async {
             let (response, receiver) = oneshot::channel();
             self.commands
-                .send((cmd, response))
+                .send((cmd, approved, response))
                 .await
                 .map_err(|_| ObsError::NotConnected)?;
             receiver.await.map_err(|_| ObsError::NotConnected)?
@@ -364,7 +373,7 @@ impl Worker {
                     let result = tokio::select! {
                         biased;
                         _ = self.settings.changed() => Err(SessionEnd::ConfigChanged),
-                        result = serve(&mut socket, &settings.inputs, &mut self.commands, &self.state, &self.timing, &secrets) => result,
+                        result = serve(&mut socket, &settings, &mut self.commands, &self.state, &self.timing, &secrets) => result,
                     };
                     self.state.send_replace(None);
                     match result {
@@ -415,7 +424,10 @@ async fn reject_until_settings_change(
             biased;
             _ = settings.changed() => return,
             command = commands.recv() => match command {
-                Some((_, response)) => { let _ = response.send(Err(ObsError::NotConnected)); }
+                Some((_, approved, response)) => {
+                    let changed = approved.is_some_and(|a| Some(a) != *settings.borrow());
+                    let _ = response.send(Err(if changed { ObsError::Changed } else { ObsError::NotConnected }));
+                }
                 None => return,
             },
         }
@@ -586,7 +598,7 @@ impl Requests {
 
 async fn serve(
     socket: &mut Socket,
-    input_names: &[String],
+    session: &ObsSettings,
     commands: &mut mpsc::Receiver<Command>,
     state: &watch::Sender<Option<ObsState>>,
     timing: &Timing,
@@ -598,7 +610,8 @@ async fn serve(
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut requests = Requests::default();
     let mut inputs = HashSet::new();
-    let input_queries = input_names
+    let input_queries = session
+        .inputs
         .iter()
         .filter(|name| inputs.insert(name.as_str()))
         .map(|name| Query::InputMute(name.clone()));
@@ -655,8 +668,12 @@ async fn serve(
                 }
             }
             command = commands.recv() => {
-                let Some((command, response)) = command else { return Ok(()) };
+                let Some((command, approved, response)) = command else { return Ok(()) };
                 if response.is_closed() {
+                    continue;
+                }
+                if approved.is_some_and(|a| a != *session) {
+                    let _ = response.send(Err(ObsError::Changed));
                     continue;
                 }
                 let (kind, data) = command_request(&command);
@@ -1216,7 +1233,7 @@ mod tests {
         assert_eq!(
             timeout(
                 Duration::from_millis(100),
-                obs.request(ObsCommand::ToggleRecord)
+                obs.request(ObsCommand::ToggleRecord, None)
             )
             .await
             .expect("disconnected command took 100 ms or more"),
@@ -1274,7 +1291,7 @@ mod tests {
             wait_state(&obs, |state| state == Some(&expected)).await;
             // A response to a later request confirms the fake processed all initial queries.
             assert!(matches!(
-                obs.request(ObsCommand::SetScene("Gibt es nicht".into()))
+                obs.request(ObsCommand::SetScene("Gibt es nicht".into()), None)
                     .await,
                 Err(ObsError::Failed(_))
             ));
@@ -1297,19 +1314,19 @@ mod tests {
         async fn commands_map_to_requests_and_events_update_state() {
             let (_fake, obs) = connected().await;
             assert_eq!(
-                obs.request(ObsCommand::SetScene("Szene B".into())).await,
+                obs.request(ObsCommand::SetScene("Szene B".into()), None).await,
                 Ok(())
             );
             wait_state(&obs, |s| {
                 s.and_then(|s| s.scene.as_deref()) == Some("Szene B")
             })
             .await;
-            assert_eq!(obs.request(ObsCommand::ToggleRecord).await, Ok(()));
+            assert_eq!(obs.request(ObsCommand::ToggleRecord, None).await, Ok(()));
             wait_state(&obs, |s| s.is_some_and(|s| s.recording)).await;
-            assert_eq!(obs.request(ObsCommand::ToggleStream).await, Ok(()));
+            assert_eq!(obs.request(ObsCommand::ToggleStream, None).await, Ok(()));
             wait_state(&obs, |s| s.is_some_and(|s| s.streaming)).await;
             assert_eq!(
-                obs.request(ObsCommand::ToggleMute("Mic".into())).await,
+                obs.request(ObsCommand::ToggleMute("Mic".into()), None).await,
                 Ok(())
             );
             wait_state(&obs, |s| {
@@ -1322,7 +1339,7 @@ mod tests {
         async fn obs_error_comment_is_returned() {
             let (_fake, obs) = connected().await;
             let result = obs
-                .request(ObsCommand::SetScene("Gibt es nicht".into()))
+                .request(ObsCommand::SetScene("Gibt es nicht".into()), None)
                 .await;
             assert!(
                 matches!(result, Err(ObsError::Failed(comment)) if comment.contains("Gibt es nicht"))
@@ -1337,7 +1354,7 @@ mod tests {
             wait_state(&obs, |s| s.is_some()).await;
             let echo = format!("x {} y", auth_string("secret", "salt", "challenge"));
             for scene in ["a secret b", "salt", "challenge", echo.as_str()] {
-                let result = obs.request(ObsCommand::SetScene(scene.into())).await;
+                let result = obs.request(ObsCommand::SetScene(scene.into()), None).await;
                 assert_eq!(result, Err(ObsError::Failed("***".into())), "{scene}");
             }
         }
@@ -1388,7 +1405,7 @@ mod tests {
             fake.event("InputRemoved", json!({"inputName": "Mic"}));
             wait_state(&obs, |s| s.is_some_and(|s| !s.inputs_muted.contains_key("Mic"))).await;
             // A later reply proves the held one was handled.
-            assert_eq!(obs.request(ObsCommand::SetScene("Szene B".into())).await, Ok(()));
+            assert_eq!(obs.request(ObsCommand::SetScene("Szene B".into()), None).await, Ok(()));
             assert_eq!(obs.current().unwrap().inputs_muted.get("Mic"), None);
         }
 
@@ -1445,6 +1462,23 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn approved_command_never_reaches_new_settings() {
+            let (old, obs) = connected().await;
+            let approved = obs.settings().expect("settings");
+            // The settings change after the caller approved them but before the worker takes the command.
+            let new = fake::start("127.0.0.1:0", None).await;
+            obs.configure(Some(settings(&new, None, &["Mic"])));
+            assert_eq!(obs.request(ObsCommand::ToggleRecord, Some(&approved)).await, Err(ObsError::Changed));
+            wait_state(&obs, |s| s.is_some_and(|s| s.inputs_muted.contains_key("Mic")) && new.connections() == 1).await;
+            assert_eq!(obs.request(ObsCommand::ToggleRecord, Some(&approved)).await, Err(ObsError::Changed));
+            for fake in [&old, &new] {
+                assert!(fake.requests().iter().all(|r| r["requestType"] != "ToggleRecord"), "{:?}", fake.requests());
+            }
+            let current = obs.settings().expect("settings");
+            assert_eq!(obs.request(ObsCommand::ToggleRecord, Some(&current)).await, Ok(()));
+        }
+
+        #[tokio::test]
         async fn configure_none_disconnects() {
             let (fake, obs) = connected().await;
             obs.configure(None);
@@ -1460,7 +1494,7 @@ mod tests {
             fake.set_silent(true);
             let started = Instant::now();
             assert_eq!(
-                obs.request(ObsCommand::ToggleStream).await,
+                obs.request(ObsCommand::ToggleStream, None).await,
                 Err(ObsError::Timeout)
             );
             assert!(

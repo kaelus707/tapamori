@@ -263,7 +263,8 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         if matches!(button.action, Action::Page { .. }) {
             return err(StatusCode::BAD_REQUEST, "page buttons are handled by the client");
         }
-        (button.label.clone(), button.action.clone(), integrations(&deck))
+        // The handles follow the deck under this lock, so they hold the settings this rev approved.
+        (button.label.clone(), button.action.clone(), (st.obs.settings(), st.adguard.settings()))
     };
     let action = match (action, req.value) {
         (Action::Volume { .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
@@ -287,7 +288,7 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         return press_macro(st, label, steps, approved).await;
     }
     logln!("[press] {label}");
-    match run_action(&st, action).await {
+    match run_action(&st, action, None).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(f) => {
             logln!("[press] {label} failed: {}", f.log);
@@ -316,17 +317,14 @@ fn is_integration(action: &Action) -> bool {
     )
 }
 
-/// The `[obs]` and `[adguard]` sections a press was accepted against.
-type Integrations = (Option<config::ObsConfig>, Option<config::AdguardConfig>);
+/// The OBS and AdGuard settings a press was accepted against.
+type Integrations = (Option<obs::ObsSettings>, Option<adguard::AdguardSettings>);
 
-fn integrations(deck: &Deck) -> Integrations {
-    (deck.obs.clone(), deck.adguard.clone())
-}
-
-/// Runs one non-macro action: OBS and AdGuard through their handles, everything else on the runner.
-async fn run_action(st: &AppState, action: Action) -> Result<(), Failure> {
+/// Runs one action: OBS and AdGuard through their handles, everything else on the runner.
+/// With `approved`, a handle whose settings changed since the press stops with 409.
+async fn run_action(st: &AppState, action: Action, approved: Option<&Integrations>) -> Result<(), Failure> {
     if is_integration(&action) {
-        return run_integration(st, action).await;
+        return run_integration(st, action, approved).await;
     }
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
@@ -335,16 +333,19 @@ async fn run_action(st: &AppState, action: Action) -> Result<(), Failure> {
     }
 }
 
+const CONFIG_CHANGED: &str = "The configuration changed; the macro stopped";
+
 /// OBS and AdGuard actions; each handle bounds its own wait, so nothing here adds a timeout.
-async fn run_integration(st: &AppState, action: Action) -> Result<(), Failure> {
+async fn run_integration(st: &AppState, action: Action, approved: Option<&Integrations>) -> Result<(), Failure> {
     if let Action::AdguardProtection = action {
-        return match st.adguard.toggle().await {
+        return match st.adguard.toggle(approved.and_then(|a| a.1.as_ref())).await {
             Ok(_) => Ok(()),
             // The reply is fixed; the log gets AdGuard's own error text, which never carries a header or a URL.
             Err(AdguardError::Unreachable(e)) => {
                 Err(Failure { status: StatusCode::SERVICE_UNAVAILABLE, reply: "AdGuard Home is not reachable".into(), log: e })
             }
             Err(AdguardError::Timeout) => Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "AdGuard Home did not answer in time")),
+            Err(AdguardError::Changed) => Err(Failure::new(StatusCode::CONFLICT, CONFIG_CHANGED)),
         };
     }
     let cmd = match action {
@@ -354,11 +355,12 @@ async fn run_integration(st: &AppState, action: Action) -> Result<(), Failure> {
         Action::ObsMute { input } => ObsCommand::ToggleMute(input),
         _ => unreachable!("run_action only routes integration actions here"),
     };
-    st.obs.request(cmd).await.map_err(|e| match e {
+    st.obs.request(cmd, approved.and_then(|a| a.0.as_ref())).await.map_err(|e| match e {
         ObsError::NotConnected => Failure::new(StatusCode::SERVICE_UNAVAILABLE, "OBS is not connected"),
         // OBS's comment can name the scene or source; replies and the log never carry targets.
         ObsError::Failed(_) => Failure::new(StatusCode::BAD_GATEWAY, "OBS rejected the request"),
         ObsError::Timeout => Failure::new(StatusCode::GATEWAY_TIMEOUT, "OBS did not answer in time"),
+        ObsError::Changed => Failure::new(StatusCode::CONFLICT, CONFIG_CHANGED),
     })
 }
 
@@ -373,7 +375,7 @@ enum MacroError {
 
 /// Runs the steps in order and stops at the first failure. Each step gets only the time left until
 /// `deadline`; a step cut off there ends the macro, even the last one (its blocking thread may run on).
-/// An OBS or AdGuard step fails once `[obs]` or `[adguard]` differ from `approved`, so a saved
+/// An OBS or AdGuard step fails once its handle's settings differ from `approved`, so a saved
 /// change never redirects a running macro to another server.
 async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, deadline: Duration) -> Result<(), MacroError> {
     let start = tokio::time::Instant::now();
@@ -388,12 +390,7 @@ async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, deadl
                     tokio::time::sleep(*d).await;
                     Ok(())
                 }
-                Step::Run(action) => {
-                    if is_integration(action) && integrations(&st.deck.lock().unwrap()) != *approved {
-                        return Err(Failure::new(StatusCode::CONFLICT, "The configuration changed; the macro stopped"));
-                    }
-                    run_action(st, action.clone()).await
-                }
+                Step::Run(action) => run_action(st, action.clone(), Some(approved)).await,
             }
         };
         match tokio::time::timeout(left, run).await {
@@ -2100,14 +2097,14 @@ mod tests {
     type ObsAnswer = tokio::sync::oneshot::Sender<Result<(), ObsError>>;
 
     /// Moves the command side out of `f`, so a test can answer while a press still borrows `f`.
-    fn take_commands(f: &mut Fx) -> tokio::sync::mpsc::Receiver<(ObsCommand, ObsAnswer)> {
+    fn take_commands(f: &mut Fx) -> tokio::sync::mpsc::Receiver<(ObsCommand, Option<obs::ObsSettings>, ObsAnswer)> {
         std::mem::replace(&mut f.obs.commands, tokio::sync::mpsc::channel(1).1)
     }
 
     /// Presses button `id` while OBS answers its single command with `answer`.
     async fn press_obs(
         f: &Fx,
-        commands: &mut tokio::sync::mpsc::Receiver<(ObsCommand, ObsAnswer)>,
+        commands: &mut tokio::sync::mpsc::Receiver<(ObsCommand, Option<obs::ObsSettings>, ObsAnswer)>,
         t: &str,
         rev: &str,
         id: usize,
@@ -2115,7 +2112,7 @@ mod tests {
     ) -> (StatusCode, Value, ObsCommand) {
         let body = json!({ "id": id }).to_string();
         let ((s, v, _), cmd) = tokio::join!(press_with_revision(f, Some(t), &body, rev), async {
-            let (cmd, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("press reached OBS").expect("command");
+            let (cmd, _, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("press reached OBS").expect("command");
             let _ = reply.send(answer);
             cmd
         });
@@ -2424,30 +2421,23 @@ mod tests {
         assert!(calls(&f).is_empty(), "Next never ran");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn macro_stops_when_integrations_change() {
-        let toml = "[obs]
-[[button]]
-label='Rec'
-action='multi'
-steps = [ { wait = 1000 }, { action = 'obs_record' } ]
-";
-        let mut f = fx_with(toml, config::parse(toml).unwrap());
-        let mut commands = take_commands(&mut f);
-        let f = Arc::new(f);
+    #[tokio::test]
+    async fn macro_step_stops_when_adguard_settings_change() {
+        let old = adguard::fake::start("127.0.0.1:0", None).await;
+        let new = adguard::fake::start("127.0.0.1:0", None).await;
+        let toml = format!("[adguard]\nurl='{}'\n[[button]]\nlabel='Ads'\naction='multi'\nsteps = [ {{ wait = 300 }}, {{ action = 'adguard_protection' }} ]\n", old.url);
+        let f = Arc::new(fx_with(&toml, config::parse(&toml).unwrap()));
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
-        let rec = spawn_press(&f, &t, &rev, 0);
+        let ads = spawn_press(&f, &t, &rev, 0);
         until(|| f.state.macro_lock.try_lock().is_err()).await;
-        // The editor points [obs] elsewhere while the macro waits.
-        std::fs::write(&f.cfg, toml.replace("[obs]
-", "[obs]
-url='ws://127.0.0.1:4999'
-")).unwrap();
-        deck_rev(&f, &t).await;
+        // A save moves the handle on after the press was approved (here without touching the deck).
+        f.state.adguard.configure(Some(adguard::AdguardSettings { base: new.url.clone(), auth: None }));
         let stopped = (StatusCode::CONFLICT, json!({ "error": "Step 2 of 2 failed: The configuration changed; the macro stopped" }));
-        assert_eq!(rec.await.unwrap(), stopped);
-        assert!(commands.try_recv().is_err(), "obs_record never reached OBS");
+        assert_eq!(ads.await.unwrap(), stopped);
+        for fake in [&old, &new] {
+            assert!(fake.seen().iter().all(|(method, ..)| method != "POST"), "{:?}", fake.seen());
+        }
     }
 
     #[tokio::test]
@@ -2497,14 +2487,14 @@ url='ws://127.0.0.1:4999'
         let f = fx_macro();
         let wait = || Step::Wait(Duration::from_millis(800));
         let steps = [wait(), wait(), Step::Run(Action::Mute)];
-        let e = run_steps(&f.state, &steps, &integrations(&f.state.deck.lock().unwrap()), Duration::from_secs(1)).await.err().expect("too long");
+        let e = run_steps(&f.state, &steps, &(None, None), Duration::from_secs(1)).await.err().expect("too long");
         assert!(matches!(e, MacroError::TooLong));
         assert!(calls(&f).is_empty());
         assert_eq!(macro_reply(&e), (StatusCode::GATEWAY_TIMEOUT, "The macro took too long; later steps were skipped".to_owned()));
-        assert!(run_steps(&f.state, &steps, &integrations(&f.state.deck.lock().unwrap()), Duration::from_secs(2)).await.is_ok());
+        assert!(run_steps(&f.state, &steps, &(None, None), Duration::from_secs(2)).await.is_ok());
         // The last step is cut off at the deadline too, so the macro did not finish.
         let start = tokio::time::Instant::now();
-        let e = run_steps(&f.state, &[wait(), wait()], &integrations(&f.state.deck.lock().unwrap()), Duration::from_secs(1)).await.err().expect("too long");
+        let e = run_steps(&f.state, &[wait(), wait()], &(None, None), Duration::from_secs(1)).await.err().expect("too long");
         assert!(matches!(e, MacroError::TooLong));
         assert_eq!(start.elapsed(), Duration::from_secs(1));
     }
