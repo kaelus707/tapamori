@@ -21,16 +21,17 @@ use windows::{
                 NIM_DELETE, NOTIFYICONDATAW,
             },
             WindowsAndMessaging::{
-                AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-                DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-                GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadImageW, MessageBoxW,
-                PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-                SetForegroundWindow, SetTimer, SetWindowLongPtrW, TrackPopupMenu, TranslateMessage,
-                UnregisterClassW, GWLP_USERDATA, HICON, IDI_APPLICATION, IDYES, IMAGE_ICON,
-                LR_SHARED, MB_ICONERROR, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MF_CHECKED,
-                MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL,
-                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-                WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+                AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW,
+                DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
+                GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer,
+                LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+                RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+                TrackPopupMenu, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON,
+                IDI_APPLICATION, IDYES, IMAGE_ICON, LR_SHARED, MB_ICONERROR, MB_ICONQUESTION,
+                MB_SETFOREGROUND, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
+                SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
+                TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL,
+                WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
             },
         },
     },
@@ -122,6 +123,8 @@ pub fn run(
             return Err(format!("could not create the tray window: {error}"));
         }
     };
+    // Let Explorer's TaskbarCreated broadcast reach the window even when Tapamori is elevated.
+    let _ = unsafe { ChangeWindowMessageFilterEx(hwnd, taskbar_created, MSGFLT_ALLOW, None) };
 
     let mut icon = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,

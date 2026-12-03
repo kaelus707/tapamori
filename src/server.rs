@@ -287,9 +287,10 @@ async fn send_bounded(socket: &mut WebSocket, msg: Message) -> bool {
 async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
     let port = st.port;
     let host_ok = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| {
-        [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")]
-            .iter()
-            .any(|allowed| h.eq_ignore_ascii_case(allowed))
+        let host = h.strip_suffix(&format!(":{port}")).or((port == 80).then_some(h));
+        host.is_some_and(|host| {
+            ["127.0.0.1", "localhost", "[::1]"].iter().any(|allowed| host.eq_ignore_ascii_case(allowed))
+        })
     });
     if !addr.ip().is_loopback() || !host_ok {
         return StatusCode::NOT_FOUND.into_response();
@@ -378,11 +379,11 @@ mod tests {
         let (live_tx, live) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
+            port: deck.port,
             deck: Mutex::new(deck),
             pairing: Mutex::new(pairing),
             runner,
             last_error: Mutex::new(None),
-            port: 7878,
             live,
         });
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
@@ -745,6 +746,21 @@ mod tests {
             let (s, _, _) = get_connect(&f.app, &host).await;
             assert_eq!(s, StatusCode::OK, "{host}");
         }
+    }
+
+    #[tokio::test]
+    async fn connect_accepts_bare_loopback_hosts_only_on_port_80() {
+        let toml = "port = 80";
+        let default_http = fx_with(toml, config::parse(toml).unwrap());
+        let non_default = fx();
+        for host in ["localhost", "LOCALHOST", "127.0.0.1", "[::1]"] {
+            let (s, _, _) = get_connect(&default_http.app, host).await;
+            assert_eq!(s, StatusCode::OK, "{host}");
+            let (s, _, _) = get_connect(&non_default.app, host).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{host}");
+        }
+        let (s, _, _) = get_connect(&default_http.app, "localhost:80").await;
+        assert_eq!(s, StatusCode::OK);
     }
 
     #[test]

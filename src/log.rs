@@ -9,6 +9,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 const LIMIT: u64 = 1_048_576;
 const FULL: &str = "log size limit reached; restart Tapamori to clear it";
+const MAX_MESSAGE_CHARS: usize = 1_000;
 
 struct Sink {
     file: File,
@@ -33,17 +34,27 @@ pub fn path() -> Option<PathBuf> {
     slot().lock().ok()?.as_ref().map(|s| s.path.clone())
 }
 
-/// Writes one line with CR/LF escaped. Once `limit` bytes are written, writes a final notice, then nothing.
+/// Writes one line with CR/LF escaped. A line that would exceed `limit` is replaced by a final notice.
 fn emit(w: &mut impl Write, written: &mut u64, limit: u64, t: (u16, u16, u16), text: &str) {
     if *written == u64::MAX {
         return; // notice already written
     }
-    let full = *written >= limit;
-    let text = if full { FULL.to_owned() } else { text.replace('\r', "\\r").replace('\n', "\\n") };
-    let line = format!("{:02}:{:02}:{:02} {text}\n", t.0, t.1, t.2);
+    // Reserve the last character for the ellipsis when the message exceeds the limit.
+    let mut chars = text.char_indices().skip(MAX_MESSAGE_CHARS - 1);
+    let (text, suffix) = match (chars.next(), chars.next()) {
+        (Some((end, _)), Some(_)) => (&text[..end], "…"),
+        _ => (text, ""),
+    };
+    let text = text.replace('\r', "\\r").replace('\n', "\\n");
+    let mut line = format!("{:02}:{:02}:{:02} {text}{suffix}\n", t.0, t.1, t.2);
+    let line_len = line.len() as u64;
+    let full = line_len > limit.saturating_sub(*written);
+    if full {
+        line = format!("{:02}:{:02}:{:02} {FULL}\n", t.0, t.1, t.2);
+    }
     let _ = w.write_all(line.as_bytes());
     let _ = w.flush();
-    *written = if full { u64::MAX } else { *written + line.len() as u64 };
+    *written = if full { u64::MAX } else { *written + line_len };
 }
 
 pub fn write_line(text: &str) {
@@ -81,9 +92,21 @@ mod tests {
     }
 
     #[test]
+    fn long_messages_are_truncated_at_a_character_boundary_before_escaping() {
+        let prefix = format!("{}é", "é\n".repeat(499));
+        let escaped = format!("{}é", "é\\n".repeat(499));
+        let exact = format!("{prefix}🦀");
+        assert_eq!(run(10_000, &[&exact]), format!("01:02:03 {escaped}🦀\n"));
+        let long = format!("{exact} extra text");
+        assert_eq!(run(10_000, &[&long]), format!("01:02:03 {escaped}…\n"));
+    }
+
+    #[test]
     fn size_cap_writes_one_notice_then_drops() {
-        // each line is 11 bytes; the second line crosses the limit of 15
-        let out = run(15, &["x", "y", "z", "w"]);
-        assert_eq!(out, format!("01:02:03 x\n01:02:03 y\n01:02:03 {}\n", super::FULL));
+        // The first line is 11 bytes and the second is 14 bytes after escaping.
+        let lines = ["x", "é\n", "z", "w"];
+        let notice = format!("01:02:03 {}\n", super::FULL);
+        assert_eq!(run(24, &lines), format!("01:02:03 x\n{notice}"));
+        assert_eq!(run(25, &lines), format!("01:02:03 x\n01:02:03 é\\n\n{notice}"));
     }
 }
