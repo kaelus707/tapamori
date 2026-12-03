@@ -251,7 +251,9 @@ function render() {
   $("editor").hidden = !cfg;
   renderTop();
   renderPages();
-  // A pressed key may still become a drag and needs its element; endDrag redraws the grid on release.
+  // A pressed key whose page or key changed (a reload, a jump to an invalid page) loses its gesture;
+  // otherwise it keeps its element until release, and endDrag redraws the grid then.
+  if (drag && (sel.p !== drag.p || !page() || page().buttons[drag.i] !== drag.key)) endDrag(false);
   if (drag) drag.redraw = true; else renderGrid();
   renderForm();
 }
@@ -507,7 +509,7 @@ function wireDrag() {
     if (!el || e.button !== 0 || (drag && drag.on)) return; // a press that never became a drag is replaced
     const i = keys().indexOf(el);
     selectKey(i);
-    drag = { i, el, id: e.pointerId, x: e.clientX, y: e.clientY, on: false, ghost: null, mark: null, at: -1, toPage: -1 };
+    drag = { i, el, p: sel.p, key: page().buttons[i], id: e.pointerId, x: e.clientX, y: e.clientY, on: false, ghost: null, mark: null, at: -1, toPage: -1 };
   });
   // On the document: a fast move can leave the grid before the drag starts and captures the pointer.
   document.addEventListener("pointermove", (e) => {
