@@ -106,14 +106,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         Ok(deck) => (deck, None),
         Err(error) => {
             logln!("[config] {error}");
-            (
-                Deck {
-                    port: 7878,
-                    columns: 5,
-                    buttons: Vec::new(),
-                },
-                Some(error),
-            )
+            (Deck::empty(), Some(error))
         }
     };
 

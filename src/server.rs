@@ -117,8 +117,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         }
     };
     let buttons: Vec<_> = deck
-        .buttons
-        .iter()
+        .buttons()
         .enumerate()
         .map(|(id, b)| {
             // Only the actions the UI draws state for; the action itself never leaves the PC.
@@ -134,7 +133,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         })
         .collect();
     Json(json!({
-        "columns": deck.columns,
+        "columns": deck.pages[0].columns,
         "buttons": buttons,
         "error": error,
         "rev": deck_revision(&deck),
@@ -178,7 +177,7 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             logln!("[press] rejected: deck changed");
             return err(StatusCode::CONFLICT, "Deck changed");
         }
-        let Some(button) = deck.buttons.get(req.id) else {
+        let Some(button) = deck.button(req.id) else {
             logln!("[press] rejected: unknown button {}", req.id);
             return err(StatusCode::NOT_FOUND, "Unknown button");
         };
@@ -518,7 +517,7 @@ mod tests {
         let t = pair(&f).await;
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
+        assert_eq!(v["buttons"].as_array().unwrap().len(), 18);
         assert_eq!(v["buttons"][0]["id"], 0);
         assert!(v["error"].is_null());
         assert!(!v.to_string().contains("action"));
@@ -637,12 +636,12 @@ mod tests {
         let f = fx();
         let t = pair(&f).await;
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
+        assert_eq!(v["buttons"].as_array().unwrap().len(), 18);
         let rev = v["rev"].as_str().expect("deck revision");
         std::fs::write(&f.cfg, "columns = \n").unwrap();
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
+        assert_eq!(v["buttons"].as_array().unwrap().len(), 18);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
         assert_eq!(v["rev"], rev);
         let (s, _, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, rev).await;
@@ -651,13 +650,12 @@ mod tests {
 
     #[tokio::test]
     async fn broken_toml_at_start_gives_empty_deck() {
-        let empty = Deck { port: 7878, columns: 5, buttons: vec![] };
-        let f = fx_with("columns = \n", empty);
+        let f = fx_with("columns = \n", Deck::empty());
         let t = pair(&f).await;
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(v["buttons"].as_array().unwrap().len(), 0);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
-        assert_eq!(v["rev"], "b9e7b9a79212ec96");
+        assert_eq!(v["rev"], "4d2d42dd02bf2105");
     }
 
     #[tokio::test]
@@ -685,7 +683,7 @@ mod tests {
     }
 
     fn button_id(f: &Fx, action: &Action) -> usize {
-        f.state.deck.lock().unwrap().buttons.iter().position(|b| &b.action == action).unwrap()
+        f.state.deck.lock().unwrap().buttons().position(|b| &b.action == action).unwrap()
     }
 
     #[tokio::test]
