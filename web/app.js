@@ -267,7 +267,7 @@ async function send(btn, id, tap) {
   if (stale(r)) return null;
   // No retry: the PC may have run it already. A stopped PC is caught by the heartbeat.
   // The action may still be running, so later taps must not overtake it: drop the queue.
-  if (r.timeout) { pressGen++; flash(btn, false); toast('No answer from the PC – the action may still have run'); return false; }
+  if (r.timeout) { pressGen++; stopHold(); flash(btn, false); toast('No answer from the PC – the action may still have run'); return false; }
   if (r.net) { goOffline(); return false; }
   if (r.status === 409) { toast('Deck changed – tap again'); loadDeck(); return false; }
   var ok = r.status === 200;
