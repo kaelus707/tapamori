@@ -446,15 +446,22 @@ async function loadDevices(keepMsg) {
   if (status !== 200 || !Array.isArray(data)) return errorBar(status, data, false);
   if (keepMsg !== true) $("dev-msg").textContent = "";
   const list = $("dev-list"), now = Math.floor(Date.now() / 1000);
-  // A row being renamed keeps its element (input and draft); a device that is gone loses its draft.
-  const editing = [...list.children].find((li) => li.querySelector("input"));
-  const hadFocus = editing && editing.contains(document.activeElement);
-  list.replaceChildren(...data.map((d) => (editing && editing.dataset.id === d.id ? editing : deviceRow(d, now))));
-  if (hadFocus && editing.isConnected) editing.querySelector("input").focus();
+  // Keyed in-place update: a row that survives is never detached or moved, so an open rename input keeps focus and draft.
+  const rows = new Map([...list.children].map((li) => [li.dataset.id, li]));
+  const ids = new Set(data.map((d) => d.id));
+  for (const [id, li] of rows) if (!ids.has(id)) { li.dropDraft(); li.remove(); rows.delete(id); }
+  let prev = null;
+  for (const d of data) {
+    let li = rows.get(d.id);
+    if (li) li.update(d, now);
+    else list.insertBefore((li = deviceRow(d, now)), prev ? prev.nextSibling : list.firstChild);
+    prev = li;
+  }
   $("dev-empty").hidden = data.length > 0;
 }
 
-function deviceRow(d, now) {
+function deviceRow(first, now) {
+  let d = first; // the latest server copy; an open input compares against `orig` instead
   const li = document.createElement("li");
   li.dataset.id = d.id;
   const main = document.createElement("div");
@@ -462,21 +469,42 @@ function deviceRow(d, now) {
   const name = document.createElement("button");
   name.type = "button";
   name.className = "dev-name";
-  name.textContent = d.label;
   name.title = "Rename";
-  name.setAttribute("aria-label", "Rename " + d.label);
+  const meta = document.createElement("span");
+  meta.className = "dev-meta";
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "btn danger";
+  del.textContent = "Unpair";
+  li.dropDraft = () => {};
+  li.update = (nd, nowSec) => {
+    d = nd;
+    name.textContent = d.label; // the button may be detached while the input is open; the input itself is never touched
+    name.setAttribute("aria-label", "Rename " + d.label);
+    del.setAttribute("aria-label", "Unpair " + d.label);
+    meta.replaceChildren();
+    if (d.online) {
+      const dot = document.createElement("span");
+      dot.className = "dev-dot";
+      dot.setAttribute("aria-hidden", "true");
+      meta.append(dot);
+    }
+    meta.append(pairedText(d) + " · " + seenText(d, nowSec));
+  };
   name.onclick = () => {
+    const orig = d.label;
     const input = document.createElement("input");
     input.type = "text";
-    input.value = d.label;
-    input.setAttribute("aria-label", "Name of " + d.label);
+    input.value = orig;
+    input.setAttribute("aria-label", "Name of " + orig);
     input.autocomplete = "off";
     let done = false;
+    li.dropDraft = () => { done = true; }; // the device is gone: its removal must not save
     const finish = async (save) => {
       if (done) return;
       const label = input.value;
       done = true;
-      if (!save || label === d.label) { input.replaceWith(name); if (!save) name.focus(); return; }
+      if (!save || label === orig) { input.replaceWith(name); if (!save) name.focus(); return; }
       const { status, data } = await api("PATCH", "/api/editor/devices/" + encodeURIComponent(d.id), { label });
       if (status === 200) { input.replaceWith(name); return loadDevices(); }
       if (status === 400) { // keep the field open
@@ -497,27 +525,14 @@ function deviceRow(d, now) {
     input.focus();
     input.select();
   };
-  const meta = document.createElement("span");
-  meta.className = "dev-meta";
-  if (d.online) {
-    const dot = document.createElement("span");
-    dot.className = "dev-dot";
-    dot.setAttribute("aria-hidden", "true");
-    meta.append(dot);
-  }
-  meta.append(pairedText(d) + " · " + seenText(d, now));
-  main.append(name, meta);
-  const del = document.createElement("button");
-  del.type = "button";
-  del.className = "btn danger";
-  del.textContent = "Unpair";
-  del.setAttribute("aria-label", "Unpair " + d.label);
   del.onclick = async () => {
     if (!(await ask("Unpair " + d.label + "? It must enter the pairing code again.", "Unpair"))) return;
     const { status, data } = await api("DELETE", "/api/editor/devices/" + encodeURIComponent(d.id));
     if (status === 204) return loadDevices();
     devFail(status, data);
   };
+  li.update(d, now);
+  main.append(name, meta);
   li.append(main, del);
   return li;
 }
