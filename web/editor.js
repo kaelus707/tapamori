@@ -422,6 +422,130 @@ function wireIntegrations() {
   });
 }
 
+/** Devices. Pure text helpers, checked from the console. */
+const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const pairedText = (d) => (d.paired_at == null ? "Paired before v0.8" : "Paired " + DATE.format(new Date(d.paired_at * 1000)));
+function seenText(d, nowSec) {
+  if (d.online) return "Online now";
+  if (d.last_seen == null) return "Not seen yet";
+  const s = nowSec - d.last_seen;
+  if (s < 60) return "Last seen just now"; // also for a time in the future
+  if (s < 3600) return "Last seen " + Math.floor(s / 60) + " min ago";
+  if (s < 86400) return "Last seen " + Math.floor(s / 3600) + " h ago";
+  return "Last seen " + DATE.format(new Date(d.last_seen * 1000));
+}
+
+/** Result of a device call. Shown in the dialog (the page bar sits behind its backdrop). A 404 with a message means the device is gone, so refresh; a bare 404 is the guard (expired session). */
+function devFail(status, data) {
+  if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
+  $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 ? EXPIRED : (data && data.error) || "Tapamori answered with an error (" + status + ").";
+}
+
+async function loadDevices(keepMsg) {
+  const { status, data } = await api("GET", "/api/editor/devices");
+  if (status !== 200 || !Array.isArray(data)) return errorBar(status, data, false);
+  if (keepMsg !== true) $("dev-msg").textContent = "";
+  const list = $("dev-list"), now = Math.floor(Date.now() / 1000);
+  // Keyed in-place update: a row that survives is never detached or moved, so an open rename input keeps focus and draft.
+  const rows = new Map([...list.children].map((li) => [li.dataset.id, li]));
+  const ids = new Set(data.map((d) => d.id));
+  for (const [id, li] of rows) if (!ids.has(id)) { li.dropDraft(); li.remove(); rows.delete(id); }
+  let prev = null;
+  for (const d of data) {
+    let li = rows.get(d.id);
+    if (li) li.update(d, now);
+    else list.insertBefore((li = deviceRow(d, now)), prev ? prev.nextSibling : list.firstChild);
+    prev = li;
+  }
+  $("dev-empty").hidden = data.length > 0;
+}
+
+function deviceRow(first, now) {
+  let d = first; // the latest server copy; an open input compares against `orig` instead
+  const li = document.createElement("li");
+  li.dataset.id = d.id;
+  const main = document.createElement("div");
+  main.className = "dev-main";
+  const name = document.createElement("button");
+  name.type = "button";
+  name.className = "dev-name";
+  name.title = "Rename";
+  const meta = document.createElement("span");
+  meta.className = "dev-meta";
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "btn danger";
+  del.textContent = "Unpair";
+  li.dropDraft = () => {};
+  li.update = (nd, nowSec) => {
+    d = nd;
+    name.textContent = d.label; // the button may be detached while the input is open; the input itself is never touched
+    name.setAttribute("aria-label", "Rename " + d.label);
+    del.setAttribute("aria-label", "Unpair " + d.label);
+    meta.replaceChildren();
+    if (d.online) {
+      const dot = document.createElement("span");
+      dot.className = "dev-dot";
+      dot.setAttribute("aria-hidden", "true");
+      meta.append(dot);
+    }
+    meta.append(pairedText(d) + " · " + seenText(d, nowSec));
+  };
+  name.onclick = () => {
+    const orig = d.label;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = orig;
+    input.setAttribute("aria-label", "Name of " + orig);
+    input.autocomplete = "off";
+    let done = false;
+    li.dropDraft = () => { done = true; }; // the device is gone: its removal must not save
+    const finish = async (save) => {
+      if (done) return;
+      const label = input.value;
+      done = true;
+      if (!save || label === orig) { input.replaceWith(name); if (!save) name.focus(); return; }
+      const { status, data } = await api("PATCH", "/api/editor/devices/" + encodeURIComponent(d.id), { label });
+      if (status === 200) { input.replaceWith(name); return loadDevices(); }
+      if (status === 400) { // keep the field open
+        done = false;
+        $("dev-msg").textContent = (data && data.error) || "Could not rename.";
+        input.focus();
+        return;
+      }
+      input.replaceWith(name);
+      devFail(status, data);
+    };
+    input.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
+    };
+    input.onblur = () => finish(true);
+    name.replaceWith(input);
+    input.focus();
+    input.select();
+  };
+  del.onclick = async () => {
+    if (!(await ask("Unpair " + d.label + "? It must enter the pairing code again.", "Unpair"))) return;
+    const { status, data } = await api("DELETE", "/api/editor/devices/" + encodeURIComponent(d.id));
+    if (status === 204) return loadDevices();
+    devFail(status, data);
+  };
+  li.update(d, now);
+  main.append(name, meta);
+  li.append(main, del);
+  return li;
+}
+
+function wireDevices() {
+  $("devices-open").onclick = async () => {
+    $("dev-msg").textContent = "";
+    $("devices").showModal();
+    await loadDevices();
+  };
+  $("dev-close").onclick = () => $("devices").close();
+}
+
 function renderTop() {
   $("save").disabled = !dirty || broken || saving || loading;
   $("dirty").textContent = dirty ? "Unsaved changes" : "";
@@ -1091,6 +1215,7 @@ function wire() {
 
   wireDrag();
   wireIntegrations();
+  wireDevices();
   document.addEventListener("keydown", shortcut);
 
   window.addEventListener("beforeunload", (e) => {

@@ -28,11 +28,14 @@ Right-click the tray icon. A left click shows the connect page.
 - **Edit tapamori.toml**: open `tapamori.toml` in your text editor.
 - **Open log**: open `tapamori.log`.
 - **Start with Windows**: start Tapamori when you sign in. It is checked while on. See below.
+- **Check for updates…**: ask GitHub whether a newer version exists. See Updates.
 - **Quit**: stop Tapamori.
 
 ## Start with Windows
 
 Tick **Start with Windows** in the tray menu. This writes a per-user entry (`HKCU\...\Run`) and needs no administrator rights. Untick it to remove the entry.
+
+If Tapamori is turned off under Windows Settings → Apps → Startup, the checkmark is empty. Clicking it turns Tapamori back on there as well.
 
 If you used a `shell:startup` shortcut with v0.1, delete it. Otherwise Tapamori starts twice. Tapamori reminds you and opens the Startup folder when you turn "Start with Windows" on.
 
@@ -41,13 +44,36 @@ If you used a `shell:startup` shortcut with v0.1, delete it. Otherwise Tapamori 
 1. Make sure the iPad is on the same network as the PC.
 2. Scan the QR code on the connect page with the iPad camera, or type its address into Safari (for example `http://192.168.1.20:7878`).
 3. Enter the pairing code from the connect page.
-4. Optional: tap Share, then **Add to Home Screen**. Tapamori then opens full screen.
+4. Optional: tap Share, then **Add to Home Screen**. Tapamori then opens full screen. See Home Screen.
 
 The iPad stays paired across restarts. To get a new code, choose **New pairing code…** in the tray menu and confirm. This unpairs all devices.
 
 After 5 wrong codes, pairing is locked for 60 seconds. Each further lockout doubles the time, up to 1 hour.
 
 If the PC goes away, the iPad shows "PC offline – reconnecting…" and reconnects by itself.
+
+## Devices
+
+In the editor (see below), the **Devices** button lists every paired device: its name, when it was paired, and whether it is online now or when it was last seen. A new device is named after its kind, for example "iPad", "iPhone" or "Computer". Devices paired before v0.8 are called "Device".
+
+- **Rename** a device to tell them apart. Names are 1 to 32 characters.
+- **Unpair** removes a single device. It must enter the pairing code again, and an open deck on it drops to the code entry at once.
+
+Renaming and unpairing take effect at once, without saving. They are not part of `tapamori.toml`. **New pairing code…** in the tray menu still unpairs all devices.
+
+## Home Screen
+
+In Safari on the iPad, tap Share, then **Add to Home Screen**. Tapamori then opens full screen, without Safari's bars.
+
+iPadOS gives the Home Screen app its own storage, so it asks for the pairing code once more and shows up in the Devices list as a separate device, "iPad (Home Screen)".
+
+While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari and as a Home Screen app. Safari does not allow this over plain HTTP in a reliable way, so it may not work on every iPad. If your iPad still goes to sleep, set Auto-Lock to Never in the iPad settings. Either way, keep the iPad on power: a screen that stays on drains the battery.
+
+## Updates
+
+Choose **Check for updates…** in the tray menu. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, it offers to open the download page in your browser. Tapamori never downloads or installs anything itself, and it never checks on its own: only when you click.
+
+The check is one HTTPS request to `api.github.com`. GitHub sees your IP address and the Tapamori version, as with any web request. Release candidates are not offered; the check only looks at full releases.
 
 ## Editing buttons
 
@@ -333,7 +359,7 @@ Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start and 
 - Hotkeys do not reach windows that run as administrator, unless Tapamori runs as administrator too.
 - The volume slider does not show the Windows volume overlay.
 - Live values (volume, mute, play/pause) cover only the default output device.
-- Safari's Wake Lock needs HTTPS, so the iPad can still go to sleep. Turn off Auto-Lock in the iPad settings while you use Tapamori.
+- Safari's Wake Lock needs HTTPS. Tapamori tries another way to keep the screen on while the deck is visible (see Home Screen), but if the iPad still goes to sleep, set Auto-Lock to Never and keep the iPad on power.
 - Safari on iPadOS is the supported client. Other browsers may work but are not supported.
 
 ## Privacy
@@ -345,6 +371,8 @@ The text of `text` buttons, the links of `url` buttons and the steps of macros n
 With a `now_playing` button, every paired device sees the title and artist of whatever plays on the PC. Titles never appear in the log or in `/api/deck`, and without that button they are not read at all.
 
 OBS and AdGuard passwords never leave the PC. The scene and source names of your own buttons go to the iPad; other names do not.
+
+Apart from the OBS and AdGuard addresses you set yourself, Tapamori's only outbound connection is the update request to `api.github.com`, and it is made only when you choose **Check for updates…**. While that check runs, Windows automatic proxy detection (WPAD) may look up a proxy on your local network, as it does for other Windows programs.
 
 `tapamori.toml` holds no pairing secrets, but its `target`, `args` and `text` values may contain private paths or URLs, so check it before sharing. `tapamori-state.json` holds the pairing code and device keys. Never share it.
 

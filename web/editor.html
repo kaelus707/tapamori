@@ -16,6 +16,7 @@
   <h1>Edit buttons</h1>
   <p class="dirty" id="dirty" aria-live="polite"></p>
   <button class="btn" id="integrations-open" type="button" aria-haspopup="dialog">Integrations</button>
+  <button class="btn" id="devices-open" type="button" aria-haspopup="dialog">Devices</button>
   <label class="port">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric"></label>
   <button class="btn" id="discard" type="button">Discard</button>
   <button class="btn primary" id="save" type="button" disabled>Save</button>
@@ -162,6 +163,17 @@
     </fieldset>
     <p class="hint">Only http://. The password is stored as plain text in tapamori.toml.</p>
   </div>
+</dialog>
+
+<dialog class="pick devices" id="devices" aria-labelledby="dev-h">
+  <div class="pick-head">
+    <h2 id="dev-h">Devices</h2>
+    <button class="btn" id="dev-close" type="button">Close</button>
+  </div>
+  <p class="pick-msg" id="dev-msg" role="alert"></p>
+  <p class="hint dev-hint">Renaming and unpairing take effect at once. They are not part of tapamori.toml.</p>
+  <ul class="dev-list" id="dev-list"></ul>
+  <p class="empty" id="dev-empty" hidden>No devices paired. Show the pairing code from the tray menu.</p>
 </dialog>
 
 <dialog class="pick" id="pick" aria-labelledby="pick-h">

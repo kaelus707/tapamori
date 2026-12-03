@@ -503,3 +503,6 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   .level-fill, .slider > .fill { transition: none; }
   .grid.slide-next, .grid.slide-prev { animation: none; }
 }
+
+/* Not display:none or visibility:hidden: iOS pauses hidden videos. */
+.keepawake { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }

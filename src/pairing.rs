@@ -1,21 +1,85 @@
 //! Pairing code, device tokens, brute-force lockout and the state file.
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct State {
     pub code: String,
     pub tokens: Vec<String>,
+    #[serde(default)]
+    pub devices: Vec<Device>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub token: String,
+    pub label: String,
+    pub paired_at: Option<u64>,
+    pub last_seen: Option<u64>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct DeviceView {
+    pub id: String,
+    pub label: String,
+    pub paired_at: Option<u64>,
+    pub last_seen: Option<u64>,
+    pub online: bool,
 }
 
 #[derive(Debug, PartialEq)]
+pub enum Change {
+    Done,
+    NotFound,
+    SaveFailed(String),
+}
+
+#[derive(PartialEq)]
 pub enum PairResult {
     Ok(String),
     WrongCode,
     SaveFailed(String),
     Locked { retry_after_secs: u64 },
+}
+
+// Tokens never appear in Debug output.
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("code", &self.code)
+            .field("tokens", &vec!["<redacted>"; self.tokens.len()])
+            .field("devices", &self.devices)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Device")
+            .field("id", &self.id)
+            .field("token", &"<redacted>")
+            .field("label", &self.label)
+            .field("paired_at", &self.paired_at)
+            .field("last_seen", &self.last_seen)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for PairResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ok(_) => f.debug_tuple("Ok").field(&"<redacted>").finish(),
+            Self::WrongCode => f.write_str("WrongCode"),
+            Self::SaveFailed(e) => f.debug_tuple("SaveFailed").field(e).finish(),
+            Self::Locked { retry_after_secs } => f.debug_struct("Locked").field("retry_after_secs", retry_after_secs).finish(),
+        }
+    }
 }
 
 pub struct Pairing {
@@ -24,9 +88,44 @@ pub struct Pairing {
     failures: u32,
     round: u32,
     locked_until: Option<Instant>,
+    live_sockets: HashMap<String, u32>,
+    changes: watch::Sender<u64>,
+    last_flush: Option<u64>,
+    last_seen_dirty: bool,
 }
 
 const MAX_FAILURES: u32 = 5;
+const DEFAULT_LABEL: &str = "Device";
+
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+pub fn flush_due(last_flush: Option<u64>, now: u64) -> bool {
+    last_flush.is_none_or(|last| now.abs_diff(last) >= 600)
+}
+
+pub fn device_label(device: Option<&str>, standalone: bool) -> &'static str {
+    match (device, standalone) {
+        (Some("ipad"), false) => "iPad",
+        (Some("ipad"), true) => "iPad (Home Screen)",
+        (Some("iphone"), false) => "iPhone",
+        (Some("iphone"), true) => "iPhone (Home Screen)",
+        (Some("android"), false) => "Android",
+        (Some("android"), true) => "Android (Home Screen)",
+        (Some("desktop"), false) => "Computer",
+        (Some("desktop"), true) => "Computer (Home Screen)",
+        _ => DEFAULT_LABEL,
+    }
+}
+
+pub fn clean_label(raw: &str) -> Option<String> {
+    let label = raw.trim();
+    if !(1..=32).contains(&label.chars().count()) || label.chars().any(char::is_control) {
+        return None;
+    }
+    Some(label.to_owned())
+}
 
 fn os_bytes<const N: usize>() -> [u8; N] {
     use rand::TryRng;
@@ -37,7 +136,11 @@ fn os_bytes<const N: usize>() -> [u8; N] {
 
 /// 32 bytes from the OS RNG as 64 lowercase hex characters.
 pub fn random_hex() -> String {
-    os_bytes::<32>().iter().map(|b| format!("{b:02x}")).collect()
+    hex::<32>()
+}
+
+fn hex<const N: usize>() -> String {
+    os_bytes::<N>().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Uniform 6-digit code from the OS RNG (rejection sampling avoids modulo bias).
@@ -51,7 +154,44 @@ fn new_code_string() -> String {
 }
 
 fn new_state() -> State {
-    State { code: new_code_string(), tokens: Vec::new() }
+    State { code: new_code_string(), tokens: Vec::new(), devices: Vec::new() }
+}
+
+impl State {
+    fn add_device(&mut self, token: String, label: &str, time: Option<u64>) {
+        let id = loop {
+            let id = hex::<8>();
+            if !self.devices.iter().any(|device| device.id == id)
+                && !self.tokens.iter().any(|token| token.contains(&id))
+            {
+                break id;
+            }
+        };
+        self.devices.push(Device {
+            id,
+            token,
+            label: label.to_owned(),
+            paired_at: time,
+            last_seen: time,
+        });
+    }
+
+    fn reconcile_devices(&mut self) -> bool {
+        let before = self.devices.len();
+        let mut represented = HashSet::new();
+        self.devices.retain(|device| {
+            self.tokens.contains(&device.token) && represented.insert(device.token.clone())
+        });
+        let missing: Vec<_> = self.tokens.iter()
+            .filter(|token| represented.insert((*token).clone()))
+            .cloned()
+            .collect();
+        let changed = self.devices.len() != before || !missing.is_empty();
+        for token in missing {
+            self.add_device(token, DEFAULT_LABEL, None);
+        }
+        changed
+    }
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -62,24 +202,46 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 fn write_state(path: &Path, state: &State) -> std::io::Result<()> {
     // Write to a temp file and rename so a crash never leaves a half-written state.
+    let contents = serde_json::to_vec_pretty(state)?;
     let tmp = with_suffix(path, ".tmp");
     let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(&serde_json::to_vec_pretty(state)?)?;
-    f.sync_all()?;
+    let result = f.write_all(&contents).and_then(|()| f.sync_all());
     drop(f);
-    std::fs::rename(&tmp, path)
+    let result = result.and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 impl Pairing {
     fn fresh(path: &Path, state: State) -> Pairing {
-        Pairing { state, path: path.to_path_buf(), failures: 0, round: 0, locked_until: None }
+        Pairing {
+            state,
+            path: path.to_path_buf(),
+            failures: 0,
+            round: 0,
+            locked_until: None,
+            live_sockets: HashMap::new(),
+            changes: watch::channel(0).0,
+            last_flush: None,
+            last_seen_dirty: false,
+        }
     }
 
     pub fn load_or_create(path: &Path) -> std::io::Result<(Pairing, Option<String>)> {
         let mut warning = None;
         match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice::<State>(&bytes) {
-                Ok(state) => return Ok((Pairing::fresh(path, state), None)),
+                Ok(state) => {
+                    let mut pairing = Pairing::fresh(path, state);
+                    if pairing.state.reconcile_devices() {
+                        if let Err(error) = pairing.save(unix_now()) {
+                            logln!("[pairing] could not save reconciled state: {error}");
+                        }
+                    }
+                    return Ok((pairing, None));
+                }
                 Err(_) => {
                     std::fs::rename(path, with_suffix(path, ".broken"))?;
                     warning = Some("tapamori-state.json was unreadable and was moved to tapamori-state.json.broken; all devices must pair again".to_string());
@@ -88,9 +250,9 @@ impl Pairing {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let state = new_state();
-        write_state(path, &state)?;
-        Ok((Pairing::fresh(path, state), warning))
+        let mut pairing = Pairing::fresh(path, new_state());
+        pairing.save(unix_now())?;
+        Ok((pairing, warning))
     }
 
     pub fn code(&self) -> &str {
@@ -99,7 +261,7 @@ impl Pairing {
 
     /// A token is returned only after it has been saved.
     /// A persistence failure leaves the failed-code counter unchanged.
-    pub fn try_pair(&mut self, code: &str, now: Instant) -> PairResult {
+    pub fn try_pair(&mut self, code: &str, now: Instant, label: &str, unix: u64) -> PairResult {
         if let Some(until) = self.locked_until {
             if now < until {
                 let rem = until - now;
@@ -119,9 +281,10 @@ impl Pairing {
             return PairResult::WrongCode;
         }
         let token = random_hex();
-        self.state.tokens.push(token.clone());
-        if let Err(e) = write_state(&self.path, &self.state) {
-            self.state.tokens.pop();
+        let mut state = self.state.clone();
+        state.tokens.push(token.clone());
+        state.add_device(token.clone(), label, Some(unix));
+        if let Err(e) = self.save_changed(state, unix) {
             return PairResult::SaveFailed(e.to_string());
         }
         self.failures = 0;
@@ -129,6 +292,7 @@ impl Pairing {
         PairResult::Ok(token)
     }
 
+    #[cfg(test)]
     pub fn is_valid(&self, token: &str) -> bool {
         self.state.tokens.iter().any(|t| t == token)
     }
@@ -137,16 +301,116 @@ impl Pairing {
         !self.state.tokens.is_empty()
     }
 
+    pub fn seen(&mut self, token: &str, unix: u64) -> bool {
+        let Some(device) = self.state.devices.iter_mut().find(|device| device.token == token) else {
+            return false;
+        };
+        if device.last_seen != Some(unix) {
+            device.last_seen = Some(unix);
+            self.last_seen_dirty = true;
+        }
+        if self.last_seen_dirty && flush_due(self.last_flush, unix) {
+            // Throttle failed attempts as well, while keeping the pending update.
+            self.last_flush = Some(unix);
+            if let Err(error) = self.save(unix) {
+                logln!("[pairing] could not save last seen: {error}");
+            }
+        }
+        true
+    }
+
+    pub fn connected(&mut self, token: &str, unix: u64) {
+        if self.seen(token, unix) {
+            let count = self.live_sockets.entry(token.to_owned()).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+
+    pub fn disconnected(&mut self, token: &str, unix: u64) {
+        if self.seen(token, unix) {
+            if let Some(count) = self.live_sockets.get_mut(token) {
+                *count = count.saturating_sub(1);
+            }
+        }
+    }
+
+    pub fn devices(&self) -> Vec<DeviceView> {
+        let mut devices: Vec<_> = self.state.devices.iter().map(|device| DeviceView {
+            id: device.id.clone(),
+            label: device.label.clone(),
+            paired_at: device.paired_at,
+            last_seen: device.last_seen,
+            online: self.live_sockets.get(&device.token).is_some_and(|&count| count > 0),
+        }).collect();
+        devices.sort_by_key(|device| Reverse(device.last_seen));
+        devices
+    }
+
+    pub fn rename(&mut self, id: &str, label: String) -> Change {
+        let Some(index) = self.state.devices.iter().position(|device| device.id == id) else {
+            return Change::NotFound;
+        };
+        let mut state = self.state.clone();
+        state.devices[index].label = label;
+        match self.save_changed(state, unix_now()) {
+            Ok(()) => Change::Done,
+            Err(error) => Change::SaveFailed(error.to_string()),
+        }
+    }
+
+    pub fn remove(&mut self, id: &str) -> Change {
+        let Some(index) = self.state.devices.iter().position(|device| device.id == id) else {
+            return Change::NotFound;
+        };
+        let mut state = self.state.clone();
+        let token = state.devices.remove(index).token;
+        state.tokens.retain(|saved| saved != &token);
+        if let Err(error) = self.save_changed(state, unix_now()) {
+            return Change::SaveFailed(error.to_string());
+        }
+        self.live_sockets.remove(&token);
+        self.changes.send_modify(|value| *value = value.wrapping_add(1));
+        Change::Done
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        if self.last_seen_dirty {
+            self.save(unix_now())?;
+        }
+        Ok(())
+    }
+
+    fn save(&mut self, unix: u64) -> std::io::Result<()> {
+        write_state(&self.path, &self.state)?;
+        self.last_flush = Some(unix);
+        self.last_seen_dirty = false;
+        Ok(())
+    }
+
+    fn save_changed(&mut self, state: State, unix: u64) -> std::io::Result<()> {
+        let previous = std::mem::replace(&mut self.state, state);
+        if let Err(error) = self.save(unix) {
+            self.state = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn new_code(&mut self) -> std::io::Result<()> {
         let mut state = new_state();
         while state.code == self.state.code {
             state.code = new_code_string();
         }
-        write_state(&self.path, &state)?;
-        self.state = state;
+        self.save_changed(state, unix_now())?;
         self.failures = 0;
         self.round = 0;
         self.locked_until = None;
+        self.live_sockets.clear();
+        self.changes.send_modify(|value| *value = value.wrapping_add(1));
         Ok(())
     }
 }
@@ -162,6 +426,347 @@ mod tests {
 
     fn load(p: &Path) -> Pairing {
         Pairing::load_or_create(p).unwrap().0
+    }
+
+    #[test]
+    fn debug_output_never_shows_tokens() {
+        let token = "ab".repeat(32);
+        let device = Device { id: "1111111111111111".into(), token: token.clone(), label: "iPad".into(), paired_at: None, last_seen: None };
+        let state = State { code: "123456".into(), tokens: vec![token.clone()], devices: vec![device.clone()] };
+        for out in [format!("{device:?}"), format!("{state:?}"), format!("{:?}", PairResult::Ok(token.clone()))] {
+            assert!(!out.contains(&token), "{out}");
+            assert!(out.contains("<redacted>"));
+        }
+        assert!(format!("{state:?}").contains("iPad"));
+    }
+
+    #[test]
+    fn old_format_gets_devices() {
+        let p = tmp();
+        let tokens = ["ab".repeat(32), "cd".repeat(32)];
+        let old = serde_json::json!({"code": "123456", "tokens": tokens});
+        std::fs::write(&p, old.to_string()).unwrap();
+
+        let pairing = load(&p);
+        assert!(tokens.iter().all(|token| pairing.is_valid(token)));
+        let written = std::fs::read(&p).unwrap();
+        let migrated: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(migrated["tokens"], old["tokens"]);
+        let devices = migrated["devices"].as_array().expect("devices were not written");
+        assert_eq!(devices.len(), 2);
+        let mut ids = Vec::new();
+        for (device, token) in devices.iter().zip(&tokens) {
+            let id = device["id"].as_str().unwrap();
+            assert_eq!(id.len(), 16);
+            assert!(id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            assert!(tokens.iter().all(|token| !token.contains(id)));
+            assert_eq!(*device, serde_json::json!({
+                "id": id, "token": token, "label": "Device", "paired_at": null, "last_seen": null,
+            }));
+            ids.push(id);
+        }
+        assert_ne!(ids[0], ids[1]);
+
+        load(&p);
+        assert_eq!(std::fs::read(&p).unwrap(), written);
+    }
+
+    fn write_fixture(path: &Path, tokens: &[String], devices: &[serde_json::Value]) -> String {
+        let json = serde_json::json!({"code": "123456", "tokens": tokens, "devices": devices});
+        let contents = format!("{json}\n");
+        std::fs::write(path, &contents).unwrap();
+        contents
+    }
+
+    fn pair_device(pairing: &mut Pairing, label: &str, unix: u64) -> String {
+        let code = pairing.code().to_owned();
+        let result = pairing.try_pair(&code, Instant::now(), label, unix);
+        let PairResult::Ok(token) = result else { panic!("expected token, got {result:?}") };
+        token
+    }
+
+    #[test]
+    fn new_format_loads() {
+        let p = tmp();
+        let token = "ab".repeat(32);
+        let contents = write_fixture(&p, std::slice::from_ref(&token), &[serde_json::json!({
+            "id": "9f2c41d07ab35e18", "token": token, "label": "iPad",
+            "paired_at": 1764806400, "last_seen": 1764810000,
+        })]);
+
+        let pairing = load(&p);
+        assert!(pairing.is_valid(&token));
+        assert_eq!(pairing.devices(), [DeviceView {
+            id: "9f2c41d07ab35e18".into(), label: "iPad".into(), paired_at: Some(1764806400),
+            last_seen: Some(1764810000), online: false,
+        }]);
+        assert_eq!(std::fs::read(&p).unwrap(), contents.as_bytes());
+    }
+
+    #[test]
+    fn reconcile_rules() {
+        let p = tmp();
+        let tokens = ["ab".repeat(32), "cd".repeat(32)];
+        write_fixture(&p, &tokens, &[
+            serde_json::json!({"id": "1111111111111111", "token": tokens[0], "label": "Keep", "paired_at": null, "last_seen": null}),
+            serde_json::json!({"id": "2222222222222222", "token": "ef".repeat(32), "label": "Orphan", "paired_at": null, "last_seen": null}),
+            serde_json::json!({"id": "3333333333333333", "token": tokens[0], "label": "Duplicate", "paired_at": null, "last_seen": null}),
+        ]);
+
+        let pairing = load(&p);
+        let devices = pairing.devices();
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].id, "1111111111111111");
+        assert_eq!(devices[0].label, "Keep");
+        assert_eq!(devices[1].label, "Device");
+        let persisted: State = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(persisted.tokens, tokens);
+        assert_eq!(load(&p).devices(), devices);
+    }
+
+    #[test]
+    fn v07_reads_written_state() {
+        #[derive(Deserialize)]
+        struct V07 {
+            code: String,
+            tokens: Vec<String>,
+        }
+
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pair_device(&mut pairing, "Device", 1_000);
+        let legacy: V07 = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(legacy.code, pairing.code());
+        assert_eq!(legacy.tokens, [token]);
+    }
+
+    #[test]
+    fn pair_records_device() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pair_device(&mut pairing, "iPad", 5_000);
+        let devices = pairing.devices();
+        assert_eq!(devices.len(), 1);
+        let device = &devices[0];
+        assert_eq!(device.label, "iPad");
+        assert_eq!(device.paired_at, Some(5_000));
+        assert_eq!(device.last_seen, Some(5_000));
+        assert!(!device.online);
+        assert_eq!(load(&p).devices(), devices);
+        let json = serde_json::to_string(&devices).unwrap();
+        assert!(!json.contains("\"token\""));
+        assert!(!json.contains(&token));
+    }
+
+    fn replace_with_directory(path: &Path) {
+        std::fs::remove_file(path).unwrap();
+        std::fs::create_dir(path).unwrap();
+    }
+
+    #[test]
+    fn pair_save_failure_keeps_no_device() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        replace_with_directory(&p);
+        let code = pairing.code().to_owned();
+
+        assert!(matches!(pairing.try_pair(&code, Instant::now(), "iPad", 5_000), PairResult::SaveFailed(_)));
+        assert!(pairing.devices().is_empty());
+        assert!(!pairing.has_devices());
+    }
+
+    #[test]
+    fn device_label_table() {
+        for (device, label, standalone) in [
+            ("ipad", "iPad", "iPad (Home Screen)"),
+            ("iphone", "iPhone", "iPhone (Home Screen)"),
+            ("android", "Android", "Android (Home Screen)"),
+            ("desktop", "Computer", "Computer (Home Screen)"),
+        ] {
+            assert_eq!(device_label(Some(device), false), label);
+            assert_eq!(device_label(Some(device), true), standalone);
+        }
+        for unknown in [None, Some("iPad"), Some("tablet"), Some(""), Some("ipad ")] {
+            assert_eq!(device_label(unknown, false), "Device");
+            assert_eq!(device_label(unknown, true), "Device");
+        }
+    }
+
+    #[test]
+    fn clean_label_rules() {
+        assert_eq!(clean_label("  Küche  ").as_deref(), Some("Küche"));
+        let max = "é".repeat(32);
+        assert_eq!(clean_label(&max).as_deref(), Some(max.as_str()));
+        assert_eq!(clean_label(&"é".repeat(33)), None);
+        for invalid in ["", "   ", "a\nb", "a\u{7}"] {
+            assert_eq!(clean_label(invalid), None);
+        }
+        assert_eq!(clean_label("😀").as_deref(), Some("😀"));
+    }
+
+    #[test]
+    fn flush_due_rules() {
+        assert!(flush_due(None, 1_000));
+        assert!(!flush_due(Some(1_000), 1_599));
+        assert!(flush_due(Some(1_000), 1_600));
+        assert!(flush_due(Some(1_000), 300));
+    }
+
+    #[test]
+    fn seen_writes_at_most_every_ten_minutes() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pair_device(&mut pairing, "iPad", 1_000);
+
+        assert!(pairing.seen(&token, 1_100));
+        assert_eq!(pairing.devices()[0].last_seen, Some(1_100));
+        assert_eq!(load(&p).devices()[0].last_seen, Some(1_000));
+        assert!(pairing.seen(&token, 1_600));
+        assert_eq!(load(&p).devices()[0].last_seen, Some(1_600));
+        assert!(pairing.seen(&token, 1_700));
+        assert_eq!(pairing.devices()[0].last_seen, Some(1_700));
+        assert_eq!(load(&p).devices()[0].last_seen, Some(1_600));
+        pairing.flush().unwrap();
+        assert_eq!(load(&p).devices()[0].last_seen, Some(1_700));
+
+        let saved = std::fs::read(&p).unwrap();
+        assert!(!pairing.seen("unknown", 3_000));
+        assert_eq!(std::fs::read(&p).unwrap(), saved);
+        replace_with_directory(&p);
+        pairing.flush().unwrap();
+    }
+
+    #[test]
+    fn failed_seen_write_waits_for_next_interval() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pair_device(&mut pairing, "iPad", 1_000);
+        let saved = std::fs::read(&p).unwrap();
+        replace_with_directory(&p);
+
+        assert!(pairing.seen(&token, 1_600));
+        assert_eq!(pairing.devices()[0].last_seen, Some(1_600));
+        std::fs::remove_dir(&p).unwrap();
+        std::fs::write(&p, &saved).unwrap();
+        assert!(pairing.seen(&token, 2_199));
+        assert_eq!(std::fs::read(&p).unwrap(), saved);
+        assert!(pairing.seen(&token, 2_200));
+        assert_eq!(load(&p).devices()[0].last_seen, Some(2_200));
+    }
+
+    #[test]
+    fn online_counts_sockets() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pair_device(&mut pairing, "iPad", 1_000);
+
+        pairing.connected(&token, 1_100);
+        pairing.connected(&token, 1_200);
+        pairing.disconnected(&token, 1_250);
+        assert!(pairing.devices()[0].online);
+        assert!(!load(&p).devices()[0].online);
+        pairing.disconnected(&token, 1_600);
+        assert!(!pairing.devices()[0].online);
+        assert_eq!(load(&p).devices()[0].last_seen, Some(1_600));
+        pairing.disconnected(&token, 1_700);
+        assert!(!pairing.devices()[0].online);
+        assert_eq!(pairing.devices()[0].last_seen, Some(1_700));
+        pairing.connected("unknown", 3_000);
+        pairing.disconnected("unknown", 3_001);
+        assert_eq!(pairing.devices().len(), 1);
+        assert_eq!(load(&p).devices()[0].last_seen, Some(1_600));
+    }
+
+    #[test]
+    fn devices_sorted_by_last_seen() {
+        let p = tmp();
+        let tokens = ["ab".repeat(32), "cd".repeat(32), "ef".repeat(32), "01".repeat(32)];
+        write_fixture(&p, &tokens, &[
+            serde_json::json!({"id": "1111111111111111", "token": tokens[0], "label": "First", "paired_at": null, "last_seen": 100}),
+            serde_json::json!({"id": "2222222222222222", "token": tokens[1], "label": "Legacy", "paired_at": null, "last_seen": null}),
+            serde_json::json!({"id": "3333333333333333", "token": tokens[2], "label": "Latest", "paired_at": null, "last_seen": 300}),
+            serde_json::json!({"id": "4444444444444444", "token": tokens[3], "label": "Second", "paired_at": null, "last_seen": 100}),
+        ]);
+
+        let devices = load(&p).devices();
+        let order: Vec<_> = devices.iter().map(|device| device.label.as_str()).collect();
+        assert_eq!(order, ["Latest", "First", "Second", "Legacy"]);
+    }
+
+    #[test]
+    fn rename_and_remove() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pair_device(&mut pairing, "iPad", 1_000);
+        let id = pairing.devices()[0].id.clone();
+        let other = pair_device(&mut pairing, "iPhone", 1_001);
+
+        assert_eq!(pairing.rename("unknown", "Kitchen".into()), Change::NotFound);
+        assert!(pairing.seen(&token, 1_100));
+        assert_eq!(pairing.rename(&id, "Kitchen".into()), Change::Done);
+        let devices = load(&p).devices();
+        assert_eq!(devices[0].label, "Kitchen");
+        assert_eq!(devices[0].last_seen, Some(1_100));
+        pairing.connected(&token, unix_now());
+        assert_eq!(pairing.remove(&id), Change::Done);
+        assert!(!pairing.is_valid(&token));
+        assert!(!pairing.seen(&token, 1_101));
+        assert!(pairing.is_valid(&other));
+        let reloaded = load(&p);
+        assert!(!reloaded.is_valid(&token));
+        assert!(reloaded.is_valid(&other));
+        assert_eq!(reloaded.devices().len(), 1);
+        assert_eq!(pairing.remove(&id), Change::NotFound);
+    }
+
+    #[test]
+    fn remove_save_failure_keeps_device() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pair_device(&mut pairing, "iPad", 1_000);
+        pairing.connected(&token, 1_100);
+        let devices = pairing.devices();
+        let id = &devices[0].id;
+        let receiver = pairing.subscribe();
+        replace_with_directory(&p);
+
+        assert!(matches!(pairing.remove(id), Change::SaveFailed(_)));
+        assert!(pairing.is_valid(&token));
+        assert_eq!(pairing.devices(), devices);
+        assert!(!receiver.has_changed().unwrap());
+        assert!(matches!(pairing.rename(id, "Kitchen".into()), Change::SaveFailed(_)));
+        assert_eq!(pairing.devices(), devices);
+    }
+
+    #[test]
+    fn changes_bump_the_channel() {
+        let mut pairing = load(&tmp());
+        let token = pair_device(&mut pairing, "iPad", 1_000);
+        let id = pairing.devices()[0].id.clone();
+        let mut receiver = pairing.subscribe();
+        let initial = *receiver.borrow_and_update();
+
+        assert!(pairing.seen(&token, 1_100));
+        assert_eq!(pairing.rename(&id, "Kitchen".into()), Change::Done);
+        assert!(!receiver.has_changed().unwrap());
+        assert_eq!(pairing.remove(&id), Change::Done);
+        assert!(receiver.has_changed().unwrap());
+        assert_eq!(*receiver.borrow_and_update(), initial + 1);
+        pairing.new_code().unwrap();
+        assert!(receiver.has_changed().unwrap());
+        assert_eq!(*receiver.borrow_and_update(), initial + 2);
+    }
+
+    #[test]
+    fn new_code_clears_devices() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pair_device(&mut pairing, "iPad", 1_000);
+        pairing.connected(&token, 1_100);
+
+        pairing.new_code().unwrap();
+        assert!(pairing.devices().is_empty());
+        assert!(load(&p).devices().is_empty());
     }
 
     #[test]
@@ -193,7 +798,7 @@ mod tests {
         let p = tmp();
         let mut pairing = load(&p);
         let code = pairing.code().to_string();
-        let PairResult::Ok(t) = pairing.try_pair(&code, Instant::now()) else {
+        let PairResult::Ok(t) = pairing.try_pair(&code, Instant::now(), "Device", 1_000) else {
             panic!("expected Ok")
         };
         assert_eq!(t.len(), 64);
@@ -205,7 +810,7 @@ mod tests {
     #[test]
     fn wrong_code_rejected() {
         let mut pairing = load(&tmp());
-        assert_eq!(pairing.try_pair("xxxxxx", Instant::now()), PairResult::WrongCode);
+        assert_eq!(pairing.try_pair("xxxxxx", Instant::now(), "Device", 1_000), PairResult::WrongCode);
     }
 
     #[test]
@@ -216,9 +821,9 @@ mod tests {
         let mut wait = 60;
         for _ in 0..8 {
             for _ in 0..5 {
-                assert_eq!(pairing.try_pair("xxxxxx", now), PairResult::WrongCode);
+                assert_eq!(pairing.try_pair("xxxxxx", now, "Device", 1_000), PairResult::WrongCode);
             }
-            assert_eq!(pairing.try_pair(&code, now), PairResult::Locked { retry_after_secs: wait });
+            assert_eq!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Locked { retry_after_secs: wait });
             now += Duration::from_secs(wait + 1);
             wait = (wait * 2).min(3600);
         }
@@ -231,9 +836,9 @@ mod tests {
         let code = pairing.code().to_string();
         let now = Instant::now();
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now);
+            pairing.try_pair("xxxxxx", now, "Device", 1_000);
         }
-        let r = pairing.try_pair(&code, now + Duration::from_secs(10));
+        let r = pairing.try_pair(&code, now + Duration::from_secs(10), "Device", 1_000);
         assert_eq!(r, PairResult::Locked { retry_after_secs: 50 });
     }
 
@@ -243,13 +848,13 @@ mod tests {
         let code = pairing.code().to_string();
         let now = Instant::now();
         for _ in 0..4 {
-            pairing.try_pair("xxxxxx", now);
+            pairing.try_pair("xxxxxx", now, "Device", 1_000);
         }
-        assert!(matches!(pairing.try_pair(&code, now), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Ok(_)));
         for _ in 0..4 {
-            assert_eq!(pairing.try_pair("xxxxxx", now), PairResult::WrongCode);
+            assert_eq!(pairing.try_pair("xxxxxx", now, "Device", 1_000), PairResult::WrongCode);
         }
-        assert!(matches!(pairing.try_pair(&code, now), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Ok(_)));
     }
 
     #[test]
@@ -258,8 +863,8 @@ mod tests {
         let mut pairing = load(&p);
         let now = Instant::now();
         let code = pairing.code().to_string();
-        let PairResult::Ok(t1) = pairing.try_pair(&code, now) else { panic!() };
-        let PairResult::Ok(t2) = pairing.try_pair(&code, now) else { panic!() };
+        let PairResult::Ok(t1) = pairing.try_pair(&code, now, "Device", 1_000) else { panic!() };
+        let PairResult::Ok(t2) = pairing.try_pair(&code, now, "Device", 1_000) else { panic!() };
         pairing.new_code().unwrap();
         assert_ne!(pairing.code(), code);
         assert!(!pairing.is_valid(&t1) && !pairing.is_valid(&t2));
@@ -274,17 +879,17 @@ mod tests {
         let code = pairing.code().to_string();
         let now = Instant::now();
         for _ in 0..MAX_FAILURES {
-            assert_eq!(pairing.try_pair("xxxxxx", now), PairResult::WrongCode);
+            assert_eq!(pairing.try_pair("xxxxxx", now, "Device", 1_000), PairResult::WrongCode);
         }
         assert_eq!(
-            pairing.try_pair(&code, now),
+            pairing.try_pair(&code, now, "Device", 1_000),
             PairResult::Locked { retry_after_secs: 60 }
         );
 
         pairing.new_code().unwrap();
         let code = pairing.code().to_string();
         let round = pairing.round;
-        let result = pairing.try_pair(&code, now);
+        let result = pairing.try_pair(&code, now, "Device", 1_000);
         assert!(matches!(result, PairResult::Ok(_)), "{result:?}");
         assert_eq!(round, 0);
     }
@@ -294,7 +899,7 @@ mod tests {
         let mut pairing = load(&tmp());
         assert!(!pairing.has_devices());
         let code = pairing.code().to_string();
-        assert!(matches!(pairing.try_pair(&code, Instant::now()), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, Instant::now(), "Device", 1_000), PairResult::Ok(_)));
         assert!(pairing.has_devices());
         pairing.new_code().unwrap();
         assert!(!pairing.has_devices());
@@ -319,9 +924,9 @@ mod tests {
         let code = pairing.code().to_string();
         let now = Instant::now();
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now);
+            pairing.try_pair("xxxxxx", now, "Device", 1_000);
         }
-        let r = pairing.try_pair(&code, now + Duration::from_millis(800));
+        let r = pairing.try_pair(&code, now + Duration::from_millis(800), "Device", 1_000);
         assert_eq!(r, PairResult::Locked { retry_after_secs: 60 });
     }
 
@@ -331,9 +936,9 @@ mod tests {
         let code = pairing.code().to_string();
         let now = Instant::now();
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now);
+            pairing.try_pair("xxxxxx", now, "Device", 1_000);
         }
-        assert!(matches!(pairing.try_pair(&code, now + Duration::from_secs(60)), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, now + Duration::from_secs(60), "Device", 1_000), PairResult::Ok(_)));
     }
 
     #[test]
@@ -342,17 +947,17 @@ mod tests {
         let code = pairing.code().to_string();
         let mut now = Instant::now();
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now);
+            pairing.try_pair("xxxxxx", now, "Device", 1_000);
         }
         now += Duration::from_secs(61);
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now); // round 2: 120 s
+            pairing.try_pair("xxxxxx", now, "Device", 1_000); // round 2: 120 s
         }
         now += Duration::from_secs(121);
-        assert!(matches!(pairing.try_pair(&code, now), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Ok(_)));
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now);
+            pairing.try_pair("xxxxxx", now, "Device", 1_000);
         }
-        assert_eq!(pairing.try_pair(&code, now), PairResult::Locked { retry_after_secs: 60 });
+        assert_eq!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Locked { retry_after_secs: 60 });
     }
 }

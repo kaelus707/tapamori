@@ -5,7 +5,7 @@ use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
 use crate::obs::{self, ObsCommand, ObsError};
-use crate::pairing::{PairResult, Pairing};
+use crate::pairing::{self, Change, PairResult, Pairing};
 use axum::{
     body::Bytes,
     extract::{
@@ -16,7 +16,7 @@ use axum::{
     http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -81,7 +81,7 @@ fn err(status: StatusCode, msg: &str) -> Response {
 }
 
 fn token_ok(state: &Shared, t: &str) -> bool {
-    t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && state.pairing.lock().unwrap().is_valid(t)
+    t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && state.pairing.lock().unwrap().seen(t, pairing::unix_now())
 }
 
 fn authorized(state: &Shared, headers: &HeaderMap) -> bool {
@@ -96,13 +96,64 @@ fn asset(ct: &'static str, body: &'static [u8]) -> Response {
     ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "no-cache")], body).into_response()
 }
 
+/// One `bytes=a-b` or `bytes=a-` range. `Err` means unsatisfiable (416); anything else
+/// unsupported (several ranges, suffix, `a > b`, other units) falls back to the whole file.
+fn byte_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some((a, b)) = header.and_then(|h| h.strip_prefix("bytes=")).and_then(|r| r.split_once('-')) else {
+        return Ok(None);
+    };
+    let Ok(a) = a.parse::<u64>() else { return Ok(None) };
+    let b = match b {
+        "" => u64::MAX,
+        b => match b.parse::<u64>() {
+            Ok(b) => b,
+            Err(_) => return Ok(None),
+        },
+    };
+    if a >= len {
+        return Err(());
+    }
+    if a > b {
+        return Ok(None);
+    }
+    Ok(Some((a, b.min(len - 1))))
+}
+
+/// Safari on iOS only plays a `<video>` from a server that answers `Range`.
+async fn keepawake(headers: HeaderMap) -> Response {
+    const VIDEO: &[u8] = include_bytes!("../web/keepawake.mp4");
+    let len = VIDEO.len() as u64;
+    let base = [(header::CONTENT_TYPE, "video/mp4".to_string()), (header::ACCEPT_RANGES, "bytes".to_string()), (header::CACHE_CONTROL, "no-cache".to_string())];
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    match byte_range(range, len) {
+        Ok(None) => (base, VIDEO).into_response(),
+        Ok(Some((a, b))) => (
+            StatusCode::PARTIAL_CONTENT,
+            base,
+            [(header::CONTENT_RANGE, format!("bytes {a}-{b}/{len}"))],
+            &VIDEO[a as usize..=b as usize],
+        )
+            .into_response(),
+        Err(()) => (StatusCode::RANGE_NOT_SATISFIABLE, base, [(header::CONTENT_RANGE, format!("bytes */{len}"))]).into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 struct PairReq {
     code: String,
+    /// Only picks a label from a fixed list; any other value or type gives `Device`, never an error.
+    #[serde(default)]
+    device: Option<serde_json::Value>,
+    #[serde(default)]
+    standalone: Option<serde_json::Value>,
 }
 
 async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(req): Json<PairReq>) -> Response {
-    let result = st.pairing.lock().unwrap().try_pair(&req.code, Instant::now());
+    let label = pairing::device_label(
+        req.device.as_ref().and_then(|d| d.as_str()),
+        req.standalone.as_ref().and_then(|s| s.as_bool()) == Some(true),
+    );
+    let result = st.pairing.lock().unwrap().try_pair(&req.code, Instant::now(), label, pairing::unix_now());
     match result {
         PairResult::Ok(token) => Json(json!({ "token": token })).into_response(),
         PairResult::WrongCode => {
@@ -489,6 +540,11 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
     let Some(token) = token.filter(|t| token_ok(&st, t)) else {
         return not_paired(socket).await;
     };
+    st.pairing.lock().unwrap().connected(&token, pairing::unix_now());
+    let _online = Online { st: st.clone(), token: token.clone() };
+    // Before the first check in the loop, so an unpair right after auth still wakes it.
+    let mut paired = st.pairing.lock().unwrap().subscribe();
+    let mut paired_alive = true;
     let mut live = st.live.clone();
     let mut obs = st.obs.subscribe();
     let mut adguard = st.adguard.subscribe();
@@ -527,11 +583,30 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
                 adguard_alive = changed.is_ok();
                 send_state = adguard_alive;
             }
+            // An unpair or a new code: the check at the top of the loop closes the socket.
+            changed = paired.changed(), if paired_alive => {
+                paired_alive = changed.is_ok();
+                send_state = false;
+            }
             _ = recheck.tick() => send_state = false,
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                 Some(Ok(_)) => send_state = false,
             },
+        }
+    }
+}
+
+/// Counts a live socket as online until it ends, however it ends.
+struct Online {
+    st: Shared,
+    token: String,
+}
+
+impl Drop for Online {
+    fn drop(&mut self) {
+        if let Ok(mut pairing) = self.st.pairing.lock() {
+            pairing.disconnected(&self.token, pairing::unix_now());
         }
     }
 }
@@ -666,7 +741,7 @@ async fn editor_guard(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<S
     let secret_ok = headers
         .get("x-tapamori-editor")
         .is_some_and(|v| same_secret(v.as_bytes(), st.editor_secret.as_bytes()));
-    let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::DELETE);
+    let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::PATCH | Method::DELETE);
     let origin_ok = !writes
         || headers.get(header::ORIGIN).is_none_or(|origin| {
             headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
@@ -824,18 +899,70 @@ async fn editor_delete_image(State(st): State<Shared>, UrlPath(name): UrlPath<St
     }
 }
 
+async fn editor_list_devices(State(st): State<Shared>) -> Response {
+    Json(st.pairing.lock().unwrap().devices()).into_response()
+}
+
+#[derive(Deserialize)]
+struct LabelReq {
+    label: serde_json::Value,
+}
+
+fn change_response(change: Change) -> Response {
+    match change {
+        Change::Done => StatusCode::NO_CONTENT.into_response(),
+        Change::NotFound => err(StatusCode::NOT_FOUND, "This device is no longer paired"),
+        Change::SaveFailed(e) => {
+            let message = format!("Could not save: {e}");
+            logln!("[editor] {message}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, &message)
+        }
+    }
+}
+
+async fn editor_rename_device(State(st): State<Shared>, UrlPath(id): UrlPath<String>, body: Result<Json<LabelReq>, JsonRejection>) -> Response {
+    let label = body.ok().and_then(|Json(req)| req.label.as_str().and_then(pairing::clean_label));
+    let Some(label) = label else {
+        return err(StatusCode::BAD_REQUEST, "Use 1 to 32 characters without control characters.");
+    };
+    let mut pairing = st.pairing.lock().unwrap();
+    match pairing.rename(&id, label) {
+        Change::Done => match pairing.devices().into_iter().find(|d| d.id == id) {
+            Some(device) => Json(device).into_response(),
+            None => change_response(Change::NotFound),
+        },
+        failed => change_response(failed),
+    }
+}
+
+async fn editor_unpair_device(State(st): State<Shared>, UrlPath(id): UrlPath<String>) -> Response {
+    let mut pairing = st.pairing.lock().unwrap();
+    let label = pairing.devices().into_iter().find(|d| d.id == id).map(|d| d.label);
+    let change = pairing.remove(&id);
+    if change == Change::Done {
+        logln!("[editor] unpaired {}", label.unwrap_or_default());
+    }
+    change_response(change)
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     let editor_api = Router::new()
         .route("/config", get(editor_get_config).put(editor_put_config))
         .route("/images", get(editor_list_images))
         .route("/image", post(editor_upload_image).layer(DefaultBodyLimit::max(MAX_IMAGE_BYTES)))
         .route("/image/{name}", get(editor_get_image).delete(editor_delete_image))
+        .route("/devices", get(editor_list_devices))
+        .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
         .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
     Router::new()
         .route("/", get(|| async { asset("text/html; charset=utf-8", include_bytes!("../web/index.html")) }))
         .route("/app.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/app.css")) }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/app.js")) }))
         .route("/icon.png", get(|| async { asset("image/png", include_bytes!("../web/icon.png")) }))
+        .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", include_bytes!("../web/manifest.webmanifest")) }))
+        .route("/icon-192.png", get(|| async { asset("image/png", include_bytes!("../web/icon-192.png")) }))
+        .route("/icon-512.png", get(|| async { asset("image/png", include_bytes!("../web/icon-512.png")) }))
+        .route("/keepawake.mp4", get(keepawake))
         .route("/editor.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/editor.css")) }))
         .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
         .route("/edit", get(edit_page))
@@ -1412,6 +1539,95 @@ mod tests {
         let (s, _, r) = call(&f, "GET", "/editor.css", None, None).await;
         assert_eq!(s, StatusCode::OK);
         assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
+        let (_, _, body) = get_raw(&f, "/", None).await;
+        let html = String::from_utf8(body).unwrap();
+        assert!(html.contains(r#"<link rel="manifest" href="/manifest.webmanifest">"#));
+        assert!(html.contains("apple-touch-icon"));
+    }
+
+    async fn get_raw(f: &Fx, uri: &str, range: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut b = Request::builder().uri(uri);
+        if let Some(r) = range {
+            b = b.header("range", r);
+        }
+        let res = f.app.clone().oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
+        let (parts, body) = res.into_parts();
+        (parts.status, parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
+    }
+
+    /// (width, height, color type) from the IHDR chunk.
+    fn png_info(b: &[u8]) -> (u32, u32, u8) {
+        let n = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap());
+        (n(16), n(20), b[25])
+    }
+
+    #[tokio::test]
+    async fn serves_manifest_without_token() {
+        let f = fx();
+        let (s, h, body) = get_raw(&f, "/manifest.webmanifest", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h["content-type"], "application/manifest+json");
+        let want = json!({ "name": "Tapamori", "short_name": "Tapamori", "start_url": "/", "scope": "/",
+            "display": "standalone", "background_color": "#0b0c0e", "theme_color": "#0b0c0e",
+            "icons": [ { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+                       { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" } ] });
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), want);
+    }
+
+    #[tokio::test]
+    async fn home_screen_icons_are_opaque_pngs() {
+        let f = fx();
+        for (uri, want) in [("/icon.png", (180, 180, 2)), ("/icon-192.png", (192, 192, 2)), ("/icon-512.png", (512, 512, 2))] {
+            let (s, h, body) = get_raw(&f, uri, None).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+            assert_eq!(h["content-type"], "image/png", "{uri}");
+            assert_eq!(png_info(&body), want, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn keepawake_video_is_tiny_mp4() {
+        let v = include_bytes!("../web/keepawake.mp4");
+        assert!(v.len() < 10_240);
+        assert_eq!(&v[4..8], b"ftyp");
+    }
+
+    #[tokio::test]
+    async fn keepawake_answers_ranges() {
+        let f = fx();
+        let all = include_bytes!("../web/keepawake.mp4");
+        let len = all.len();
+        let (s, h, body) = get_raw(&f, "/keepawake.mp4", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h["accept-ranges"], "bytes");
+        assert_eq!(h["content-type"], "video/mp4");
+        assert_eq!(h["cache-control"], "no-cache");
+        assert_eq!(body, all);
+
+        let (s, h, body) = get_raw(&f, "/keepawake.mp4", Some("bytes=0-1")).await;
+        assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(h["content-range"], format!("bytes 0-1/{len}").as_str());
+        assert_eq!(h["accept-ranges"], "bytes");
+        assert_eq!(body, &all[..2]);
+
+        let (s, _, body) = get_raw(&f, "/keepawake.mp4", Some("bytes=2-")).await;
+        assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(body, &all[2..]);
+
+        let (s, h, body) = get_raw(&f, "/keepawake.mp4", Some("bytes=0-99999")).await;
+        assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(h["content-range"], format!("bytes 0-{}/{len}", len - 1).as_str());
+        assert_eq!(body, all);
+
+        let (s, h, _) = get_raw(&f, "/keepawake.mp4", Some(&format!("bytes={len}-"))).await;
+        assert_eq!(s, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(h["content-range"], format!("bytes */{len}").as_str());
+
+        for r in ["bytes=0-1,4-5", "items=0-1", "bytes=-4", "bytes=5-2"] {
+            let (s, _, body) = get_raw(&f, "/keepawake.mp4", Some(r)).await;
+            assert_eq!(s, StatusCode::OK, "{r}");
+            assert_eq!(body, all, "{r}");
+        }
     }
 
     const LOCAL: [u8; 4] = [127, 0, 0, 1];
@@ -2011,9 +2227,238 @@ mod tests {
         live_json(next_msg(&mut a).await);
         live_json(next_msg(&mut b).await);
         f.state.pairing.lock().unwrap().new_code().unwrap();
-        f.live_tx.send(crate::audio::LiveState { volume: Some(1), ..Default::default() }).unwrap();
-        assert_not_paired(next_msg(&mut a).await);
-        assert_not_paired(next_msg(&mut b).await);
+        // No live state event: the pairing channel alone must close both.
+        assert_not_paired(msg_within_a_second(&mut a).await);
+        assert_not_paired(msg_within_a_second(&mut b).await);
+    }
+
+    /// Real clock on purpose: a paused clock would run the 5 s recheck at once and hide a missing wake-up.
+    async fn msg_within_a_second(ws: &mut Ws) -> WsMsg {
+        tokio::time::timeout(Duration::from_secs(1), ws.next()).await.expect("no message within 1 s").expect("stream ended").expect("ws error")
+    }
+
+    async fn pair_as(f: &Fx, extra: Value) -> String {
+        let mut body = extra;
+        body["code"] = json!(f.state.pairing.lock().unwrap().code());
+        let (s, v, _) = call(f, "POST", "/api/pair", None, Some(&body.to_string())).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["token"].as_str().unwrap().to_owned()
+    }
+
+    /// The editor's device list as JSON and as raw text.
+    async fn list_devices(f: &Fx) -> (Value, String) {
+        let (s, v, _, text) = send(f, LOCAL, editor_req(f, "GET", "/api/editor/devices", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        (v, text)
+    }
+
+    async fn device_id(f: &Fx, label: &str) -> String {
+        let (list, _) = list_devices(f).await;
+        let device = list.as_array().unwrap().iter().find(|d| d["label"] == label).expect("device listed");
+        device["id"].as_str().unwrap().to_owned()
+    }
+
+    const UNPAIRED: &str = "This device is no longer paired";
+    const BAD_LABEL: &str = "Use 1 to 32 characters without control characters.";
+
+    #[tokio::test]
+    async fn pair_labels_from_fixed_list_only() {
+        for (extra, label) in [
+            (json!({ "device": "ipad", "standalone": true }), "iPad (Home Screen)"),
+            (json!({ "device": "desktop" }), "Computer"),
+            (json!({}), "Device"),
+            (json!({ "device": 5, "standalone": "yes" }), "Device"),
+            (json!({ "device": "<b>iPad</b>" }), "Device"),
+            (json!({ "device": "x".repeat(10_000) }), "Device"),
+        ] {
+            let f = fx();
+            pair_as(&f, extra.clone()).await;
+            let (list, text) = list_devices(&f).await;
+            assert_eq!(list.as_array().unwrap().len(), 1);
+            assert_eq!(list[0]["label"], label, "{extra}");
+            assert!(!text.contains("<b>"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn device_list_has_no_tokens() {
+        let f = fx();
+        let tokens = [pair_as(&f, json!({ "device": "ipad" })).await, pair(&f).await];
+        let (list, text) = list_devices(&f).await;
+        let list = list.as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        for device in list {
+            let mut keys: Vec<_> = device.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["id", "label", "last_seen", "online", "paired_at"]);
+        }
+        for token in &tokens {
+            assert!(!text.contains(token.as_str()));
+        }
+    }
+
+    #[tokio::test]
+    async fn device_list_shows_online_while_socket_open() {
+        let f = fx();
+        let t = pair(&f).await;
+        assert_eq!(list_devices(&f).await.0[0]["online"], false);
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        assert_eq!(list_devices(&f).await.0[0]["online"], true);
+        assert!(f.state.pairing.lock().unwrap().seen(&t, 0));
+        ws.close(None).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let (list, _) = list_devices(&f).await;
+            if list[0]["online"] == false {
+                assert!(list[0]["last_seen"].as_u64().unwrap() > 0, "closing sets last seen");
+                break;
+            }
+            assert!(Instant::now() < deadline, "still online 1 s after closing");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn rename_device_rules() {
+        let f = fx();
+        pair(&f).await;
+        let id = device_id(&f, "Device").await;
+        let uri = format!("/api/editor/devices/{id}");
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "PATCH", &uri, Some(r#"{"label":"  Küche  "}"#))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!((&v["id"], &v["label"], &v["online"]), (&json!(id), &json!("Küche"), &json!(false)));
+        assert_eq!(list_devices(&f).await.0[0], v);
+
+        let bodies = [
+            Some(json!({ "label": "" }).to_string()),
+            Some(json!({ "label": "a".repeat(33) }).to_string()),
+            Some(json!({ "label": "a\nb" }).to_string()),
+            Some(r#"{"label":5}"#.to_owned()),
+            Some("{}".to_owned()),
+            Some("not json".to_owned()),
+            None,
+        ];
+        for body in bodies {
+            let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "PATCH", &uri, body.as_deref())).await;
+            assert_eq!((s, v), (StatusCode::BAD_REQUEST, json!({ "error": BAD_LABEL })), "{body:?}");
+        }
+        assert_eq!(list_devices(&f).await.0[0]["label"], "Küche");
+
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "PATCH", "/api/editor/devices/0000000000000000", Some(r#"{"label":"Kitchen"}"#))).await;
+        assert_eq!((s, v), (StatusCode::NOT_FOUND, json!({ "error": UNPAIRED })));
+    }
+
+    #[tokio::test]
+    async fn unpair_closes_only_that_socket_within_a_second() {
+        let f = fx();
+        let ta = pair_as(&f, json!({ "device": "ipad" })).await;
+        let tb = pair_as(&f, json!({ "device": "desktop" })).await;
+        let id = device_id(&f, "iPad").await;
+        let addr = live_server(&f).await;
+        let mut a = live_connect(addr, Some(&ta)).await;
+        let mut b = live_connect(addr, Some(&tb)).await;
+        live_json(next_msg(&mut a).await);
+        live_json(next_msg(&mut b).await);
+
+        let (s, _, _, body) = send(&f, LOCAL, editor_req(&f, "DELETE", &format!("/api/editor/devices/{id}"), None)).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(body.is_empty());
+        // No live state event: the pairing channel alone must close A.
+        assert_not_paired(msg_within_a_second(&mut a).await);
+        f.live_tx.send(crate::audio::LiveState { volume: Some(9), ..Default::default() }).unwrap();
+        assert_eq!(live_json(next_msg(&mut b).await)["volume"], 9);
+    }
+
+    #[tokio::test]
+    async fn unpaired_token_presses_401() {
+        let f = fx();
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let id = device_id(&f, "Device").await;
+        let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "DELETE", &format!("/api/editor/devices/{id}"), None)).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, _, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, &rev).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert!(f.calls.lock().unwrap().is_empty());
+        assert!(list_devices(&f).await.0.as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unpair_unknown_is_404_and_save_failure_is_500() {
+        let f = fx();
+        let t = pair(&f).await;
+        let id = device_id(&f, "Device").await;
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "DELETE", "/api/editor/devices/0000000000000000", None)).await;
+        assert_eq!((s, v), (StatusCode::NOT_FOUND, json!({ "error": UNPAIRED })));
+
+        let state_path = f.cfg.with_file_name("state.json");
+        std::fs::remove_file(&state_path).unwrap();
+        std::fs::create_dir(&state_path).unwrap();
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "DELETE", &format!("/api/editor/devices/{id}"), None)).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(v["error"].as_str().unwrap().starts_with("Could not save: "), "{v}");
+        let (s, _, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(list_devices(&f).await.0[0]["id"], id);
+    }
+
+    #[tokio::test]
+    async fn device_routes_require_editor_checks() {
+        let f = fx();
+        pair(&f).await;
+        let id = device_id(&f, "Device").await;
+        let item = format!("/api/editor/devices/{id}");
+        let port = f.state.port;
+        let secret = f.state.editor_secret.clone();
+        let flipped = format!("{}{}", &secret[..63], if secret.ends_with('0') { '1' } else { '0' });
+        let label = Some(r#"{"label":"Hacked"}"#);
+        let routes = [("GET", "/api/editor/devices", None), ("PATCH", item.as_str(), label), ("DELETE", item.as_str(), None)];
+        let before = list_devices(&f).await.0;
+        let with = |method: &str, uri: &str, body: Option<&str>, name: &str, value: Option<String>| {
+            let mut r = editor_req(&f, method, uri, body);
+            match value {
+                Some(value) => r.headers_mut().insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), value.parse().unwrap()),
+                None => r.headers_mut().remove(name),
+            };
+            r
+        };
+        for (method, uri, body) in routes {
+            let mut cases = vec![
+                ("no secret", LOCAL, with(method, uri, body, "x-tapamori-editor", None)),
+                ("wrong secret", LOCAL, with(method, uri, body, "x-tapamori-editor", Some(flipped.clone()))),
+                ("remote peer", REMOTE, editor_req(&f, method, uri, body)),
+                ("foreign host", LOCAL, with(method, uri, body, "host", Some(format!("evil.com:{port}")))),
+            ];
+            if method != "GET" {
+                cases.push(("foreign origin", LOCAL, with(method, uri, body, "origin", Some("http://evil.example".to_owned()))));
+            }
+            for (name, peer, req) in cases {
+                let (s, _, _, text) = send(&f, peer, req).await;
+                assert_eq!(s, StatusCode::NOT_FOUND, "{method} {name}");
+                assert!(text.is_empty(), "{method} {name}");
+                assert_eq!(list_devices(&f).await.0, before, "{method} {name}");
+            }
+        }
+        let origin = Some(format!("http://127.0.0.1:{port}"));
+        for ((method, uri, body), status) in routes.into_iter().zip([StatusCode::OK, StatusCode::OK, StatusCode::NO_CONTENT]) {
+            let (s, _, _, _) = send(&f, LOCAL, with(method, uri, body, "origin", origin.clone())).await;
+            assert_eq!(s, status, "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn last_seen_follows_requests() {
+        let f = fx();
+        let t = pair(&f).await;
+        assert!(f.state.pairing.lock().unwrap().seen(&t, 0));
+        assert_eq!(list_devices(&f).await.0[0]["last_seen"], 0);
+        let (s, _, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(list_devices(&f).await.0[0]["last_seen"].as_u64().unwrap() > 0);
     }
 
     #[tokio::test]
