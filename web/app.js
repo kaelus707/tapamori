@@ -400,7 +400,7 @@ function activate(btn, b) {
 
 function tracks(e) { return gesture !== null && gesture.pointerId === e.pointerId; }
 
-// Keys are never transformed, so the current layout rect is the hit area.
+// getBoundingClientRect includes the grid's 180 ms slide transform, so the current rect is the hit area.
 function inside(btn, e) {
   var rect = btn.getBoundingClientRect();
   return e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
@@ -688,6 +688,7 @@ codeInput.addEventListener('input', function () {
 
 // Swipe: a mostly horizontal move of SWIPE_PX anywhere on the deck (not from a slider) flips one page.
 deck.addEventListener('pointerdown', function (e) {
+  if (e.isPrimary) swipe = null; // a lost pointerup must not lock swiping
   if (e.button > 0 || swipe || e.target.closest('.slider')) return;
   swipe = { pointerId: e.pointerId, x0: e.clientX, y0: e.clientY };
 });
@@ -703,10 +704,10 @@ window.addEventListener('pointermove', function (e) {
   window.addEventListener(t, function (e) { if (swipe && swipe.pointerId === e.pointerId) swipe = null; });
 });
 
-window.addEventListener('blur', function () { endGesture(); endDrag(); });
+window.addEventListener('blur', function () { endGesture(); endDrag(); swipe = null; });
 window.addEventListener('resize', layout);
 document.addEventListener('visibilitychange', function () {
-  if (document.hidden) { endGesture(); endDrag(); }
+  if (document.hidden) { endGesture(); endDrag(); swipe = null; }
   else if (token && !pollTimer) loadDeck();
 });
 document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
