@@ -24,8 +24,9 @@ var rev = '';         // revision of the rendered deck, sent with every press
 var beating = false;  // a heartbeat request is pending
 var session = 0;      // bumped on every token change; replies to an older session are ignored
 var gesture = null;   // the one tracked pointer, owned until its up/cancel: { pointerId, pointerType, btn, b, live, timer }
-var inflight = 0;     // press requests pending; while > 0 repeat ticks are skipped (taps still go out)
-var deckReq = 0;      // id of the newest deck request; older replies must not redraw over it
+var inflight = 0;     // presses queued or on the wire; while > 0 repeat ticks are skipped (taps still queue)
+var pressQueue = Promise.resolve(); // taps run one after another, in tap order
+var deckReq = 0, deckSeen = 0; // deck request ids: last started, newest valid reply accepted
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
 var buttonCount = 0, columns = 5;
@@ -99,11 +100,12 @@ async function loadDeck() {
   if (!applyDeck(r) && !loaded) goOffline(); // nothing to show yet: keep retrying
 }
 
-// Tags the reply when a newer deck request was started meanwhile (replies can arrive out of order).
+// Tags the reply when a newer one was already accepted (replies can arrive out of order).
 async function getDeck() {
   var n = ++deckReq;
   var r = await api('GET', '/api/deck');
-  r.superseded = n !== deckReq;
+  r.superseded = n < deckSeen; // a newer reply is already accepted; older ones must not redraw over it
+  if (!r.superseded && r.status === 200 && validDeck(r.data)) deckSeen = n;
   return r;
 }
 
@@ -242,11 +244,20 @@ async function tick(g, hold) {
 }
 
 // Resolves true when the PC ran the action, false on failure, null when skipped or stale.
-// Deliberate taps always go out; hold ticks skip while a press is pending and retry next tick.
-async function press(btn, id, hold) {
-  if (hold && inflight) return null;
+// Taps queue in order and keep the deck revision they were made on (a changed deck answers 409);
+// hold ticks skip while anything is queued and retry next tick.
+function press(btn, id, hold) {
+  if (hold && inflight) return Promise.resolve(null);
+  var sid = session, tapRev = rev;
   inflight++;
-  var r = await api('POST', '/api/press', { id: id }, rev);
+  var p = pressQueue.then(function () { return send(btn, id, sid, tapRev); });
+  pressQueue = p.catch(function () {});
+  return p;
+}
+
+async function send(btn, id, sid, tapRev) {
+  if (sid !== session || pollTimer) { inflight--; return null; } // unpaired or went offline while queued
+  var r = await api('POST', '/api/press', { id: id }, tapRev);
   inflight--;
   if (stale(r)) return null;
   // No retry: the PC may have run it already. A stopped PC is caught by the heartbeat.
