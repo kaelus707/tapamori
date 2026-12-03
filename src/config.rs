@@ -63,6 +63,8 @@ pub enum Step {
 
 pub const MAX_TEXT_CHARS: usize = 500;
 pub const MAX_LINK_CHARS: usize = 2048;
+pub const MAX_STEPS: usize = 20;
+pub const MAX_WAIT_MS: i64 = 10_000;
 
 /// Normalizes `\r\n` and checks a `text` value; messages never contain it.
 fn check_text(raw: &str) -> Result<String, &'static str> {
@@ -352,6 +354,26 @@ pub struct EditButton {
     /// Raw, as in the file.
     #[serde(default)]
     pub text: Option<String>,
+    /// Last: the TOML writer emits sub-tables after the plain values.
+    #[serde(default)]
+    pub steps: Option<Vec<EditStep>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditStep {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -432,6 +454,8 @@ struct RawButton {
     keys: Option<Spanned<String>>,
     repeat: Option<bool>,
     text: RawField,
+    wait: Option<Spanned<i64>>,
+    steps: Option<Vec<Spanned<RawButton>>>,
 }
 
 fn raw_string(
@@ -809,6 +833,62 @@ fn parse_action(
     })
 }
 
+fn parse_step(
+    src: &str,
+    step: Spanned<RawButton>,
+    k: usize,
+    ctx: &Ctx,
+) -> Result<(Step, EditStep), String> {
+    let span = step.span();
+    let s = step.into_inner();
+    let prefix = format!("step {k}: ");
+    let err = |message: String| line_error(src, span.clone(), format!("{prefix}{message}"));
+    let forbidden = [
+        ("label", s.label.is_some()),
+        ("icon", s.icon.is_some()),
+        ("image", s.image.is_some()),
+        ("color", s.color.is_some()),
+        ("repeat", s.repeat.is_some()),
+        ("steps", s.steps.is_some()),
+    ];
+    if let Some((name, _)) = forbidden.iter().find(|(_, present)| *present) {
+        return Err(err(format!("steps do not take `{name}`")));
+    }
+    let edit = |action: Option<String>, wait: Option<u64>| -> Result<EditStep, String> {
+        Ok(EditStep {
+            action,
+            wait,
+            target: raw_string(src, &span, &s.target, "target", &prefix)?,
+            args: s.args.clone(),
+            keys: s.keys.as_ref().map(|k| k.get_ref().clone()),
+            text: raw_string(src, &span, &s.text, "text", &prefix)?,
+        })
+    };
+    match (&s.action, &s.wait) {
+        (Some(_), Some(_)) => Err(err("use either `wait` or `action`".into())),
+        (None, None) => Err(err("needs `action` or `wait`".into())),
+        (None, Some(wait)) => {
+            let ms = *wait.get_ref();
+            if !(1..=MAX_WAIT_MS).contains(&ms) {
+                return Err(err("`wait` must be 1 to 10000 ms".into()));
+            }
+            if s.target.is_some() || s.args.is_some() || s.keys.is_some() || s.text.is_some() {
+                return Err(err("`wait` takes no other fields".into()));
+            }
+            let step = Step::Wait(std::time::Duration::from_millis(ms as u64));
+            Ok((step, edit(None, Some(ms as u64))?))
+        }
+        (Some(act), None) => {
+            let name = act.get_ref();
+            if matches!(name.as_str(), "multi" | "page" | "volume") {
+                return Err(err(format!("`{name}` cannot be a step")));
+            }
+            let action = parse_action(src, span.clone(), &s, ctx, &prefix)?;
+            Ok((Step::Run(action), edit(Some(name.clone()), None)?))
+        }
+    }
+}
+
 fn parse_button(
     src: &str,
     button: Spanned<RawButton>,
@@ -816,7 +896,7 @@ fn parse_button(
 ) -> Result<(Button, EditButton), String> {
     let err = |span, message| line_error(src, span, message);
     let span = button.span();
-    let b = button.into_inner();
+    let mut b = button.into_inner();
     let label = b
         .label
         .clone()
@@ -825,7 +905,50 @@ fn parse_button(
         .action
         .clone()
         .ok_or_else(|| err(span.clone(), "button is missing `action`".into()))?;
-    let action = parse_action(src, span.clone(), &b, ctx, "")?;
+    let raw_steps = b.steps.take();
+    let multi = act.get_ref() == "multi";
+    if multi {
+        if !raw_steps.as_ref().is_some_and(|s| (1..=MAX_STEPS).contains(&s.len())) {
+            return Err(err(span, "`multi` needs 1 to 20 steps".into()));
+        }
+    } else if raw_steps.is_some() {
+        return Err(err(span, "only `multi` takes `steps`".into()));
+    }
+    if b.wait.is_some() {
+        return Err(err(span, "only a step takes `wait`".into()));
+    }
+    if multi && b.repeat.is_some() {
+        return Err(err(span, "`multi` does not take `repeat`".into()));
+    }
+    let mut edit_steps = None;
+    let action = match raw_steps {
+        Some(raw_steps) => {
+            let n = raw_steps.len();
+            let (mut steps, mut edits, mut total) = (Vec::with_capacity(n), Vec::with_capacity(n), 0);
+            for (i, raw_step) in raw_steps.into_iter().enumerate() {
+                let (k, step_span) = (i + 1, raw_step.span());
+                let step_err = |m: &str| line_error(src, step_span.clone(), format!("step {k}: {m}"));
+                let (step, edit) = parse_step(src, raw_step, k, ctx)?;
+                match &step {
+                    Step::Run(Action::Lock) if k < n => {
+                        return Err(step_err("`lock` must be the last step"))
+                    }
+                    Step::Wait(d) => {
+                        total += d.as_millis() as i64;
+                        if total > MAX_WAIT_MS {
+                            return Err(step_err("waits add up to more than 10000 ms"));
+                        }
+                    }
+                    _ => {}
+                }
+                steps.push(step);
+                edits.push(edit);
+            }
+            edit_steps = Some(edits);
+            Action::Multi { steps }
+        }
+        None => parse_action(src, span.clone(), &b, ctx, "")?,
+    };
     let target = raw_string(src, &span, &b.target, "target", "")?;
     if let Some(c) = &b.color {
         if !is_hex_color(c.get_ref()) {
@@ -876,6 +999,7 @@ fn parse_button(
         keys: b.keys.map(Spanned::into_inner),
         repeat: b.repeat,
         text: raw_string(src, &span, &b.text, "text", "")?,
+        steps: edit_steps,
     };
     let button = Button {
         label: edit.label.clone(),
@@ -1172,6 +1296,68 @@ label = "Übersicht"
 action = "page"
 target = "übersicht"
 
+[[page.button]]
+label = "Macro"
+action = "multi"
+
+[[page.button.steps]]
+action = "launch"
+target = 'C:\x\a.exe'
+args = "--q"
+
+[[page.button.steps]]
+action = "hotkey"
+keys = "ctrl+c"
+
+[[page.button.steps]]
+wait = 250
+
+[[page.button.steps]]
+action = "text"
+text = "a\nb # c"
+
+[[page.button.steps]]
+action = "url"
+target = "https://example.com"
+
+[[page.button.steps]]
+action = "volume_up"
+
+[[page.button.steps]]
+action = "volume_down"
+
+[[page.button.steps]]
+action = "mute"
+
+[[page.button.steps]]
+action = "play_pause"
+
+[[page.button.steps]]
+action = "next"
+
+[[page.button.steps]]
+action = "previous"
+
+[[page.button.steps]]
+action = "obs_scene"
+target = "S"
+
+[[page.button.steps]]
+action = "obs_record"
+
+[[page.button.steps]]
+action = "obs_stream"
+
+[[page.button.steps]]
+action = "obs_mute"
+target = "Mic"
+
+[[page.button.steps]]
+action = "adguard_protection"
+
+[[page.button.steps]]
+action = "lock"
+
 [[page]]
 name = "Empty"
 
@@ -1190,6 +1376,7 @@ action='obs_record'
             let written = to_toml(&edit).unwrap();
             assert_eq!(parse(&written).unwrap(), parse(src).unwrap());
             assert_eq!(parse_edit(&written).unwrap(), edit);
+            assert_eq!(written.contains("[[page.button.steps]]"), src == all_fields);
         }
     }
 
@@ -1985,5 +2172,134 @@ action='lock'
         assert_eq!(d.page_for_app("obs64.exe"), Some("OBS"));
         assert_eq!(d.page_for_app("OBS64.EXE"), Some("OBS"));
         assert_eq!(d.page_for_app("notepad.exe"), None);
+    }
+
+    fn steps_deck(steps: &str) -> Result<Deck, String> {
+        parse(&format!("{SECTIONS}[[button]]\nlabel='G'\naction='multi'\nsteps = [{steps}]\n"))
+    }
+
+    fn go_live(rest: &str) -> String {
+        format!("[obs]\n{rest}")
+    }
+
+    #[test]
+    fn multi_parses_both_forms() {
+        use std::time::Duration;
+        let want = Action::Multi { steps: vec![
+            Step::Run(Action::ObsScene { scene: "Starting".into() }),
+            Step::Wait(Duration::from_millis(1500)),
+            Step::Run(Action::ObsStream),
+            Step::Run(Action::Text { text: "We are live!\n".into() }),
+        ] };
+        let table = go_live("\n[[page]]\nname='Main'\n[[page.button]]\nlabel='Go live'\naction='multi'\n\
+            [[page.button.steps]]\naction='obs_scene'\ntarget='Starting'\n[[page.button.steps]]\nwait=1500\n\
+            [[page.button.steps]]\naction='obs_stream'\n[[page.button.steps]]\naction='text'\ntext=\"We are live!\\n\"\n");
+        let inline = go_live("\n[[page]]\nname='Main'\n[[page.button]]\nlabel='Go live'\naction='multi'\nsteps = [ { action = 'obs_scene', target = 'Starting' }, { wait = 1500 }, { action = 'obs_stream' }, { action = 'text', text = \"We are live!\\n\" } ]\n");
+        let flat = go_live("\n[[button]]\nlabel='Go live'\naction='multi'\n\
+            [[button.steps]]\naction='obs_scene'\ntarget='Starting'\n[[button.steps]]\nwait=1500\n\
+            [[button.steps]]\naction='obs_stream'\n[[button.steps]]\naction='text'\ntext=\"We are live!\\n\"\n");
+        let d = parse(&table).unwrap();
+        let b = &d.pages[0].buttons[0];
+        assert_eq!((&b.action, b.repeat), (&want, false));
+        assert_eq!(parse(&inline).unwrap(), d);
+        assert_eq!(parse(&flat).unwrap().pages[0].buttons[0].action, want);
+    }
+
+    #[test]
+    fn multi_step_count() {
+        let mute = "{action='mute'},".repeat(20);
+        assert!(steps_deck(&mute).is_ok());
+        let msg = "`multi` needs 1 to 20 steps";
+        let e = steps_deck(&"{action='mute'},".repeat(21)).unwrap_err();
+        assert!(e.starts_with("line ") && e.ends_with(msg), "{e}");
+        assert!(steps_deck("").unwrap_err().ends_with(msg));
+        let e = parse(&format!("{SECTIONS}\n[[button]]\nlabel='G'\naction='multi'\n")).unwrap_err();
+        assert!(e.ends_with(msg), "{e}");
+    }
+
+    #[test]
+    fn wait_rules() {
+        assert!(steps_deck("{wait=10000}").is_ok());
+        for w in ["0", "10001", "-1"] {
+            let e = steps_deck(&format!("{{wait={w}}}")).unwrap_err();
+            assert!(e.ends_with("step 1: `wait` must be 1 to 10000 ms"), "{e}");
+        }
+        assert!(steps_deck("{wait=5000},{wait=5000}").is_ok());
+        let e = parse(&format!("{SECTIONS}[[button]]\nlabel='G'\naction='multi'\n[[button.steps]]\nwait=6000\n[[button.steps]]\nwait=4001\n")).unwrap_err();
+        let line = format!("{SECTIONS}[[button]]\nlabel='G'\naction='multi'\n[[button.steps]]\nwait=6000\n").matches('\n').count() + 1;
+        assert_eq!(e, format!("line {line}: step 2: waits add up to more than 10000 ms"));
+    }
+
+    #[test]
+    fn forbidden_and_lock_steps() {
+        for name in ["multi", "volume", "page"] {
+            let e = parse(&format!("[[page]]\nname='Main'\n[[page.button]]\nlabel='G'\naction='multi'\nsteps = [\n{{ action='{name}', target='main' }}]\n")).unwrap_err();
+            assert_eq!(e, format!("line 7: step 1: `{name}` cannot be a step"));
+        }
+        let e = steps_deck("{action='lock'},{action='mute'}").unwrap_err();
+        assert!(e.ends_with("step 1: `lock` must be the last step"), "{e}");
+        assert!(steps_deck("{action='mute'},{action='lock'}").is_ok());
+    }
+
+    #[test]
+    fn step_field_rules() {
+        for f in ["repeat=true", "label='x'", "icon='x'", "image='a.png'", "color='#fff'", "steps=[]"] {
+            let e = steps_deck(&format!("{{action='mute',{f}}}")).unwrap_err();
+            let name = f.split('=').next().unwrap();
+            assert!(e.ends_with(&format!("step 1: steps do not take `{name}`")), "{e}");
+        }
+        let multi = |extra: &str| parse(&format!("[[button]]\nlabel='x'\n{extra}")).unwrap_err();
+        assert!(multi("action='multi'\nrepeat=true\nsteps=[{action='mute'}]\n").ends_with("`multi` does not take `repeat`"));
+        assert!(multi("action='mute'\nsteps=[{action='mute'}]\n").ends_with("only `multi` takes `steps`"));
+        assert!(multi("action='mute'\nwait=5\n").ends_with("only a step takes `wait`"));
+        assert!(steps_deck("{wait=5,action='mute'}").unwrap_err().contains("use either"));
+        assert!(steps_deck("{target='x'}").unwrap_err().contains("needs `action` or `wait`"));
+        assert!(steps_deck("{wait=5,target='x'}").unwrap_err().contains("takes no other fields"));
+    }
+
+    #[test]
+    fn step_actions_follow_button_rules() {
+        let e = steps_deck("{action='hotkey'}").unwrap_err();
+        assert!(e.ends_with("step 1: `hotkey` needs `keys`"), "{e}");
+        let e = parse("[[button]]\nlabel='G'\naction='multi'\nsteps=[{action='obs_record'}]\n").unwrap_err();
+        assert!(e.ends_with("step 1: `obs_record` needs an [obs] section"), "{e}");
+        let e = steps_deck("{action='url',target='ftp://x'}").unwrap_err();
+        assert!(e.ends_with("step 1: `url` needs an http:// or https:// link"), "{e}");
+        let e = steps_deck(&format!("{{action='text',text='{}'}}", "a".repeat(501))).unwrap_err();
+        assert!(e.ends_with("step 1: `text` must be 1 to 500 characters"), "{e}");
+        let d = steps_deck("{action='volume_up'}").unwrap();
+        assert_eq!(d.button(0).unwrap().action, Action::Multi { steps: vec![Step::Run(Action::VolumeUp)] });
+    }
+
+    #[test]
+    fn macro_errors_never_echo_values() {
+        let long_text = format!("sekr3t{}", "x".repeat(500));
+        let long_link = format!("https://sekr3t{}", "a".repeat(2048));
+        let bad = [
+            format!("{{action='text',text='{long_text}'}}"),
+            "{action='text',text=\"sekr3t\\u0007\"}".to_owned(),
+            "{action='text',text=987654}".to_owned(),
+            "{action='text',text=['sekr3t']}".to_owned(),
+            "{action='url',target='ftp://sekr3t'}".to_owned(),
+            format!("{{action='url',target='{long_link}'}}"),
+            "{action='url',target=987654}".to_owned(),
+            "{action='launch',target=987654}".to_owned(),
+        ];
+        for step in bad {
+            let e = steps_deck(&format!("{{action='mute'}},{step}")).unwrap_err();
+            assert!(e.contains("step 2: "), "{e}");
+            assert!(!e.contains("sekr3t") && !e.contains("987654"), "value leaked: {e}");
+        }
+        assert!(steps_deck("{action='launch',target='sekr3t'}").is_ok());
+    }
+
+    #[test]
+    fn edit_step_json_shape() {
+        for ok in [r#"{"wait":100}"#, r#"{"action":"mute"}"#] {
+            serde_json::from_str::<EditStep>(ok).unwrap();
+        }
+        assert!(serde_json::from_str::<EditStep>(r#"{"action":"mute","evil":1}"#).is_err());
+        let wait = EditStep { action: None, wait: Some(100), target: None, args: None, keys: None, text: None };
+        assert_eq!(serde_json::to_string(&wait).unwrap(), r#"{"wait":100}"#);
     }
 }
