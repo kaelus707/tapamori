@@ -2,7 +2,7 @@
 use crate::config::{self, Action, Deck};
 use crate::pairing::{PairResult, Pairing};
 use axum::{
-    extract::{ConnectInfo, State},
+    extract::{rejection::JsonRejection, ConnectInfo, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -106,10 +106,15 @@ struct PressReq {
     id: usize,
 }
 
-async fn press(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<PressReq>) -> Response {
+async fn press(State(st): State<Shared>, headers: HeaderMap, body: Result<Json<PressReq>, JsonRejection>) -> Response {
+    // Auth first, so an unauthenticated client never sees body-parse errors.
     if !authorized(&st, &headers) {
         return err(StatusCode::UNAUTHORIZED, "Not paired");
     }
+    let Json(req) = match body {
+        Ok(j) => j,
+        Err(e) => return e.into_response(),
+    };
     let found = st.deck.lock().unwrap().buttons.get(req.id).map(|b| (b.label.clone(), b.action.clone()));
     let Some((label, action)) = found else {
         return err(StatusCode::NOT_FOUND, "Unknown button");
@@ -250,6 +255,19 @@ mod tests {
         let (s, v, _) = call(&f, "POST", "/api/press", Some(&t), Some(r#"{"id":0}"#)).await;
         assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(v["error"], "boom");
+    }
+
+    #[tokio::test]
+    async fn malformed_body_without_token_is_401() {
+        let f = fx();
+        for t in [None, Some("bogus")] {
+            for body in ["not json", r#"{"id":"x"}"#, ""] {
+                let (s, v, _) = call(&f, "POST", "/api/press", t, Some(body)).await;
+                assert_eq!(s, StatusCode::UNAUTHORIZED, "{body}");
+                assert_eq!(v["error"], "Not paired");
+            }
+        }
+        assert!(f.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
