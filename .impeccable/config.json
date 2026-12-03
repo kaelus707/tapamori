@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "web/index.html"
+        ],
+        "createdAt": "2026-12-03T13:01:21.993Z",
+        "reason": "controller (Claude): dot sits only on the 'PC offline – reconnecting…' overlay and signals real ongoing reconnect attempts; reduced-motion disables it"
+      }
+    ]
+  }
+}
