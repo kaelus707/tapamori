@@ -41,7 +41,7 @@ fn ranked_lan_urls(mut interfaces: Vec<(Ipv4Addr, String)>, port: u16) -> Vec<St
         .iter()
         .any(|marker| name.contains(marker));
 
-        (subnet_rank, is_virtual)
+        (is_virtual, subnet_rank)
     });
 
     let mut seen = HashSet::new();
@@ -124,12 +124,13 @@ mod tests {
     }
 
     #[test]
-    fn ranked_lan_urls_use_subnet_then_adapter_name_and_remove_duplicates() {
+    fn ranked_lan_urls_prefer_physical_adapters_then_subnet_and_remove_duplicates() {
         let interfaces = [
             ([100, 64, 0, 1], "Ethernet"),
             ([172, 32, 0, 1], "Ethernet"),
             ([172, 31, 0, 1], "Ethernet"),
-            ([10, 0, 0, 1], "Ethernet"),
+            ([10, 0, 0, 5], "Ethernet"),
+            ([192, 168, 56, 1], "VirtualBox Host-Only Network"),
             ([192, 168, 2, 113], "WSL"),
             ([192, 168, 2, 114], "vEtHeRnEt"),
             ([192, 168, 2, 112], "Wi-Fi"),
@@ -144,13 +145,14 @@ mod tests {
             [
                 "http://192.168.2.112:8080",
                 "http://192.168.2.114:8080",
-                "http://192.168.2.113:8080",
-                "http://10.0.0.1:8080",
+                "http://10.0.0.5:8080",
                 "http://172.31.0.1:8080",
                 "http://172.32.0.1:8080",
                 "http://100.128.0.1:8080",
                 "http://100.64.0.1:8080",
                 "http://100.127.255.254:8080",
+                "http://192.168.56.1:8080",
+                "http://192.168.2.113:8080",
             ]
         );
     }

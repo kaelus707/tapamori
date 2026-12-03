@@ -2,7 +2,7 @@
 use crate::config::{self, Action, Deck};
 use crate::pairing::{PairResult, Pairing};
 use axum::{
-    extract::{rejection::JsonRejection, ConnectInfo, State},
+    extract::{ConnectInfo, FromRequest, Request, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -61,11 +61,26 @@ async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAdd
             eprintln!("[pair] wrong code from {}", addr.ip());
             err(StatusCode::UNAUTHORIZED, "Wrong code")
         }
+        PairResult::SaveFailed(error) => {
+            let message = format!("Could not save pairing: {error}");
+            eprintln!("[pair] {message} (from {})", addr.ip());
+            err(StatusCode::INTERNAL_SERVER_ERROR, &message)
+        }
         PairResult::Locked { retry_after_secs } => {
             eprintln!("[pair] wrong code from {}", addr.ip());
             (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "Too many attempts", "retry_after": retry_after_secs }))).into_response()
         }
     }
+}
+
+fn deck_revision(deck: &Deck) -> String {
+    let debug = format!("{deck:?}");
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in debug.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
@@ -98,7 +113,13 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         .enumerate()
         .map(|(id, b)| json!({ "id": id, "label": b.label, "icon": b.icon, "color": b.color, "repeat": b.repeat }))
         .collect();
-    Json(json!({ "columns": deck.columns, "buttons": buttons, "error": error })).into_response()
+    Json(json!({
+        "columns": deck.columns,
+        "buttons": buttons,
+        "error": error,
+        "rev": deck_revision(&deck),
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -106,18 +127,30 @@ struct PressReq {
     id: usize,
 }
 
-async fn press(State(st): State<Shared>, headers: HeaderMap, body: Result<Json<PressReq>, JsonRejection>) -> Response {
-    // Auth first, so an unauthenticated client never sees body-parse errors.
+async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -> Response {
     if !authorized(&st, &headers) {
         return err(StatusCode::UNAUTHORIZED, "Not paired");
     }
-    let Json(req) = match body {
-        Ok(j) => j,
-        Err(e) => return e.into_response(),
+    let Json(req) = match Json::<PressReq>::from_request(request, &st).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
     };
-    let found = st.deck.lock().unwrap().buttons.get(req.id).map(|b| (b.label.clone(), b.action.clone()));
-    let Some((label, action)) = found else {
-        return err(StatusCode::NOT_FOUND, "Unknown button");
+
+    let (label, action) = {
+        let deck = st.deck.lock().unwrap();
+        let rev_matches = headers
+            .get("x-deck-rev")
+            .and_then(|rev| rev.to_str().ok())
+            .is_some_and(|rev| rev == deck_revision(&deck));
+        if !rev_matches {
+            eprintln!("[press] rejected: deck changed");
+            return err(StatusCode::CONFLICT, "Deck changed");
+        }
+        let Some(button) = deck.buttons.get(req.id) else {
+            eprintln!("[press] rejected: unknown button {}", req.id);
+            return err(StatusCode::NOT_FOUND, "Unknown button");
+        };
+        (button.label.clone(), button.action.clone())
     };
     println!("[press] {label}");
     let runner = st.runner.clone();
@@ -193,7 +226,21 @@ mod tests {
     }
 
     async fn call(f: &Fx, method: &str, uri: &str, token: Option<&str>, body: Option<&str>) -> (StatusCode, Value, Response<Body>) {
+        call_with_revision(f, method, uri, token, body, None).await
+    }
+
+    async fn call_with_revision(
+        f: &Fx,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<&str>,
+        rev: Option<&str>,
+    ) -> (StatusCode, Value, Response<Body>) {
         let mut b = Request::builder().method(method).uri(uri);
+        if let Some(rev) = rev {
+            b = b.header("x-deck-rev", rev);
+        }
         if let Some(t) = token {
             b = b.header("authorization", format!("Bearer {t}"));
         }
@@ -206,6 +253,21 @@ mod tests {
         let bytes = body.collect().await.unwrap().to_bytes();
         let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, v, Response::from_parts(parts, Body::empty()))
+    }
+
+    async fn deck_rev(f: &Fx, token: &str) -> String {
+        let (status, deck, _) = call(f, "GET", "/api/deck", Some(token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        deck["rev"].as_str().expect("deck revision").to_owned()
+    }
+
+    async fn press_with_revision(
+        f: &Fx,
+        token: Option<&str>,
+        body: &str,
+        rev: &str,
+    ) -> (StatusCode, Value, Response<Body>) {
+        call_with_revision(f, "POST", "/api/press", token, Some(body), Some(rev)).await
     }
 
     async fn pair(f: &Fx) -> String {
@@ -252,7 +314,8 @@ mod tests {
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
         let t = pair(&f).await;
-        let (s, v, _) = call(&f, "POST", "/api/press", Some(&t), Some(r#"{"id":0}"#)).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, &rev).await;
         assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(v["error"], "boom");
     }
@@ -288,11 +351,57 @@ mod tests {
         assert_eq!(v["buttons"][0]["id"], 0);
         assert!(v["error"].is_null());
         assert!(!v.to_string().contains("action"));
-        let (s, v, _) = call(&f, "POST", "/api/press", Some(&t), Some(r#"{"id":0}"#)).await;
+        let rev = v["rev"].as_str().expect("deck revision");
+        assert_eq!(rev.len(), 16);
+        assert!(rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, rev).await;
         assert_eq!((s, &v["ok"]), (StatusCode::OK, &json!(true)));
         let calls = f.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(matches!(&calls[0], Action::Launch { target, .. } if target == "explorer.exe"));
+    }
+
+    #[tokio::test]
+    async fn press_with_stale_revision_rejects_an_action_only_change() {
+        let f = fx();
+        let t = pair(&f).await;
+        let (_, before, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let changed = config::DEFAULT_TOML.replace("explorer.exe", "notepad.exe");
+        std::fs::write(&f.cfg, changed).unwrap();
+        let (_, after, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(before["buttons"], after["buttons"]);
+        let stale_rev = before["rev"].as_str().expect("deck revision");
+        assert_ne!(before["rev"], after["rev"]);
+
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, stale_rev).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(v, json!({ "error": "Deck changed" }));
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn press_without_revision_is_409() {
+        let f = fx();
+        let t = pair(&f).await;
+        let (s, v, _) = call(&f, "POST", "/api/press", Some(&t), Some(r#"{"id":0}"#)).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(v, json!({ "error": "Deck changed" }));
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn press_checks_auth_and_body_before_revision() {
+        let f = fx();
+        let t = pair(&f).await;
+        let stale_rev = "0000000000000000";
+        for body in [r#"{"id":0}"#, "not json"] {
+            let (s, v, _) = press_with_revision(&f, None, body, stale_rev).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED);
+            assert_eq!(v, json!({ "error": "Not paired" }));
+        }
+        let (s, _, _) = press_with_revision(&f, Some(&t), "not json", stale_rev).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(f.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -310,17 +419,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pair_save_failure_is_500_and_can_be_retried() {
+        let f = fx();
+        let token = pair(&f).await;
+        let state_path = f.cfg.with_file_name("state.json");
+        let saved = std::fs::read(&state_path).unwrap();
+        let blocked = state_path.with_extension("json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let io_error = std::fs::File::create(&blocked).unwrap_err();
+        let code = f.state.pairing.lock().unwrap().code().to_owned();
+        let body = json!({ "code": code }).to_string();
+        let (s, v, _) = call(&f, "POST", "/api/pair", None, Some(&body)).await;
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            v,
+            json!({ "error": format!("Could not save pairing: {io_error}") })
+        );
+        assert_eq!(std::fs::read(&state_path).unwrap(), saved);
+        assert!(f.state.pairing.lock().unwrap().is_valid(&token));
+
+        let new_token = pair(&f).await;
+        let persisted = std::fs::read(&state_path).unwrap();
+        let persisted: crate::pairing::State = serde_json::from_slice(&persisted).unwrap();
+        assert_eq!(persisted.tokens, [token, new_token]);
+    }
+
+    #[tokio::test]
     async fn broken_toml_keeps_last_valid_deck() {
         let f = fx();
         let t = pair(&f).await;
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(v["buttons"].as_array().unwrap().len(), 15);
+        let rev = v["rev"].as_str().expect("deck revision");
         std::fs::write(&f.cfg, "columns = \n").unwrap();
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(v["buttons"].as_array().unwrap().len(), 15);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
-        let (s, _, _) = call(&f, "POST", "/api/press", Some(&t), Some(r#"{"id":0}"#)).await;
+        assert_eq!(v["rev"], rev);
+        let (s, _, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, rev).await;
         assert_eq!(s, StatusCode::OK);
     }
 
@@ -332,18 +470,20 @@ mod tests {
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(v["buttons"].as_array().unwrap().len(), 0);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
+        assert_eq!(v["rev"], "b9e7b9a79212ec96");
     }
 
     #[tokio::test]
     async fn press_unknown_id_is_404() {
         let f = fx();
         let t = pair(&f).await;
-        let (s, v, _) = call(&f, "POST", "/api/press", Some(&t), Some(r#"{"id":99}"#)).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":99}"#, &rev).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
         assert_eq!(v["error"], "Unknown button");
         for body in [r#"{"id":-1}"#, r#"{"id":"x"}"#] {
-            let (s, _, _) = call(&f, "POST", "/api/press", Some(&t), Some(body)).await;
-            assert!(s.is_client_error(), "{body}");
+            let (s, _, _) = press_with_revision(&f, Some(&t), body, &rev).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         }
         assert!(f.calls.lock().unwrap().is_empty());
     }

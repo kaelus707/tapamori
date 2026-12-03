@@ -14,6 +14,7 @@ pub struct State {
 pub enum PairResult {
     Ok(String),
     WrongCode,
+    SaveFailed(String),
     Locked { retry_after_secs: u64 },
 }
 
@@ -91,8 +92,8 @@ impl Pairing {
         &self.state.code
     }
 
-    /// If persisting the new token fails, no token is handed out and the attempt
-    /// is reported as `WrongCode` (not counted as a failure).
+    /// A token is returned only after it has been saved.
+    /// A persistence failure leaves the failed-code counter unchanged.
     pub fn try_pair(&mut self, code: &str, now: Instant) -> PairResult {
         if let Some(until) = self.locked_until {
             if now < until {
@@ -115,9 +116,8 @@ impl Pairing {
         let token: String = os_bytes::<32>().iter().map(|b| format!("{b:02x}")).collect();
         self.state.tokens.push(token.clone());
         if let Err(e) = write_state(&self.path, &self.state) {
-            eprintln!("could not save pairing state: {e}");
             self.state.tokens.pop();
-            return PairResult::WrongCode;
+            return PairResult::SaveFailed(e.to_string());
         }
         self.failures = 0;
         self.round = 0;

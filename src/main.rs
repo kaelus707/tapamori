@@ -9,6 +9,8 @@ use std::{
     fs,
     io::{ErrorKind, IsTerminal},
     net::SocketAddr,
+    os::windows::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex},
 };
@@ -18,23 +20,54 @@ use console::{lan_urls, qr_text, read_key, wait_for_enter};
 use pairing::Pairing;
 use server::{router, AppState};
 use tokio::net::TcpListener;
+use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    if let Err(error) = start().await {
-        eprintln!("{error}");
-        wait_for_enter();
-        return ExitCode::FAILURE;
+    let (dir, _instance_lock) = match locate_and_lock() {
+        Ok(instance) => instance,
+        Err(error) => return startup_failed(&error),
+    };
+    if let Err(error) = start(&dir).await {
+        return startup_failed(&error);
     }
     ExitCode::SUCCESS
 }
 
-async fn start() -> Result<(), String> {
+fn startup_failed(error: &str) -> ExitCode {
+    eprintln!("{error}");
+    wait_for_enter();
+    ExitCode::FAILURE
+}
+
+fn locate_and_lock() -> Result<(PathBuf, fs::File), String> {
     let exe = std::env::current_exe()
         .map_err(|error| format!("Could not locate tapamori.exe: {error}"))?;
     let dir = exe
         .parent()
         .ok_or("Could not locate the folder containing tapamori.exe.")?;
+    let lock = open_instance_lock(dir)?;
+    Ok((dir.to_path_buf(), lock))
+}
+
+fn open_instance_lock(dir: &Path) -> Result<fs::File, String> {
+    let path = dir.join("tapamori.lock");
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(&path)
+        .map_err(|error| {
+            if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) {
+                "Tapamori is already running from this folder.".to_owned()
+            } else {
+                format!("Could not open {}: {error}", path.display())
+            }
+        })
+}
+
+async fn start(dir: &Path) -> Result<(), String> {
     let config_path = dir.join("tapamori.toml");
 
     let source = match fs::read_to_string(&config_path) {
@@ -145,5 +178,39 @@ fn pairing_keys(state: &AppState) {
             Ok(()) => println!("Pairing code: {}", pairing.code()),
             Err(error) => eprintln!("Could not generate a new pairing code: {error}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_lock_excludes_a_second_open_until_released() {
+        let dir = std::env::temp_dir().join(format!("tapamori-lock-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let lock = open_instance_lock(&dir).unwrap();
+
+        assert_eq!(
+            open_instance_lock(&dir).unwrap_err(),
+            "Tapamori is already running from this folder."
+        );
+        drop(lock);
+
+        let reopened = open_instance_lock(&dir).unwrap();
+        drop(reopened);
+        fs::remove_file(dir.join("tapamori.lock")).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn instance_lock_reports_other_io_errors() {
+        let dir = std::env::temp_dir().join(format!("tapamori-lock-{}", rand::random::<u64>()));
+        let path = dir.join("tapamori.lock");
+        let io_error = fs::File::create(&path).unwrap_err();
+        assert_eq!(
+            open_instance_lock(&dir).unwrap_err(),
+            format!("Could not open {}: {io_error}", path.display())
+        );
     }
 }
