@@ -131,7 +131,13 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
 struct PressReq {
     id: usize,
     /// Slider position; only a `volume` button takes it, and it must be an integer 0-100.
+    /// `None` = omitted; an explicit `null` is `Some(Null)`, so it is rejected like any other bad value.
+    #[serde(default, deserialize_with = "present")]
     value: Option<serde_json::Value>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(d).map(Some)
 }
 
 async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -> Response {
@@ -208,7 +214,12 @@ async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Socket
         return StatusCode::NOT_FOUND.into_response();
     }
     let code = st.pairing.lock().unwrap().code().to_owned();
-    let urls = lan_urls(port);
+    let html = connect_page(&lan_urls(port), &code);
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], html).into_response()
+}
+
+/// The connect page; pure so tests do not depend on the machine having a LAN address.
+fn connect_page(urls: &[String], code: &str) -> String {
     let address = match urls.first() {
         Some(first) => format!(
             "<div class=\"qr\">{}</div><ul>{}</ul><ol><li>Scan with the iPad camera, then enter the code</li><li>iPad and PC must be on the same network</li></ol>",
@@ -217,7 +228,7 @@ async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Socket
         ),
         None => "<p class=\"warn\">No network found. Connect this PC to your local network.</p>".to_owned(),
     };
-    let html = format!(
+    format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tapamori: connect</title><style>
 :root {{ color-scheme: dark; }}
 body {{ margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0b0c0e; color: #e8eaed; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }}
@@ -234,8 +245,7 @@ ol {{ text-align: left; color: #9aa0a8; padding-left: 20px; margin: 0 0 24px; }}
 .warn {{ color: #ff5d5d; margin: 24px 0; }}
 </style></head><body><main><h1>Tapamori</h1><div class="ver">v{version}</div>{address}<p class="label">Pairing code</p><div class="code">{code}</div></main></body></html>"#,
         version = env!("CARGO_PKG_VERSION"),
-    );
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], html).into_response()
+    )
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -603,6 +613,7 @@ mod tests {
             json!({ "id": volume, "value": "42" }),
             json!({ "id": volume, "value": null }),
             json!({ "id": mute, "value": 42 }),
+            json!({ "id": mute, "value": null }),
         ];
         for body in bodies {
             let (s, v, _) = press_with_revision(&f, Some(&t), &body.to_string(), &rev).await;
@@ -630,11 +641,30 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(cache.as_deref(), Some("no-store"));
         assert!(body.contains(&code));
-        assert!(body.contains("<svg"));
         for host in [format!("LOCALHOST:{port}"), format!("[::1]:{port}")] {
             let (s, _, _) = get_connect(&f.app, &host).await;
             assert_eq!(s, StatusCode::OK, "{host}");
         }
+    }
+
+    #[test]
+    fn connect_page_shows_qr_urls_and_code() {
+        let urls = ["http://192.168.2.112:7878".to_owned(), "http://10.0.0.5:7878".to_owned()];
+        let page = connect_page(&urls, "482913");
+        assert!(page.contains("<svg"));
+        assert!(page.contains(&urls[0]) && page.contains(&urls[1]));
+        assert!(page.contains("482913"));
+        assert!(page.contains("Scan with the iPad camera, then enter the code"));
+        assert!(page.contains("iPad and PC must be on the same network"));
+        assert!(page.contains(concat!("v", env!("CARGO_PKG_VERSION"))));
+    }
+
+    #[test]
+    fn connect_page_without_network_says_so() {
+        let page = connect_page(&[], "482913");
+        assert!(page.contains("No network found. Connect this PC to your local network."));
+        assert!(page.contains("482913"));
+        assert!(!page.contains("<svg"));
     }
 
     #[tokio::test]
