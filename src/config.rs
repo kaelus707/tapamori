@@ -1,5 +1,5 @@
 use crate::keys::parse_keys;
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
@@ -223,16 +223,35 @@ struct RawDeck {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawObs {
-    url: Option<Spanned<String>>,
-    password: Option<String>,
+    url: RawField,
+    password: RawField,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAdguard {
-    url: Option<Spanned<String>>,
-    username: Option<String>,
-    password: Option<String>,
+    url: RawField,
+    username: RawField,
+    password: RawField,
+}
+
+/// Untyped, so a toml type error cannot quote the value (it may be a secret); see `section_str`.
+type RawField = Option<Spanned<toml::Value>>;
+
+fn section_str(
+    src: &str,
+    field: RawField,
+    section: &str,
+) -> Result<Option<Spanned<String>>, String> {
+    field
+        .map(|field| {
+            let span = field.span();
+            match field.into_inner() {
+                toml::Value::String(value) => Ok(Spanned::new(span, value)),
+                _ => Err(line_error(src, span, format!("invalid value in [{section}]"))),
+            }
+        })
+        .transpose()
 }
 
 /// What a button may refer to: page names and the integration sections.
@@ -292,7 +311,7 @@ pub fn valid_image_name(name: &str) -> bool {
             .any(|allowed| ext.eq_ignore_ascii_case(allowed))
 }
 
-/// Checks a section `url`. A URL with credentials is never repeated in the message.
+/// Checks a section `url`. Messages never contain the value: config errors reach paired devices.
 fn check_url(
     src: &str,
     url: &Spanned<String>,
@@ -300,8 +319,7 @@ fn check_url(
     wrong_prefix: &str,
 ) -> Result<(), String> {
     let value = url.get_ref();
-    let rest = value.split_once("://").map_or(value.as_str(), |(_, rest)| rest);
-    if rest.split('/').next().unwrap_or_default().contains('@') {
+    if value.contains('@') {
         return Err(line_error(
             src,
             url.span(),
@@ -310,9 +328,25 @@ fn check_url(
     }
     // Trimmed so a bare `ws://` or `http://` without a host is rejected too.
     if !value.trim_end_matches('/').starts_with(prefix) {
-        return Err(line_error(src, url.span(), format!("{wrong_prefix}, got `{value}`")));
+        return Err(line_error(src, url.span(), wrong_prefix.into()));
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct SectionSpans {
+    obs: Option<Spanned<IgnoredAny>>,
+    adguard: Option<Spanned<IgnoredAny>>,
+}
+
+/// The integration section a toml error lies in, for a section that is not a table
+/// (`obs = "..."`): toml would quote the value, which may be a secret.
+fn error_section(src: &str, at: usize) -> Option<&'static str> {
+    let spans: SectionSpans = toml::from_str(src).ok()?;
+    [("obs", spans.obs), ("adguard", spans.adguard)]
+        .into_iter()
+        .find(|(_, span)| span.as_ref().is_some_and(|s| s.span().contains(&at)))
+        .map(|(name, _)| name)
 }
 
 pub fn parse(src: &str) -> Result<Deck, String> {
@@ -325,8 +359,12 @@ pub fn parse_edit(src: &str) -> Result<EditConfig, String> {
 
 fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     let raw: RawDeck = toml::from_str(src).map_err(|e| {
-        let line = e.span().map_or(1, |s| line_of(src, s));
-        format!("line {line}: {}", e.message())
+        let span = e.span().unwrap_or(0..0);
+        let line = line_of(src, span.clone());
+        match error_section(src, span.start) {
+            Some(section) => format!("line {line}: invalid value in [{section}]"),
+            None => format!("line {line}: {}", e.message()),
+        }
     })?;
     let err = |span, message| line_error(src, span, message);
     if let Some(first) = raw.page.first().filter(|_| !raw.button.is_empty()) {
@@ -343,23 +381,23 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     deck.port = raw.port.unwrap_or(deck.port);
     if let Some(obs) = raw.obs {
         let obs = obs.into_inner();
-        let url = match obs.url {
+        let password = section_str(src, obs.password, "obs")?.map(Spanned::into_inner);
+        let url = match section_str(src, obs.url, "obs")? {
             Some(url) => {
                 check_url(src, &url, "ws://", "[obs] url must start with ws://")?;
                 url.into_inner()
             }
             None => "ws://127.0.0.1:4455".into(),
         };
-        deck.obs = Some(ObsConfig {
-            url,
-            password: obs.password,
-        });
+        deck.obs = Some(ObsConfig { url, password });
     }
     if let Some(adguard) = raw.adguard {
         let span = adguard.span();
         let adguard = adguard.into_inner();
-        let url = adguard
-            .url
+        let str_field = |field| section_str(src, field, "adguard");
+        let username = str_field(adguard.username)?.map(Spanned::into_inner);
+        let password = str_field(adguard.password)?.map(Spanned::into_inner);
+        let url = section_str(src, adguard.url, "adguard")?
             .ok_or_else(|| err(span, "[adguard] needs `url`".into()))?;
         check_url(
             src,
@@ -369,8 +407,8 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
         )?;
         deck.adguard = Some(AdguardConfig {
             url: url.get_ref().trim_end_matches('/').into(),
-            username: adguard.username,
-            password: adguard.password,
+            username,
+            password,
         });
     }
     let columns = parse_columns(src, raw.columns.as_ref(), deck.pages[0].columns)?;
@@ -1327,8 +1365,45 @@ action='lock'
             assert!(e.contains(needle), "{e}");
             assert!(!e.contains("geheim"), "password leaked: {e}");
         }
-        // `@` after the host part is not a credential.
-        assert!(parse("[adguard]\nurl = 'http://x/a@b'\n").is_ok());
+    }
+
+    #[test]
+    fn integration_errors_never_echo_values() {
+        let cases = [
+            ("[obs]\nurl = \"wss://sekr3t:1\"\n", "sekr3t"),
+            ("[obs]\nurl = \"http://sekr3t\"\n", "sekr3t"),
+            ("[obs]\nurl = \"sekr3t\"\n", "sekr3t"),
+            ("[obs]\nurl = \"ws://host/x@sekr3t\"\n", "sekr3t"),
+            ("[obs]\nurl = \"wss://user:sekr3t@host\"\n", "sekr3t"),
+            ("[adguard]\nurl = \"https://sekr3t\"\n", "sekr3t"),
+            ("[adguard]\nurl = \"sekr3t:3000\"\n", "sekr3t"),
+            ("[adguard]\nurl = \"http://host/?u=me@sekr3t\"\n", "sekr3t"),
+            ("[adguard]\nurl = \"user:sekr3t@host\"\n", "sekr3t"),
+            // Deserialization errors inside the sections.
+            ("[obs]\npassword = 987654\n", "987654"),
+            ("[obs]\nurl = [\"sekr3t\"]\n", "sekr3t"),
+            ("[adguard]\nurl = 'http://x'\nusername = 987654\n", "987654"),
+            ("[adguard]\nurl = 'http://x'\npassword = [\"sekr3t\"]\n", "sekr3t"),
+            ("obs = \"ws://user:sekr3t@host\"\n", "sekr3t"),
+            ("adguard = { url = 'http://x', password = 987654 }\n", "987654"),
+            ("obs.password = [\"sekr3t\"]\n", "sekr3t"),
+            // Syntax errors.
+            ("[obs]\npassword = sekr3t\n", "sekr3t"),
+            ("[adguard]\nurl = 'http://x'\npassword = \"sekr3t\n", "sekr3t"),
+        ];
+        for (src, value) in cases {
+            let e = parse(src).unwrap_err();
+            assert!(e.starts_with("line "), "{e}");
+            assert!(!e.contains(value), "value leaked: {e}");
+        }
+        assert_eq!(
+            parse("port = 7878\n[obs]\npassword = 987654\n").unwrap_err(),
+            "line 3: invalid value in [obs]"
+        );
+        assert_eq!(
+            parse("[adguard]\nurl = 'http://x'\nusername = 987654\n").unwrap_err(),
+            "line 3: invalid value in [adguard]"
+        );
     }
 
     fn one_button(fields: &str) -> Result<Deck, String> {

@@ -654,7 +654,11 @@ mod tests {
         let result = time::timeout(Duration::from_secs(1), handle.toggle())
             .await
             .unwrap();
-        assert!(matches!(result, Err(AdguardError::Unreachable(_))));
+        // A refused loopback connect on Windows can outlast the FAST timeout.
+        assert!(matches!(
+            result,
+            Err(AdguardError::Timeout | AdguardError::Unreachable(_))
+        ));
         assert_eq!(handle.current(), None);
     }
 
