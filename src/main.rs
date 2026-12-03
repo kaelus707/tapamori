@@ -68,22 +68,25 @@ async fn start() -> Result<(), String> {
         }
     };
 
+    let port = deck.port;
+    let listener = TcpListener::bind(("0.0.0.0", port))
+        .await
+        .map_err(|error| match error.kind() {
+            ErrorKind::AddrInUse => format!(
+                "Port {port} is already in use. Is Tapamori already running? You can change \"port\" in tapamori.toml."
+            ),
+            _ => format!("Cannot listen on port {port}: {error}"),
+        })?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("Could not read the listening address: {error}"))?
+        .port();
+
     let (pairing, warning) = Pairing::load_or_create(&dir.join("tapamori-state.json"))
         .map_err(|error| format!("Could not load or create tapamori-state.json: {error}"))?;
     if let Some(warning) = warning {
         eprintln!("{warning}");
     }
-
-    let port = deck.port;
-    let listener = TcpListener::bind(("0.0.0.0", port)).await.map_err(|_| {
-        format!(
-            "Port {port} is already in use. Is Tapamori already running? You can change \"port\" in tapamori.toml."
-        )
-    })?;
-    let port = listener
-        .local_addr()
-        .map_err(|error| format!("Could not read the listening address: {error}"))?
-        .port();
 
     let state = Arc::new(AppState {
         config_path,

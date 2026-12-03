@@ -1,16 +1,54 @@
 use qrcode::{render::unicode::Dense1x2, QrCode};
-use std::net::IpAddr;
+use std::{
+    collections::HashSet,
+    net::{IpAddr, Ipv4Addr},
+};
 
 pub fn lan_urls(port: u16) -> Vec<String> {
-    if_addrs::get_if_addrs()
+    let interfaces = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
         .filter_map(|interface| match interface.ip() {
             IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local() => {
-                Some(format!("http://{ip}:{port}"))
+                Some((ip, interface.name))
             }
             _ => None,
         })
+        .collect();
+    ranked_lan_urls(interfaces, port)
+}
+
+fn ranked_lan_urls(mut interfaces: Vec<(Ipv4Addr, String)>, port: u16) -> Vec<String> {
+    interfaces.sort_by_cached_key(|(ip, name)| {
+        let subnet_rank = match ip.octets() {
+            [192, 168, ..] => 0,
+            [10, ..] => 1,
+            [172, 16..=31, ..] => 2,
+            [100, 64..=127, ..] => 4,
+            _ => 3,
+        };
+        let name = name.to_ascii_lowercase();
+        let is_virtual = [
+            "vethernet",
+            "wsl",
+            "hyper-v",
+            "vmware",
+            "virtualbox",
+            "tailscale",
+            "zerotier",
+            "docker",
+        ]
+        .iter()
+        .any(|marker| name.contains(marker));
+
+        (subnet_rank, is_virtual)
+    });
+
+    let mut seen = HashSet::new();
+    interfaces
+        .into_iter()
+        .filter(|(ip, _)| seen.insert(*ip))
+        .map(|(ip, _)| format!("http://{ip}:{port}"))
         .collect()
 }
 
@@ -64,5 +102,56 @@ mod tests {
             assert!(u.starts_with("http://") && u.ends_with(":7878"));
             assert!(!u.contains("127.0.0.1") && !u.contains("169.254."));
         }
+    }
+
+    #[test]
+    fn ranked_lan_urls_prefer_wifi_over_hyper_v_and_tailscale() {
+        let interfaces = [
+            ([100, 117, 62, 37], "Tailscale"),
+            ([172, 17, 64, 1], "vEthernet (Hyper-V)"),
+            ([192, 168, 2, 112], "Wi-Fi"),
+        ]
+        .map(|(octets, name)| (Ipv4Addr::from(octets), name.to_owned()));
+
+        assert_eq!(
+            ranked_lan_urls(interfaces.into(), 7878),
+            [
+                "http://192.168.2.112:7878",
+                "http://172.17.64.1:7878",
+                "http://100.117.62.37:7878",
+            ]
+        );
+    }
+
+    #[test]
+    fn ranked_lan_urls_use_subnet_then_adapter_name_and_remove_duplicates() {
+        let interfaces = [
+            ([100, 64, 0, 1], "Ethernet"),
+            ([172, 32, 0, 1], "Ethernet"),
+            ([172, 31, 0, 1], "Ethernet"),
+            ([10, 0, 0, 1], "Ethernet"),
+            ([192, 168, 2, 113], "WSL"),
+            ([192, 168, 2, 114], "vEtHeRnEt"),
+            ([192, 168, 2, 112], "Wi-Fi"),
+            ([192, 168, 2, 114], "Ethernet"),
+            ([100, 127, 255, 254], "Ethernet"),
+            ([100, 128, 0, 1], "Ethernet"),
+        ]
+        .map(|(octets, name)| (Ipv4Addr::from(octets), name.to_owned()));
+
+        assert_eq!(
+            ranked_lan_urls(interfaces.into(), 8080),
+            [
+                "http://192.168.2.112:8080",
+                "http://192.168.2.114:8080",
+                "http://192.168.2.113:8080",
+                "http://10.0.0.1:8080",
+                "http://172.31.0.1:8080",
+                "http://172.32.0.1:8080",
+                "http://100.128.0.1:8080",
+                "http://100.64.0.1:8080",
+                "http://100.127.255.254:8080",
+            ]
+        );
     }
 }
