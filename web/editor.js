@@ -28,6 +28,7 @@ let dirty = false;
 let sel = { p: 0, b: -1 }; // b === -1: no key chosen
 let broken = false; // the file on disk does not parse; Save stays locked
 let saving = false;
+let loading = false; // a reload is pending; the editor is inert so no edit can be lost to it
 // Page key -> the page object it opens. Renames follow this binding, never the name, so a
 // name that collides with another page for a moment cannot capture that page's links.
 let linkOf = new WeakMap();
@@ -65,12 +66,18 @@ async function api(method, path, body, rawBody, extraHeaders) {
   return { status: res.status, data };
 }
 
-/** Blob URL of an image in images\, or null. Cached by name: a stored name never changes content. */
+/** Blob URL of an image in images\ the browser can decode, or null. Cached by name until the next load. */
 function thumb(name) {
   const key = name.toLowerCase();
   if (!thumbs.has(key)) {
-    const p = api("GET", "/api/editor/image/" + encodeURIComponent(name)).then(({ status, data }) => {
-      if (status === 200 && data instanceof Blob) return URL.createObjectURL(data);
+    const p = api("GET", "/api/editor/image/" + encodeURIComponent(name)).then(async ({ status, data }) => {
+      if (status === 200 && data instanceof Blob) {
+        const url = URL.createObjectURL(data);
+        // A file can pass the server's type check and still not decode; it stays null until the next load.
+        if (await imgEl(url).decode().then(() => true, () => false)) return url;
+        URL.revokeObjectURL(url);
+        return null;
+      }
       if (thumbs.get(key) === p) thumbs.delete(key); // retry on the next render
       return null;
     });
@@ -85,10 +92,17 @@ function dropThumb(name) {
   if (p) p.then((url) => url && URL.revokeObjectURL(url));
 }
 
+/** Forgets every thumbnail, so a file replaced by hand in images\ shows anew. */
+function dropThumbs() {
+  thumbs.forEach((p) => p.then((url) => url && URL.revokeObjectURL(url)));
+  thumbs.clear();
+}
+
 function imgEl(src) {
   const im = document.createElement("img");
   im.className = "icon icon-img";
   im.alt = "";
+  im.draggable = false; // a native image drag would take the pointer from the key drag
   im.src = src;
   return im;
 }
@@ -133,7 +147,11 @@ function ask(text, okLabel) {
 }
 
 async function load() {
+  loading = $("editor").inert = true;
+  renderTop();
   const { status, data } = await api("GET", "/api/editor/config");
+  loading = $("editor").inert = false;
+  dropThumbs();
   if (status === 200) {
     cfg = data.config;
     rev = data.rev;
@@ -189,7 +207,7 @@ function savedBefore() {
 }
 
 async function save() {
-  if (!dirty || broken || saving) return;
+  if (!dirty || broken || saving || loading) return;
   const found = check(cfg);
   if (found) {
     sel = { p: found.p, b: found.b };
@@ -236,9 +254,9 @@ function render() {
 }
 
 function renderTop() {
-  $("save").disabled = !dirty || broken || saving;
+  $("save").disabled = !dirty || broken || saving || loading;
   $("dirty").textContent = dirty ? "Unsaved changes" : "";
-  $("port").disabled = !cfg;
+  $("port").disabled = !cfg || loading;
   if (cfg) setVal($("port"), String(cfg.port));
 }
 
@@ -356,8 +374,9 @@ function renderForm() {
   if (!k) return;
   setVal($("f-label"), k.label);
   setVal($("f-icon"), k.icon || "");
-  const view = $("f-img-view");
-  view.textContent = "";
+  // A fresh node: a late thumbnail for an earlier choice finds its node detached.
+  const view = $("f-img-view").cloneNode(false);
+  $("f-img-view").replaceWith(view);
   $("f-img-name").textContent = k.image || "No image";
   $("img-remove").disabled = !k.image;
   if (k.image) showImage(view, k.image, null);
@@ -408,7 +427,8 @@ async function uploadImage(file) {
   if (status === 413) return showBar("Images can be at most 1 MiB", "error");
   if (status !== 200 || !data || typeof data.name !== "string") return errorBar(status, data, false);
   showBar("");
-  if (k && button() === k) { k.image = data.name; changed(); }
+  // The button that started the upload, even if another one is selected now, while it is still in the draft.
+  if (k && cfg.pages.some((pg) => pg.buttons.includes(k))) { k.image = data.name; changed(); }
 }
 
 /** The image picker: one tile per file in images\. */
@@ -417,6 +437,7 @@ async function openPicker() {
   tiles.textContent = "";
   $("pick-msg").textContent = "";
   $("tiles-empty").hidden = true;
+  dropThumbs();
   dlg.showModal();
   const { status, data } = await api("GET", "/api/editor/images");
   if (status !== 200 || !data || !Array.isArray(data.images)) {
@@ -580,7 +601,8 @@ function shortcut(e) {
     if (!modal) save();
     return;
   }
-  if (modal || e.target.closest("input, select, textarea") || !button()) return;
+  // A held key keeps its index until release, so no shortcut may move or delete keys meanwhile.
+  if (modal || drag || loading || e.target.closest("input, select, textarea") || !button()) return;
   if (e.key === "Delete" && !e.ctrlKey && !e.altKey && !e.metaKey) {
     e.preventDefault();
     deleteButton();
