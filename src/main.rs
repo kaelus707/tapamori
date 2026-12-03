@@ -9,6 +9,7 @@ mod config;
 mod images;
 mod keys;
 mod lan;
+mod obs;
 mod pairing;
 mod server;
 mod tray;
