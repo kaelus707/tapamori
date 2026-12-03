@@ -199,16 +199,17 @@ pub fn parse(src: &str) -> Result<Deck, String> {
                 ));
             }
             let app = raw.to_lowercase();
-            if app.contains(['\\', '/']) || !app.ends_with(".exe") || app == ".exe" {
+            if app.contains(['\\', '/', ':']) || !app.ends_with(".exe") || app == ".exe" {
+                // The message omits the value: /api/deck sends it to paired devices.
                 return Err(err(
                     raw_app.span(),
-                    format!("app must be an EXE filename, got `{}`", raw_app.get_ref()),
+                    "app names must be a file name ending in .exe".into(),
                 ));
             }
             if *app_pages.entry(app.clone()).or_insert(index) != index {
                 return Err(err(
                     raw_app.span(),
-                    format!("app `{app}` belongs to more than one page"),
+                    "an app belongs to more than one page".into(),
                 ));
             }
             apps.push(app);
@@ -502,9 +503,10 @@ apps = ["spotify.exe", "vlc.exe"]   # optional: Profil
 
     #[test]
     fn apps_rules() {
-        for app in [r"C:\obs\obs64.exe", "bin/obs64.exe", "obs64", ".exe", " .EXE ", " obs64.exe", "obs64.exe "] {
+        for app in [r"C:\obs\obs64.exe", "bin/obs64.exe", "obs64", ".exe", " .EXE ", " obs64.exe", "obs64.exe ", "C:obs64.exe"] {
             let e = parse(&format!("[[page]]\nname='OBS'\napps=['{app}']")).unwrap_err();
             assert!(e.starts_with("line 3:"), "{e}");
+            assert!(!e.to_lowercase().contains("obs"), "value leaked: {e}");
         }
         let d = parse("[[page]]\nname='OBS'\napps=['OBS64.EXE']").unwrap();
         assert_eq!(d.pages[0].apps, ["obs64.exe"]);
@@ -513,6 +515,7 @@ apps = ["spotify.exe", "vlc.exe"]   # optional: Profil
         )
         .unwrap_err();
         assert!(e.starts_with("line 6:"), "{e}");
+        assert!(!e.to_lowercase().contains("obs64"), "value leaked: {e}");
     }
 
     #[test]

@@ -290,6 +290,7 @@ function showPage(i, manual) {
   stopHold(); // its key is about to be replaced; the finger stays owned until its up/cancel reaches window
   endDrag();  // the last slider value still goes out
   var p = pages[i], dir = i - current;
+  if (dir) swipe = null; // a swipe candidate belongs to the page it started on
   current = i;
   if (manual && autoPage !== null) returnPage = autoPage = null;
   columns = p.columns;
@@ -322,7 +323,12 @@ function flip(dir) {
 
 // Live `page` changes only: the first value of a socket is a baseline, and a manual flip ends the profile's hold.
 function onLivePage(p) {
-  if (livePage === undefined) { livePage = p; return; }
+  if (livePage === undefined) {
+    livePage = p;
+    livePending = null;
+    if (p === null) returnPage = autoPage = null; // a reconnect with no profile active: nothing to return from
+    return;
+  }
   if (p === livePage) return;
   livePage = p;
   livePending = null;
@@ -389,8 +395,14 @@ function makeKey(b) {
     var g = gesture = { pointerId: e.pointerId, pointerType: e.pointerType, btn: btn, b: b, live: true, timer: 0 };
     btn.classList.add('is-down');
     if (b.repeat) {
-      tick(g, false);
-      g.timer = setInterval(function () { tick(g, true); }, REPEAT_MS);
+      // With pages, the first action waits for the touch to become a tap or a hold, so a swipe sends nothing.
+      g.held = pages.length < 2; // held: the first action has gone out
+      if (g.held) tick(g, false);
+      g.timer = setInterval(function () {
+        var first = !g.held;
+        g.held = true;
+        tick(g, !first);
+      }, REPEAT_MS);
     }
   });
   btn.addEventListener('pointerleave', function (e) { if (tracks(e)) stopHold(); });
@@ -421,7 +433,8 @@ window.addEventListener('pointermove', function (e) {
 });
 window.addEventListener('pointerup', function (e) {
   if (!tracks(e)) return;
-  var g = gesture, tap = g.live && !g.b.repeat && inside(g.btn, e);
+  // A repeat key on a paged deck has fired nothing until its first interval tick, so a quick tap fires here.
+  var g = gesture, tap = g.live && (!g.b.repeat || !g.held) && inside(g.btn, e);
   endGesture();
   // Taps fire on release, only if the touch never left the key and was not cancelled (e.g. by a scroll).
   if (tap) activate(g.btn, g.b);
@@ -698,7 +711,7 @@ codeInput.addEventListener('input', function () {
 // Swipe: a mostly horizontal move of SWIPE_PX anywhere on the deck (not from a slider) flips one page.
 deck.addEventListener('pointerdown', function (e) {
   if (e.isPrimary) swipe = null; // a lost pointerup must not lock swiping
-  if (e.button > 0 || swipe || e.target.closest('.slider')) return;
+  if (pages.length < 2 || e.button > 0 || swipe || e.target.closest('.slider')) return;
   swipe = { pointerId: e.pointerId, x0: e.clientX, y0: e.clientY };
 });
 window.addEventListener('pointermove', function (e) {
