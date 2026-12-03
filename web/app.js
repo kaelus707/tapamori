@@ -26,6 +26,7 @@ var session = 0;      // bumped on every token change; replies to an older sessi
 var gesture = null;   // the one tracked pointer, owned until its up/cancel: { pointerId, pointerType, btn, b, live, timer }
 var inflight = 0;     // presses queued or on the wire; while > 0 repeat ticks are skipped (taps still queue)
 var pressQueue = Promise.resolve(); // taps run one after another, in tap order
+var pressGen = 0;     // bumped when queued taps must not run any more (offline, timeout)
 var deckReq = 0, deckSeen = 0; // deck request ids: last started, newest valid reply accepted
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
@@ -73,6 +74,7 @@ function stale(r) { return r.sid !== session || r.tok !== token; }
 
 function goOffline() {
   stopHold();
+  pressGen++; // taps queued before the outage are not replayed after reconnecting
   if (pollTimer) return;
   offline.hidden = false;
   pollTimer = setTimeout(poll, RECONNECT_MS);
@@ -248,20 +250,24 @@ async function tick(g, hold) {
 // hold ticks skip while anything is queued and retry next tick.
 function press(btn, id, hold) {
   if (hold && inflight) return Promise.resolve(null);
-  var sid = session, tapRev = rev;
+  var tap = { sid: session, gen: pressGen, rev: rev };
   inflight++;
-  var p = pressQueue.then(function () { return send(btn, id, sid, tapRev); });
+  var p = pressQueue.then(function () { return send(btn, id, tap); });
   pressQueue = p.catch(function () {});
   return p;
 }
 
-async function send(btn, id, sid, tapRev) {
-  if (sid !== session || pollTimer) { inflight--; return null; } // unpaired or went offline while queued
-  var r = await api('POST', '/api/press', { id: id }, tapRev);
+async function send(btn, id, tap) {
+  // Unpaired, offline or timed out while queued: drop it.
+  if (tap.sid !== session || tap.gen !== pressGen || pollTimer) { inflight--; return null; }
+  // The deck was redrawn meanwhile (a 409 or heartbeat): the id may mean another key now.
+  if (tap.rev !== rev) { inflight--; toast('Deck changed – tap again'); return false; }
+  var r = await api('POST', '/api/press', { id: id }, tap.rev);
   inflight--;
   if (stale(r)) return null;
   // No retry: the PC may have run it already. A stopped PC is caught by the heartbeat.
-  if (r.timeout) { flash(btn, false); toast('No answer from the PC – the action may still have run'); return false; }
+  // The action may still be running, so later taps must not overtake it: drop the queue.
+  if (r.timeout) { pressGen++; flash(btn, false); toast('No answer from the PC – the action may still have run'); return false; }
   if (r.net) { goOffline(); return false; }
   if (r.status === 409) { toast('Deck changed – tap again'); loadDeck(); return false; }
   var ok = r.status === 200;
