@@ -975,7 +975,7 @@ mod tests {
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(all_buttons(&v).len(), 0);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
-        assert_eq!(v["rev"], "4d2d42dd02bf2105");
+        assert_eq!(v["rev"], "ab560432afb807c5");
     }
 
     #[tokio::test]
