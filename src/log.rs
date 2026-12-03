@@ -34,20 +34,17 @@ pub fn path() -> Option<PathBuf> {
     slot().lock().ok()?.as_ref().map(|s| s.path.clone())
 }
 
-/// Writes one line with CR/LF escaped. At `limit` bytes writes a final notice, then nothing.
+/// Writes one line with CR/LF escaped. Once `limit` bytes are written, writes a final notice, then nothing.
 fn emit(w: &mut impl Write, written: &mut u64, limit: u64, t: (u16, u16, u16), text: &str) {
-    if *written > limit {
-        return;
+    if *written == u64::MAX {
+        return; // notice already written
     }
-    let text = if *written == limit {
-        FULL.to_owned()
-    } else {
-        text.replace('\r', "\\r").replace('\n', "\\n")
-    };
+    let full = *written >= limit;
+    let text = if full { FULL.to_owned() } else { text.replace('\r', "\\r").replace('\n', "\\n") };
     let line = format!("{:02}:{:02}:{:02} {text}\n", t.0, t.1, t.2);
     let _ = w.write_all(line.as_bytes());
     let _ = w.flush();
-    *written += if text == FULL { limit + 1 - *written } else { line.len() as u64 };
+    *written = if full { u64::MAX } else { *written + line.len() as u64 };
 }
 
 pub fn write_line(text: &str) {
@@ -86,8 +83,8 @@ mod tests {
 
     #[test]
     fn size_cap_writes_one_notice_then_drops() {
-        // each line is 11 bytes; the limit of 22 is reached after two
-        let out = run(22, &["x", "y", "z", "w"]);
+        // each line is 11 bytes; the second line crosses the limit of 15
+        let out = run(15, &["x", "y", "z", "w"]);
         assert_eq!(out, format!("01:02:03 x\n01:02:03 y\n01:02:03 {}\n", super::FULL));
     }
 }
