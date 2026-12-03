@@ -62,6 +62,60 @@ function show(view) {
   pagesNav.hidden = view !== 'deck' || pages.length < 2;
   deck.classList.toggle('has-pages', !pagesNav.hidden); // the page strip below takes the bottom safe area
   if (view === 'pair') { bar.hidden = true; codeInput.focus(); }
+  keepAwake(view === 'deck');
+}
+
+function deviceKind() {
+  var ua = navigator.userAgent;
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ipad';
+  if (/iPhone|iPod/.test(ua)) return 'iphone';
+  if (/Android/.test(ua)) return 'android';
+  return 'desktop';
+}
+
+function isStandalone() {
+  return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+}
+
+// Keeps the screen on while the deck is shown: Screen Wake Lock where there is one, else a muted looping video.
+var wake = null, wakeAsking = false, wakeVideo = null;
+function keepAwake(on) {
+  if (navigator.wakeLock) {
+    if (!on) {
+      var l = wake;
+      wake = null;
+      if (l) l.release().catch(function () {});
+    } else if (!wake && !wakeAsking) {
+      wakeAsking = true;
+      navigator.wakeLock.request('screen').then(function (l) {
+        wakeAsking = false;
+        wake = l;
+        // the system drops it (e.g. tab hidden): the next keepAwake(true) asks again
+        l.addEventListener('release', function () { if (wake === l) wake = null; });
+      }, function () { wakeAsking = false; });
+    }
+    return;
+  }
+  if (!wakeVideo) {
+    if (!on) return;
+    var v = wakeVideo = document.createElement('video');
+    v.className = 'keepawake';
+    v.muted = true;
+    v.setAttribute('muted', '');
+    v.setAttribute('playsinline', '');
+    v.loop = true;
+    v.preload = 'none';
+    v.setAttribute('aria-hidden', 'true');
+    v.tabIndex = -1;
+    v.src = '/keepawake.mp4';
+    document.body.appendChild(v);
+  }
+  if (on) {
+    var p = wakeVideo.play();
+    if (p && p.catch) p.catch(function () {}); // handled here; the caller still sees the rejection
+    return p;
+  }
+  wakeVideo.pause();
 }
 
 function setToken(t) {
@@ -255,6 +309,7 @@ async function api(method, path, body, deckRev, ms) {
 function stale(r) { return r.sid !== session || r.tok !== token; }
 
 function goOffline() {
+  keepAwake(false);
   stopHold();
   liveClose(); // its socket is as dead as the PC; a fresh one opens when the deck is back
   pressGen++; // taps queued before the outage are not replayed after reconnecting
@@ -269,6 +324,7 @@ function stopPoll() {
   clearTimeout(pollTimer);
   pollTimer = 0;
   offline.hidden = true;
+  keepAwake(!deck.hidden);
 }
 
 async function poll() {
@@ -908,7 +964,7 @@ async function submitPair() {
   var code = codeInput.value.replace(/\D/g, '');
   if (code.length !== 6) { pairMsg.textContent = 'Enter all 6 digits.'; return; }
   pairGo.disabled = true;
-  var r = await api('POST', '/api/pair', { code: code });
+  var r = await api('POST', '/api/pair', { code: code, device: deviceKind(), standalone: isStandalone() });
   pairGo.disabled = false;
   if (stale(r)) return;
   if (r.net) { goOffline(); return; }
@@ -957,7 +1013,20 @@ window.addEventListener('resize', layout);
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) { endGesture(); endDrag(); swipe = null; }
   else if (token && !pollTimer) loadDeck();
+  keepAwake(!document.hidden && !deck.hidden && !pollTimer);
 });
+// Without a wake lock the video may only start from a gesture on iOS.
+var gesturePending = false;
+function firstGesture() {
+  if (gesturePending || deck.hidden || pollTimer) return;
+  var p = keepAwake(true);
+  var done = function () { ['pointerdown', 'touchend', 'click'].forEach(function (t) { deck.removeEventListener(t, firstGesture, true); }); };
+  if (!p) { done(); return; } // wake lock: nothing needs a gesture
+  gesturePending = true;
+  // a rejected play() keeps the listeners, so the next touchend or click tries again
+  p.then(done, function () {}).then(function () { gesturePending = false; });
+}
+['pointerdown', 'touchend', 'click'].forEach(function (t) { deck.addEventListener(t, firstGesture, { capture: true, passive: true }); });
 document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 setInterval(heartbeat, HEARTBEAT_MS);
 
