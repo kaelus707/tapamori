@@ -1,4 +1,4 @@
-# Tapamori deck. Edit this file and restart Tapamori to apply changes.
+# Tapamori deck. Edit this file, then reload the page on the iPad to apply changes (changing `port` needs a restart).
 #
 # Top level:
 #   port    = TCP port the server listens on (default 7878)
