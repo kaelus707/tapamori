@@ -28,6 +28,14 @@
   width; the grid sits centered both ways. Otherwise keys keep a 96px floor
   and scroll vertically. Radius 18px (14px on phones).
 
+  Live state: a key whose state is on (muted, playing) holds its full accent
+  edge and a faint wash, like a latched key; mute adds a small accent LED in
+  its corner. Volume keys carry a hairline level gauge along their foot. The
+  volume slider is a full-row key: the accent wash fills it from the left up
+  to the value, ending in a full-strength accent edge; the percentage sits
+  at the right in tabular numerals. Unknown or disconnected reads neutral:
+  no lit edge, no gauge, "–".
+
   Motion: one moment. Press = the key brightens and its face takes an accent
   wash within 60ms (never a transform: the layout rect must stay the hit area
   for the release-inside check); release resolves to ok green (700ms) or error red
@@ -157,6 +165,8 @@ body {
 .key::after { background: var(--state); opacity: 0; }
 
 @media (hover: hover) { .key:hover::before { opacity: .8; } }
+.key.is-on::before { opacity: 1; }
+.key.is-on::after { opacity: .1; }
 .key.is-down { filter: brightness(1.25); }
 .key.is-down::before { opacity: 1; transition-duration: .06s; }
 .key.is-down::after { opacity: .2; transition-duration: .06s; }
@@ -189,7 +199,71 @@ body {
   overflow-wrap: break-word; /* words wrap first; a mid-word break is the last resort */
   hyphens: auto;
 }
-.key.is-down .label, .key.is-ok .label, .key.is-err .label { color: var(--text); }
+.key.is-down .label, .key.is-ok .label, .key.is-err .label, .key.is-on .label { color: var(--text); }
+
+/* Live state */
+.key > .dot {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity .2s ease-out;
+}
+.key.is-on > .dot { opacity: 1; }
+.key.has-level { padding-top: 18px; padding-bottom: 18px; } /* symmetric, so icon and label line up with the neighbours */
+.key > .level {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 10px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.level-fill { display: block; height: 100%; background: var(--accent); transition: width .2s ease-out; }
+
+/* Volume slider: a full-row key, filled from the left up to the value */
+.slider {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  justify-content: flex-start;
+  padding: 0 24px;
+  overflow: hidden;
+  cursor: ew-resize;
+  touch-action: pan-y; /* vertical swipes still scroll the deck; app.js only takes horizontal drags and taps */
+}
+.slider .icon { font-size: calc(var(--icon, 40px) * .75); }
+.slider .label { margin: 0 0 0 14px; text-align: left; -webkit-line-clamp: 1; }
+.slider > .pct {
+  flex: none;
+  margin-left: auto;
+  padding-left: 16px;
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.slider > .fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  border-right: 2px solid var(--accent);
+  transition: width .2s ease-out; /* live and arrow-key changes glide; the finger is followed 1:1 */
+}
+.slider.is-down > .fill { transition: none; }
+.slider > .fill::before {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  background: var(--accent);
+  opacity: .16;
+}
 
 .empty {
   max-width: 36ch;
@@ -295,9 +369,15 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   :root { --gap: 8px; --radius: 14px; --key-min: 88px; }
   .key { padding: 8px 2px; }
   .label { font-size: 10px; }
+  .slider { padding: 0 16px; }
+  .slider .label { font-size: 13px; }
+  .slider > .pct { font-size: 17px; }
+  .key > .level { left: 10px; right: 10px; bottom: 8px; }
+  .key > .dot { top: 8px; right: 8px; width: 6px; height: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .toast, .toast.is-shown { transform: translate(-50%, 0); }
   .pulse { animation: none; }
+  .level-fill, .slider > .fill { transition: none; }
 }

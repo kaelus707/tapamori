@@ -128,6 +128,10 @@ impl Pairing {
         self.state.tokens.iter().any(|t| t == token)
     }
 
+    pub fn has_devices(&self) -> bool {
+        !self.state.tokens.is_empty()
+    }
+
     pub fn new_code(&mut self) -> std::io::Result<()> {
         let mut state = new_state();
         while state.code == self.state.code {
@@ -270,6 +274,17 @@ mod tests {
         let result = pairing.try_pair(&code, now);
         assert!(matches!(result, PairResult::Ok(_)), "{result:?}");
         assert_eq!(round, 0);
+    }
+
+    #[test]
+    fn has_devices_tracks_tokens() {
+        let mut pairing = load(&tmp());
+        assert!(!pairing.has_devices());
+        let code = pairing.code().to_string();
+        assert!(matches!(pairing.try_pair(&code, Instant::now()), PairResult::Ok(_)));
+        assert!(pairing.has_devices());
+        pairing.new_code().unwrap();
+        assert!(!pairing.has_devices());
     }
 
     #[test]

@@ -1,8 +1,12 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::config::{self, Action, Deck};
+use crate::lan::{lan_urls, qr_svg};
 use crate::pairing::{PairResult, Pairing};
 use axum::{
-    extract::{ConnectInfo, FromRequest, Request, State},
+    extract::{
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+        ConnectInfo, FromRequest, Request, State,
+    },
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -14,7 +18,7 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub type Runner = Arc<dyn Fn(&Action) -> Result<(), String> + Send + Sync>;
@@ -26,6 +30,9 @@ pub struct AppState {
     pub runner: Runner,
     /// Last config error printed, so reloads do not repeat the same console line.
     pub last_error: Mutex<Option<String>>,
+    /// Listening port; `/connect` only answers a `Host` naming it.
+    pub port: u16,
+    pub live: tokio::sync::watch::Receiver<crate::audio::LiveState>,
 }
 
 type Shared = Arc<AppState>;
@@ -34,14 +41,16 @@ fn err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
+fn token_ok(state: &Shared, t: &str) -> bool {
+    t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && state.pairing.lock().unwrap().is_valid(t)
+}
+
 fn authorized(state: &Shared, headers: &HeaderMap) -> bool {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| {
-            t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && state.pairing.lock().unwrap().is_valid(t)
-        })
+        .is_some_and(|t| token_ok(state, t))
 }
 
 fn asset(ct: &'static str, body: &'static [u8]) -> Response {
@@ -58,16 +67,16 @@ async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAdd
     match result {
         PairResult::Ok(token) => Json(json!({ "token": token })).into_response(),
         PairResult::WrongCode => {
-            eprintln!("[pair] wrong code from {}", addr.ip());
+            logln!("[pair] wrong code from {}", addr.ip());
             err(StatusCode::UNAUTHORIZED, "Wrong code")
         }
         PairResult::SaveFailed(error) => {
             let message = format!("Could not save pairing: {error}");
-            eprintln!("[pair] {message} (from {})", addr.ip());
+            logln!("[pair] {message} (from {})", addr.ip());
             err(StatusCode::INTERNAL_SERVER_ERROR, &message)
         }
         PairResult::Locked { retry_after_secs } => {
-            eprintln!("[pair] wrong code from {}", addr.ip());
+            logln!("[pair] wrong code from {}", addr.ip());
             (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "Too many attempts", "retry_after": retry_after_secs }))).into_response()
         }
     }
@@ -101,7 +110,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         Err(e) => {
             let mut last = st.last_error.lock().unwrap();
             if last.as_deref() != Some(&e) {
-                eprintln!("[config] {e}");
+                logln!("[config] {e}");
                 *last = Some(e.clone());
             }
             Some(e)
@@ -111,7 +120,18 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         .buttons
         .iter()
         .enumerate()
-        .map(|(id, b)| json!({ "id": id, "label": b.label, "icon": b.icon, "color": b.color, "repeat": b.repeat }))
+        .map(|(id, b)| {
+            // Only the actions the UI draws state for; the action itself never leaves the PC.
+            let kind = match b.action {
+                Action::Mute => Some("mute"),
+                Action::PlayPause => Some("play_pause"),
+                Action::VolumeUp => Some("volume_up"),
+                Action::VolumeDown => Some("volume_down"),
+                Action::Volume { .. } => Some("volume"),
+                _ => None,
+            };
+            json!({ "id": id, "label": b.label, "icon": b.icon, "color": b.color, "repeat": b.repeat, "kind": kind })
+        })
         .collect();
     Json(json!({
         "columns": deck.columns,
@@ -125,6 +145,14 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct PressReq {
     id: usize,
+    /// Slider position; only a `volume` button takes it, and it must be an integer 0-100.
+    /// `None` = omitted; an explicit `null` is `Some(Null)`, so it is rejected like any other bad value.
+    #[serde(default, deserialize_with = "present")]
+    value: Option<serde_json::Value>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(d).map(Some)
 }
 
 async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -> Response {
@@ -147,28 +175,159 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             .and_then(|rev| rev.to_str().ok())
             .is_some_and(|rev| rev == deck_revision(&deck));
         if !rev_matches {
-            eprintln!("[press] rejected: deck changed");
+            logln!("[press] rejected: deck changed");
             return err(StatusCode::CONFLICT, "Deck changed");
         }
         let Some(button) = deck.buttons.get(req.id) else {
-            eprintln!("[press] rejected: unknown button {}", req.id);
+            logln!("[press] rejected: unknown button {}", req.id);
             return err(StatusCode::NOT_FOUND, "Unknown button");
         };
         (button.label.clone(), button.action.clone())
     };
-    println!("[press] {label}");
+    let action = match (action, req.value) {
+        (Action::Volume { .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
+            Some(level) => Action::Volume { level: Some(level as u8) },
+            None => {
+                logln!("[press] rejected: invalid value {value} for {label}");
+                return err(StatusCode::BAD_REQUEST, "Value must be a whole number from 0 to 100");
+            }
+        },
+        (Action::Volume { .. }, None) => {
+            logln!("[press] rejected: missing value for {label}");
+            return err(StatusCode::BAD_REQUEST, "Missing value");
+        }
+        (action, None) => action,
+        (_, Some(_)) => {
+            logln!("[press] rejected: value for {label}");
+            return err(StatusCode::BAD_REQUEST, "This button takes no value");
+        }
+    };
+    logln!("[press] {label}");
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
         Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
         Ok(Err(e)) => {
-            eprintln!("[press] {label} failed: {e}");
+            logln!("[press] {label} failed: {e}");
             err(StatusCode::INTERNAL_SERVER_ERROR, &e)
         }
         Err(e) => {
-            eprintln!("[press] {label} failed: {e}");
+            logln!("[press] {label} failed: {e}");
             err(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")
         }
     }
+}
+
+/// How long a live client has to send its token.
+#[cfg(not(test))]
+const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_millis(200);
+/// A live socket rechecks its token at least this often, so a new pairing code closes idle sockets too.
+/// Also bounds each write, so a client that stops reading cannot hold a revoked socket open.
+const LIVE_RECHECK: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize)]
+struct TokenMsg {
+    token: String,
+}
+
+async fn live(State(st): State<Shared>, ws: WebSocketUpgrade) -> Response {
+    // The token message is ~80 bytes and nothing larger ever comes in; cap before auth.
+    ws.max_frame_size(1024).max_message_size(1024).on_upgrade(move |socket| live_socket(st, socket))
+}
+
+/// Live state push: first message is `{"token"}`, then the state now and on every change while the token stays valid.
+async fn live_socket(st: Shared, mut socket: WebSocket) {
+    let token = match tokio::time::timeout(LIVE_TOKEN_TIMEOUT, socket.recv()).await {
+        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<TokenMsg>(&text).ok().map(|m| m.token),
+        _ => None,
+    };
+    let Some(token) = token.filter(|t| token_ok(&st, t)) else {
+        return not_paired(socket).await;
+    };
+    let mut live = st.live.clone();
+    let mut recheck = tokio::time::interval(LIVE_RECHECK);
+    let mut send_state = true;
+    loop {
+        if !token_ok(&st, &token) {
+            return not_paired(socket).await;
+        }
+        if send_state {
+            let state = *live.borrow_and_update();
+            if !send_bounded(&mut socket, Message::Text(json!(state).to_string().into())).await {
+                return;
+            }
+        }
+        tokio::select! {
+            changed = live.changed() => {
+                if changed.is_err() {
+                    return; // poller gone; the client reconnects
+                }
+                send_state = true;
+            }
+            _ = recheck.tick() => send_state = false,
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(_)) => send_state = false,
+            },
+        }
+    }
+}
+
+async fn not_paired(mut socket: WebSocket) {
+    send_bounded(&mut socket, Message::Close(Some(CloseFrame { code: 4001, reason: "Not paired".into() }))).await;
+}
+
+/// False on error or timeout; the caller then drops the socket.
+async fn send_bounded(socket: &mut WebSocket, msg: Message) -> bool {
+    matches!(tokio::time::timeout(LIVE_RECHECK, socket.send(msg)).await, Ok(Ok(())))
+}
+
+/// Local connect page with the pairing code: only for this PC, so loopback peer and loopback Host (blocks DNS rebinding).
+async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let port = st.port;
+    let host_ok = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| {
+        let host = h.strip_suffix(&format!(":{port}")).or((port == 80).then_some(h));
+        host.is_some_and(|host| {
+            ["127.0.0.1", "localhost", "[::1]"].iter().any(|allowed| host.eq_ignore_ascii_case(allowed))
+        })
+    });
+    if !addr.ip().is_loopback() || !host_ok {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let code = st.pairing.lock().unwrap().code().to_owned();
+    let html = connect_page(&lan_urls(port), &code);
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], html).into_response()
+}
+
+/// The connect page; pure so tests do not depend on the machine having a LAN address.
+fn connect_page(urls: &[String], code: &str) -> String {
+    let address = match urls.first() {
+        Some(first) => format!(
+            "<div class=\"qr\">{}</div><ul>{}</ul><ol><li>Scan with the iPad camera, then enter the code</li><li>iPad and PC must be on the same network</li></ol>",
+            qr_svg(first),
+            urls.iter().map(|u| format!("<li>{u}</li>")).collect::<String>()
+        ),
+        None => "<p class=\"warn\">No network found. Connect this PC to your local network.</p>".to_owned(),
+    };
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tapamori: connect</title><style>
+:root {{ color-scheme: dark; }}
+body {{ margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0b0c0e; color: #e8eaed; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }}
+main {{ width: 100%; max-width: 360px; padding: 32px 16px; text-align: center; }}
+h1 {{ margin: 0; font-size: 20px; font-weight: 600; }}
+.ver {{ color: #9aa0a8; font-size: 13px; }}
+.qr {{ margin: 24px auto 16px; width: 240px; max-width: 100%; padding: 12px; background: #fff; border-radius: 14px; box-sizing: border-box; }}
+.qr svg {{ display: block; width: 100%; height: auto; }}
+ul {{ list-style: none; margin: 0 0 24px; padding: 0; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }}
+ul li:first-child {{ color: #7fb4ff; }}
+.label {{ color: #9aa0a8; font-size: 13px; margin: 0; }}
+.code {{ margin: 4px 0 24px; font-size: 48px; font-weight: 600; letter-spacing: .2em; font-variant-numeric: tabular-nums; }}
+ol {{ text-align: left; color: #9aa0a8; padding-left: 20px; margin: 0 0 24px; }}
+.warn {{ color: #ff5d5d; margin: 24px 0; }}
+</style></head><body><main><h1>Tapamori</h1><div class="ver">v{version}</div>{address}<p class="label">Pairing code</p><div class="code">{code}</div></main></body></html>"#,
+        version = env!("CARGO_PKG_VERSION"),
+    )
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -180,6 +339,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/pair", post(pair))
         .route("/api/deck", get(get_deck))
         .route("/api/press", post(press))
+        .route("/connect", get(connect))
+        .route("/api/live", get(live))
         .with_state(state)
 }
 
@@ -200,6 +361,7 @@ mod tests {
         state: Arc<AppState>,
         calls: Arc<Mutex<Vec<Action>>>,
         cfg: PathBuf,
+        live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
     }
 
     fn fx_with(toml: &str, deck: Deck) -> Fx {
@@ -214,15 +376,18 @@ mod tests {
             rec.lock().unwrap().push(a.clone());
             Ok(())
         });
+        let (live_tx, live) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
+            port: deck.port,
             deck: Mutex::new(deck),
             pairing: Mutex::new(pairing),
             runner,
             last_error: Mutex::new(None),
+            live,
         });
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, cfg }
+        Fx { app, state, calls, cfg, live_tx }
     }
 
     fn fx() -> Fx {
@@ -314,6 +479,8 @@ mod tests {
             pairing: Mutex::new(Pairing::load_or_create(&f.cfg.with_file_name("s2.json")).unwrap().0),
             runner,
             last_error: Mutex::new(None),
+            port: 7878,
+            live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -351,7 +518,7 @@ mod tests {
         let t = pair(&f).await;
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 15);
+        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
         assert_eq!(v["buttons"][0]["id"], 0);
         assert!(v["error"].is_null());
         assert!(!v.to_string().contains("action"));
@@ -363,6 +530,22 @@ mod tests {
         let calls = f.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(matches!(&calls[0], Action::Launch { target, .. } if target == "explorer.exe"));
+    }
+
+    #[tokio::test]
+    async fn deck_reports_kind() {
+        let f = fx();
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let kind = |label: &str| v["buttons"].as_array().unwrap().iter().find(|b| b["label"] == label).unwrap()["kind"].clone();
+        assert_eq!(kind("Mute"), json!("mute"));
+        assert_eq!(kind("Play/Pause"), json!("play_pause"));
+        assert_eq!(kind("Volume Up"), json!("volume_up"));
+        assert_eq!(kind("Volume Down"), json!("volume_down"));
+        assert_eq!(kind("Volume"), json!("volume"));
+        assert_eq!(kind("Explorer"), Value::Null);
+        assert_eq!(kind("Next"), Value::Null);
+        assert_eq!(v["buttons"].as_array().unwrap().last().unwrap()["kind"], "volume");
     }
 
     #[tokio::test]
@@ -454,12 +637,12 @@ mod tests {
         let f = fx();
         let t = pair(&f).await;
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 15);
+        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
         let rev = v["rev"].as_str().expect("deck revision");
         std::fs::write(&f.cfg, "columns = \n").unwrap();
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["buttons"].as_array().unwrap().len(), 15);
+        assert_eq!(v["buttons"].as_array().unwrap().len(), 16);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
         assert_eq!(v["rev"], rev);
         let (s, _, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, rev).await;
@@ -501,6 +684,123 @@ mod tests {
         assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
 
+    fn button_id(f: &Fx, action: &Action) -> usize {
+        f.state.deck.lock().unwrap().buttons.iter().position(|b| &b.action == action).unwrap()
+    }
+
+    #[tokio::test]
+    async fn press_volume_with_value_runs_runner_with_level() {
+        let f = fx();
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let id = button_id(&f, &Action::Volume { level: None });
+        let (s, v, _) = press_with_revision(&f, Some(&t), &json!({ "id": id, "value": 42 }).to_string(), &rev).await;
+        assert_eq!((s, &v["ok"]), (StatusCode::OK, &json!(true)));
+        assert_eq!(*f.calls.lock().unwrap(), [Action::Volume { level: Some(42) }]);
+    }
+
+    #[tokio::test]
+    async fn press_value_rules_give_400() {
+        let f = fx();
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let volume = button_id(&f, &Action::Volume { level: None });
+        let mute = button_id(&f, &Action::Mute);
+        let bodies = [
+            json!({ "id": volume }),
+            json!({ "id": volume, "value": 101 }),
+            json!({ "id": volume, "value": -1 }),
+            json!({ "id": volume, "value": 4.5 }),
+            json!({ "id": volume, "value": "42" }),
+            json!({ "id": volume, "value": null }),
+            json!({ "id": mute, "value": 42 }),
+            json!({ "id": mute, "value": null }),
+        ];
+        for body in bodies {
+            let (s, v, _) = press_with_revision(&f, Some(&t), &body.to_string(), &rev).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+            assert!(v["error"].is_string(), "{body}");
+        }
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    async fn get_connect(app: &Router, host: &str) -> (StatusCode, Option<String>, String) {
+        let req = Request::builder().uri("/connect").header("host", host).body(Body::empty()).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let cache = res.headers().get("cache-control").map(|v| v.to_str().unwrap().to_owned());
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, cache, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn connect_serves_code_to_loopback() {
+        let f = fx();
+        let port = f.state.port;
+        let code = f.state.pairing.lock().unwrap().code().to_owned();
+        let (s, cache, body) = get_connect(&f.app, &format!("127.0.0.1:{port}")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert!(body.contains(&code));
+        for host in [format!("LOCALHOST:{port}"), format!("[::1]:{port}")] {
+            let (s, _, _) = get_connect(&f.app, &host).await;
+            assert_eq!(s, StatusCode::OK, "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_accepts_bare_loopback_hosts_only_on_port_80() {
+        let toml = "port = 80";
+        let default_http = fx_with(toml, config::parse(toml).unwrap());
+        let non_default = fx();
+        for host in ["localhost", "LOCALHOST", "127.0.0.1", "[::1]"] {
+            let (s, _, _) = get_connect(&default_http.app, host).await;
+            assert_eq!(s, StatusCode::OK, "{host}");
+            let (s, _, _) = get_connect(&non_default.app, host).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{host}");
+        }
+        let (s, _, _) = get_connect(&default_http.app, "localhost:80").await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[test]
+    fn connect_page_shows_qr_urls_and_code() {
+        let urls = ["http://192.168.2.112:7878".to_owned(), "http://10.0.0.5:7878".to_owned()];
+        let page = connect_page(&urls, "482913");
+        assert!(page.contains("<svg"));
+        assert!(page.contains(&urls[0]) && page.contains(&urls[1]));
+        assert!(page.contains("482913"));
+        assert!(page.contains("Scan with the iPad camera, then enter the code"));
+        assert!(page.contains("iPad and PC must be on the same network"));
+        assert!(page.contains(concat!("v", env!("CARGO_PKG_VERSION"))));
+    }
+
+    #[test]
+    fn connect_page_without_network_says_so() {
+        let page = connect_page(&[], "482913");
+        assert!(page.contains("No network found. Connect this PC to your local network."));
+        assert!(page.contains("482913"));
+        assert!(!page.contains("<svg"));
+    }
+
+    #[tokio::test]
+    async fn connect_rejects_foreign_host_and_remote_peer() {
+        let f = fx();
+        let port = f.state.port;
+        let code = f.state.pairing.lock().unwrap().code().to_owned();
+        let remote = router(f.state.clone()).layer(MockConnectInfo(SocketAddr::from(([192, 168, 1, 5], 5555))));
+        for (app, host) in [
+            (&f.app, format!("evil.example:{port}")),
+            (&remote, format!("localhost:{port}")),
+            (&f.app, "localhost:1".to_owned()),
+            (&f.app, "localhost".to_owned()),
+        ] {
+            let (s, _, body) = get_connect(app, &host).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{host}");
+            assert!(!body.contains(&code), "{host}");
+        }
+    }
+
     #[tokio::test]
     async fn serves_index_and_assets() {
         let f = fx();
@@ -515,5 +815,114 @@ mod tests {
         assert_eq!(r.headers()["content-type"], "image/png");
         let (_, _, r) = call(&f, "GET", "/app.js", None, None).await;
         assert!(r.headers()["content-type"].to_str().unwrap().contains("javascript"));
+    }
+
+    type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    async fn live_server(f: &Fx) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(f.state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    }
+
+    async fn live_connect(addr: SocketAddr, token: Option<&str>) -> Ws {
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/live")).await.unwrap();
+        if let Some(t) = token {
+            ws.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
+        }
+        ws
+    }
+
+    async fn next_msg(ws: &mut Ws) -> WsMsg {
+        tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await.expect("no message in time").expect("stream ended").expect("ws error")
+    }
+
+    fn assert_not_paired(msg: WsMsg) {
+        match msg {
+            WsMsg::Close(Some(frame)) => {
+                assert_eq!(u16::from(frame.code), 4001);
+                assert_eq!(frame.reason.as_str(), "Not paired");
+            }
+            other => panic!("expected close 4001, got {other:?}"),
+        }
+    }
+
+    fn live_json(msg: WsMsg) -> Value {
+        match msg {
+            WsMsg::Text(t) => serde_json::from_str(&t).unwrap(),
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn live_rejects_bad_token_with_4001() {
+        let f = fx();
+        let _ = pair(&f).await;
+        let addr = live_server(&f).await;
+        for bad in ["0".repeat(64), "bogus".to_owned(), "A".repeat(64)] {
+            let mut ws = live_connect(addr, Some(&bad)).await;
+            assert_not_paired(next_msg(&mut ws).await);
+        }
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/live")).await.unwrap();
+        ws.send(WsMsg::text("not json")).await.unwrap();
+        assert_not_paired(next_msg(&mut ws).await);
+    }
+
+    #[tokio::test]
+    async fn live_sends_state_after_token() {
+        let f = fx();
+        let t = pair(&f).await;
+        let first = crate::audio::LiveState { volume: Some(30), muted: Some(false), playing: None };
+        f.live_tx.send(first).unwrap();
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null }));
+        f.live_tx.send(crate::audio::LiveState { volume: Some(42), muted: Some(true), playing: Some(true) }).unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true }));
+    }
+
+    #[tokio::test]
+    async fn live_closes_all_sockets_after_new_code() {
+        let f = fx();
+        let t1 = pair(&f).await;
+        let t2 = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut a = live_connect(addr, Some(&t1)).await;
+        let mut b = live_connect(addr, Some(&t2)).await;
+        live_json(next_msg(&mut a).await);
+        live_json(next_msg(&mut b).await);
+        f.state.pairing.lock().unwrap().new_code().unwrap();
+        f.live_tx.send(crate::audio::LiveState { volume: Some(1), ..Default::default() }).unwrap();
+        assert_not_paired(next_msg(&mut a).await);
+        assert_not_paired(next_msg(&mut b).await);
+    }
+
+    #[tokio::test]
+    async fn live_rejects_oversized_first_message() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/live")).await.unwrap();
+        // A valid token padded past 1 KiB: only the size cap stops it from being served.
+        let _ = ws.send(WsMsg::text(json!({ "token": t, "pad": "x".repeat(2048) }).to_string())).await;
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await.expect("socket stayed open") {
+                Some(Ok(WsMsg::Text(text))) => panic!("served state: {text}"),
+                Some(Ok(WsMsg::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn live_times_out_without_token() {
+        let f = fx();
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, None).await;
+        assert_not_paired(next_msg(&mut ws).await);
     }
 }

@@ -1,13 +1,20 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+#[macro_use]
+mod log;
 mod actions;
+mod audio;
+mod autostart;
 mod config;
-mod console;
 mod keys;
+mod lan;
 mod pairing;
 mod server;
+mod tray;
 
 use std::{
     fs,
-    io::{ErrorKind, IsTerminal},
+    io::ErrorKind,
     net::SocketAddr,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -16,38 +23,46 @@ use std::{
 };
 
 use config::{parse, Deck, DEFAULT_TOML};
-use console::{lan_urls, qr_text, read_key, wait_for_enter};
+use lan::lan_urls;
 use pairing::Pairing;
 use server::{router, AppState};
 use tokio::net::TcpListener;
-use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use tray::Command;
+use windows::{
+    core::{w, PCWSTR},
+    Win32::{
+        Foundation::ERROR_SHARING_VIOLATION,
+        UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_SETFOREGROUND},
+    },
+};
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let (dir, _instance_lock) = match locate_and_lock() {
+fn main() -> ExitCode {
+    let (exe, dir, _instance_lock) = match locate_and_lock() {
         Ok(instance) => instance,
-        Err(error) => return startup_failed(&error),
+        Err(error) => {
+            tray::error_box(&error);
+            return ExitCode::FAILURE;
+        }
     };
-    if let Err(error) = start(&dir).await {
-        return startup_failed(&error);
+    log::init(&dir.join("tapamori.log"));
+    if let Err(error) = start(&exe, &dir) {
+        logln!("[startup] {error}");
+        tray::error_box(&error);
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-fn startup_failed(error: &str) -> ExitCode {
-    eprintln!("{error}");
-    wait_for_enter();
-    ExitCode::FAILURE
-}
-
-fn locate_and_lock() -> Result<(PathBuf, fs::File), String> {
+/// Returns the uncanonicalized exe path (canonicalize would put a `\\?\` path in the Run key).
+fn locate_and_lock() -> Result<(PathBuf, PathBuf, fs::File), String> {
     let exe = std::env::current_exe()
         .map_err(|error| format!("Could not locate tapamori.exe: {error}"))?;
     let dir = exe
         .parent()
-        .ok_or("Could not locate the folder containing tapamori.exe.")?;
-    let lock = open_instance_lock(dir)?;
-    Ok((dir.to_path_buf(), lock))
+        .ok_or("Could not locate the folder containing tapamori.exe.")?
+        .to_path_buf();
+    let lock = open_instance_lock(&dir)?;
+    Ok((exe, dir, lock))
 }
 
 fn open_instance_lock(dir: &Path) -> Result<fs::File, String> {
@@ -67,7 +82,8 @@ fn open_instance_lock(dir: &Path) -> Result<fs::File, String> {
         })
 }
 
-async fn start(dir: &Path) -> Result<(), String> {
+/// Starts the server and runs the tray until Quit.
+fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     let config_path = dir.join("tapamori.toml");
 
     let source = match fs::read_to_string(&config_path) {
@@ -89,7 +105,7 @@ async fn start(dir: &Path) -> Result<(), String> {
     {
         Ok(deck) => (deck, None),
         Err(error) => {
-            eprintln!("[config] {error}");
+            logln!("[config] {error}");
             (
                 Deck {
                     port: 7878,
@@ -101,9 +117,13 @@ async fn start(dir: &Path) -> Result<(), String> {
         }
     };
 
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("Could not start the async runtime: {error}"))?;
     let port = deck.port;
-    let listener = TcpListener::bind(("0.0.0.0", port))
-        .await
+    let listener = runtime
+        .block_on(TcpListener::bind(("0.0.0.0", port)))
         .map_err(|error| match error.kind() {
             ErrorKind::AddrInUse => format!(
                 "Port {port} is already in use. Is Tapamori already running? You can change \"port\" in tapamori.toml."
@@ -118,67 +138,125 @@ async fn start(dir: &Path) -> Result<(), String> {
     let (pairing, warning) = Pairing::load_or_create(&dir.join("tapamori-state.json"))
         .map_err(|error| format!("Could not load or create tapamori-state.json: {error}"))?;
     if let Some(warning) = warning {
-        eprintln!("{warning}");
+        logln!("{warning}");
     }
 
+    let (live_tx, live_rx) = tokio::sync::watch::channel(audio::LiveState::default());
+    audio::spawn_poller(live_tx);
     let state = Arc::new(AppState {
         config_path,
         deck: Mutex::new(deck),
         pairing: Mutex::new(pairing),
         runner: Arc::new(actions::run),
         last_error: Mutex::new(last_error),
+        port,
+        live: live_rx,
     });
 
-    println!("Tapamori v{}", env!("CARGO_PKG_VERSION"));
-    let urls = lan_urls(port);
-    for url in &urls {
-        println!("{url}");
-    }
-    if let Some(url) = urls.first() {
-        println!("{}", qr_text(url));
-    } else {
-        println!("No network found. Connect this PC to your local network.");
-    }
-    println!("Pairing code: {}", state.pairing.lock().unwrap().code());
-    println!("Press N for a new pairing code");
+    let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>();
+    runtime.spawn(async move {
+        if let Err(error) = axum::serve(listener, app).await {
+            let error = format!("Tapamori stopped: {error}");
+            logln!("[server] {error}");
+            tray::error_box(&error);
+            // shortcut: the tray icon lingers until the next hover, since the tray hwnd is not exposed.
+            std::process::exit(1);
+        }
+    });
 
-    if std::io::stdin().is_terminal() {
-        let keyboard_state = Arc::clone(&state);
-        std::thread::spawn(move || pairing_keys(&keyboard_state));
+    let connect_url = format!("http://127.0.0.1:{port}/connect");
+    let open_connect = || {
+        if !tray::open(&connect_url) {
+            let error = format!("Open this address in your browser: {connect_url}");
+            logln!("[connect] {error}");
+            tray::error_box(&error);
+        }
+    };
+    if !state.pairing.lock().unwrap().has_devices() {
+        open_connect();
     }
 
-    axum::serve(
-        listener,
-        router(state).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .map_err(|error| format!("Could not serve Tapamori: {error}"))
+    let tooltip = match lan_urls(port).first() {
+        Some(url) => format!("Tapamori – {url}"),
+        None => "Tapamori".to_owned(),
+    };
+    let result = tray::run(&tooltip, &|| autostart::is_enabled(exe), &mut |command| {
+        match command {
+            Command::ShowConnect => open_connect(),
+            Command::NewCode => {
+                if !tray::confirm("Generate a new code and unpair all devices?") {
+                    return;
+                }
+                let result = state.pairing.lock().unwrap().new_code();
+                match result {
+                    Ok(()) => open_connect(),
+                    Err(error) => {
+                        let error = format!("Could not generate a new pairing code: {error}");
+                        logln!("[pairing] {error}");
+                        tray::error_box(&error);
+                    }
+                }
+            }
+            Command::EditButtons => {
+                let path = state.config_path.to_string_lossy();
+                if !tray::open(&path) && !tray::open_with("notepad.exe", &path) {
+                    open_failed(&path);
+                }
+            }
+            Command::OpenLog => {
+                let path = log::path().unwrap_or_else(|| dir.join("tapamori.log"));
+                let path = path.to_string_lossy();
+                if !tray::open(&path) {
+                    open_failed(&path);
+                }
+            }
+            Command::ToggleAutostart => {
+                let on = !autostart::is_enabled(exe);
+                if let Err(error) = autostart::set_enabled(exe, on) {
+                    logln!("[autostart] {error}");
+                    tray::error_box(&error);
+                } else if on {
+                    warn_legacy_startup_shortcut();
+                }
+            }
+            Command::Quit => {}
+        }
+    });
+    // Exit without waiting for in-flight connections or key presses.
+    runtime.shutdown_background();
+    result.map_err(|error| format!("Could not start the Tapamori tray icon: {error}"))
 }
 
-fn pairing_keys(state: &AppState) {
-    loop {
-        match read_key() {
-            'n' | 'N' => {}
-            '\0' => return,
-            _ => continue,
-        }
+fn open_failed(path: &str) {
+    let error = format!("Could not open {path}");
+    logln!("[open] {error}");
+    tray::error_box(&error);
+}
 
-        println!("Generate a new code and unpair all devices? (Y/N)");
-        match read_key() {
-            'y' | 'Y' => {}
-            '\0' => return,
-            _ => {
-                println!("Cancelled");
-                continue;
-            }
-        }
-
-        let mut pairing = state.pairing.lock().unwrap();
-        match pairing.new_code() {
-            Ok(()) => println!("Pairing code: {}", pairing.code()),
-            Err(error) => eprintln!("Could not generate a new pairing code: {error}"),
-        }
+/// A v0.1 Startup shortcut plus the Run key would start Tapamori twice at sign-in.
+fn warn_legacy_startup_shortcut() {
+    let Some(folder) = autostart::startup_folder() else {
+        return;
+    };
+    let names = autostart::legacy_startup_entries(&folder);
+    if names.is_empty() {
+        return;
     }
+    let text = format!(
+        "A Tapamori shortcut is still in your Startup folder ({}). Delete it, or Tapamori starts twice at sign-in.",
+        names.join(", ")
+    );
+    logln!("[autostart] {text}");
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(wide.as_ptr()),
+            w!("Tapamori"),
+            MB_ICONINFORMATION | MB_SETFOREGROUND,
+        )
+    };
+    tray::open(&folder.to_string_lossy());
 }
 
 #[cfg(test)]

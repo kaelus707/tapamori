@@ -8,6 +8,11 @@ var HEARTBEAT_MS = 5000; // a stopped PC shows as offline without waiting for a 
 var FETCH_MS = 4000;     // deadline for every request
 var MIN_KEY_W = 44; // Apple's minimum touch target, in CSS px (= pt)
 var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch into slabs
+var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
+var SLIDE_MS = 100;  // slider: at most one value per this while dragging
+var STEP = 5;        // slider: arrow key step
+var OPTIMISTIC_MS = 1000; // slider: a set value nobody confirmed gives way to the live one after this
+var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
 
 var $ = function (id) { return document.getElementById(id); };
 var bar = $('bar'), deck = $('deck'), grid = $('grid'), empty = $('empty');
@@ -30,7 +35,13 @@ var pressGen = 0;     // bumped when queued taps must not run any more (offline,
 var deckReq = 0, deckSeen = 0; // deck request ids: last started, newest valid reply accepted
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
-var buttonCount = 0, columns = 5;
+var buttonCount = 0, columns = 5, kinds = [];
+var live = null;      // the current live socket; events from any other (older) socket are ignored
+var liveTimer = 0, liveDelay = LIVE_MIN_MS;
+var liveState = null; // { volume, muted, playing } from the open socket; null = neutral
+var drag = null;      // the one slider gesture: { sl, pointerId, x0, y0, axis: null|'x'|'y', sid, rev, halt: null|'stop'|'deck' }
+// The one slider sender; all sliders set the same PC volume, so the newest value of any of them wins.
+var out = { want: null, cur: null, last: 0, timer: 0, expire: 0 }; // want: { g, v } waiting; cur: the gesture on the wire
 var lastDown = 0, toastTimer = 0;
 
 function show(view) {
@@ -44,6 +55,83 @@ function setToken(t) {
   session++;
   remember(function (s) { if (t) s.setItem(TOKEN_KEY, t); else s.removeItem(TOKEN_KEY); });
   stopPoll(); // a token change means the PC just answered
+  liveClose();
+}
+
+// Live state socket: only for showing mute / playing / volume; the heartbeat still owns offline detection.
+function liveConnect() {
+  clearTimeout(liveTimer);
+  liveTimer = 0;
+  if (live || !token || deck.hidden) return;
+  var tok = token, ws;
+  try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/live'); } catch (e) { liveRetry(); return; }
+  live = ws;
+  ws.onopen = function () { if (live === ws) ws.send(JSON.stringify({ token: tok })); };
+  ws.onmessage = function (e) {
+    if (live !== ws) return;
+    var s;
+    try { s = JSON.parse(e.data); } catch (x) { return; }
+    if (!s || typeof s !== 'object') return;
+    liveDelay = LIVE_MIN_MS;
+    setLive(s);
+  };
+  ws.onclose = function (e) {
+    if (live !== ws) return;
+    live = null;
+    setLive(null);
+    if (e.code === 4001) unpair(); else liveRetry();
+  };
+}
+
+function liveRetry() {
+  liveTimer = setTimeout(liveConnect, liveDelay);
+  liveDelay = Math.min(liveDelay * 2, LIVE_MAX_MS);
+}
+
+function liveClose() {
+  clearTimeout(liveTimer);
+  liveTimer = 0;
+  liveDelay = LIVE_MIN_MS;
+  var ws = live;
+  live = null; // before close(): its close event must not act
+  if (ws) ws.close();
+  setLive(null);
+}
+
+function setLive(s) {
+  var bool = function (v) { return typeof v === 'boolean' ? v : null; };
+  liveState = s && {
+    volume: Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100 ? s.volume : null,
+    muted: bool(s.muted),
+    playing: bool(s.playing)
+  };
+  // Fresh live news: a slider that is no longer being set may show it again.
+  Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
+  repaint();
+}
+
+function repaint() { Array.prototype.forEach.call(grid.children, paintKey); }
+
+// Shows the live state on a key that has one; unknown values and no socket look neutral.
+function paintKey(el) {
+  var s = liveState || {}, k = el.kind;
+  if (k === 'mute' || k === 'play_pause') {
+    var on = k === 'mute' ? s.muted : s.playing;
+    el.classList.toggle('is-on', on === true);
+    if (on == null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
+  } else if (k === 'volume_up' || k === 'volume_down') {
+    var v = s.volume;
+    el.level.hidden = v == null;
+    if (v == null) { el.removeAttribute('aria-label'); return; }
+    el.level.firstChild.style.width = v + '%';
+    el.setAttribute('aria-label', el.label + ', Volume ' + v + '%');
+  } else if (k === 'volume') {
+    var sl = el.sl;
+    // Its own value stays until it is no longer being set and live news came after its last send or
+    // OPTIMISTIC_MS passed (until then the sent value is the best known one, also as the arrow-key baseline).
+    if (sl.value !== null && !busy(sl) && (sl.release || !liveState)) sl.value = null;
+    paintSlider(sl);
+  }
 }
 
 // Never throws. Returns { net: true, timeout } on a transport failure or missed deadline, else { status, data };
@@ -74,7 +162,10 @@ function stale(r) { return r.sid !== session || r.tok !== token; }
 
 function goOffline() {
   stopHold();
+  liveClose(); // its socket is as dead as the PC; a fresh one opens when the deck is back
   pressGen++; // taps queued before the outage are not replayed after reconnecting
+  out.want = null; // nor is a waiting slider value, and the finger still down stops sending until it lifts
+  if (drag) drag.halt = 'stop';
   if (pollTimer) return;
   offline.hidden = false;
   pollTimer = setTimeout(poll, RECONNECT_MS);
@@ -91,7 +182,7 @@ async function poll() {
   if (stale(r)) return; // cancelled meanwhile; whoever cancelled owns the state now
   if (r.net) { pollTimer = setTimeout(poll, RECONNECT_MS); return; }
   // Reachable again. Without any deck yet, an HTTP error keeps retrying (its message is toasted).
-  if (r.status === 401 || applyDeck(r) || loaded) stopPoll();
+  if (r.status === 401 || applyDeck(r) || loaded) { stopPoll(); liveConnect(); }
   else pollTimer = setTimeout(poll, RECONNECT_MS);
 }
 
@@ -135,7 +226,7 @@ function validDeck(d) {
   return d && typeof d.columns === 'number' && d.columns >= 1 && (d.error == null || str(d.error)) && str(d.rev) &&
     Array.isArray(d.buttons) && d.buttons.every(function (b) {
       return b !== null && typeof b === 'object' && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
-        typeof b.repeat === 'boolean' && (b.color === null || str(b.color));
+        typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind));
     });
 }
 
@@ -152,11 +243,17 @@ function render(d) {
   setBanner(d.error);
   columns = d.columns;
   buttonCount = d.buttons.length;
+  kinds = d.buttons.map(function (b) { return b.kind; });
   grid.textContent = '';
-  d.buttons.forEach(function (b) { grid.appendChild(makeKey(b)); });
+  d.buttons.forEach(function (b) {
+    var el = b.kind === 'volume' ? makeSlider(b) : makeKey(b);
+    grid.appendChild(el);
+    paintKey(el);
+  });
   empty.hidden = buttonCount > 0;
   show('deck');
   layout();
+  liveConnect(); // the PC just answered, so a pending reconnect need not wait out its backoff
 }
 
 function setBanner(err) {
@@ -166,23 +263,36 @@ function setBanner(err) {
   if (was !== bar.hidden) layout(); // the bar changes the height left for the grid
 }
 
+function span(parent, cls, text) {
+  var el = document.createElement('span');
+  el.className = cls;
+  if (text != null) el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+
+// Accent, icon and label, shared by keys and the slider.
+function face(el, b) {
+  el.kind = b.kind;
+  el.label = b.label;
+  if (b.color) el.style.setProperty('--accent', b.color);
+  // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
+  if (b.icon) span(el, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon).setAttribute('aria-hidden', 'true');
+  span(el, 'label', b.label);
+}
+
 function makeKey(b) {
   var btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'key';
-  if (b.color) btn.style.setProperty('--accent', b.color);
-  if (b.icon) {
-    var icon = document.createElement('span');
-    // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
-    icon.className = /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text';
-    icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = b.icon;
-    btn.appendChild(icon);
+  face(btn, b);
+  if (b.kind === 'mute') span(btn, 'dot').setAttribute('aria-hidden', 'true');
+  if (b.kind === 'volume_up' || b.kind === 'volume_down') {
+    btn.classList.add('has-level');
+    btn.level = span(btn, 'level');
+    btn.level.setAttribute('aria-hidden', 'true');
+    span(btn.level, 'level-fill');
   }
-  var label = document.createElement('span');
-  label.className = 'label';
-  label.textContent = b.label;
-  btn.appendChild(label);
 
   btn.addEventListener('pointerdown', function (e) {
     if (e.button > 0) return;
@@ -245,6 +355,152 @@ async function tick(g, hold) {
   if (await press(g.btn, g.b.id, hold) === false && gesture === g) stopHold();
 }
 
+// The volume slider: a full-row key whose value follows the finger's x position.
+// Record: its own value, shown instead of the live one while it is being set (null = live).
+function makeSlider(b) {
+  var el = document.createElement('div');
+  el.className = 'key slider';
+  el.tabIndex = 0;
+  el.setAttribute('role', 'slider');
+  el.setAttribute('aria-label', b.label);
+  el.setAttribute('aria-valuemin', '0');
+  el.setAttribute('aria-valuemax', '100');
+  var sl = el.sl = { el: el, id: b.id, value: null, release: false };
+  sl.fill = span(el, 'fill');
+  sl.fill.setAttribute('aria-hidden', 'true');
+  face(el, b);
+  sl.pct = span(el, 'pct');
+  sl.pct.setAttribute('aria-hidden', 'true');
+
+  // Nothing is sent yet: the touch becomes a drag, a tap or a scroll (see the window listeners).
+  el.addEventListener('pointerdown', function (e) {
+    if (e.button > 0 || drag) return;
+    try { el.setPointerCapture(e.pointerId); } catch (x) { /* window listeners still see the moves */ }
+    // Like a tap, it keeps the session and deck it was touched on.
+    drag = { sl: sl, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, axis: null, sid: session, rev: rev, halt: null };
+    el.classList.add('is-down');
+  });
+  el.addEventListener('keydown', function (e) {
+    var d = { ArrowRight: STEP, ArrowUp: STEP, ArrowLeft: -STEP, ArrowDown: -STEP }[e.key];
+    if (!d || drag) return;
+    e.preventDefault();
+    var cur = shown(sl);
+    if (cur == null) return; // no live value yet: a step from a guess would set a random volume
+    slideTo({ sl: sl, sid: session, rev: rev, halt: null }, Math.max(0, Math.min(100, cur + d)));
+  });
+  return el;
+}
+
+function valueAt(el, e) {
+  var r = el.getBoundingClientRect();
+  return Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
+}
+
+function shown(sl) { return sl.value !== null ? sl.value : liveState && liveState.volume; }
+
+function paintSlider(sl) {
+  var v = shown(sl);
+  sl.fill.hidden = v == null;
+  sl.fill.style.width = v + '%';
+  sl.pct.textContent = v == null ? '–' : v + '%';
+  if (v == null) sl.el.removeAttribute('aria-valuenow'); else sl.el.setAttribute('aria-valuenow', v);
+  sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : v + '%');
+}
+
+// This slider is being dragged, or a value of its own waits or is on the wire.
+function busy(sl) {
+  return (drag !== null && drag.sl === sl) || (out.want !== null && out.want.g.sl === sl) || (out.cur !== null && out.cur.sl === sl);
+}
+
+function dragging(e) { return drag !== null && e.pointerId === drag.pointerId; }
+
+// The first DRAG_PX of movement decide: mostly horizontal drags the slider, anything else is left to scrolling.
+window.addEventListener('pointermove', function (e) {
+  if (!dragging(e)) return;
+  if (!drag.axis) {
+    var dx = Math.abs(e.clientX - drag.x0), dy = Math.abs(e.clientY - drag.y0);
+    if (Math.max(dx, dy) < DRAG_PX) return;
+    drag.axis = dx > dy ? 'x' : 'y';
+    if (drag.axis === 'y') drag.sl.el.classList.remove('is-down');
+  }
+  if (drag.axis === 'x' && drag.sl.el.isConnected) slideTo(drag, valueAt(drag.sl.el, e));
+});
+window.addEventListener('pointerup', function (e) {
+  if (!dragging(e)) return;
+  // A tap jumps to the finger; a drag ends exactly where the finger lifted.
+  if (drag.axis !== 'y' && drag.sl.el.isConnected) slideTo(drag, valueAt(drag.sl.el, e));
+  endDrag();
+});
+window.addEventListener('pointercancel', function (e) { if (dragging(e)) endDrag(); });
+
+// Release: the last value always goes out (unless sending was halted), then the live value takes over again.
+function endDrag() {
+  var g = drag;
+  if (!g) return;
+  drag = null;
+  g.sl.el.classList.remove('is-down');
+  if (g.halt === 'deck') { toast('Deck changed – tap again'); loadDeck(); }
+  pump();
+}
+
+// g: the drag or key press that set the value.
+function slideTo(g, v) {
+  g.sl.value = v;
+  paintSlider(g.sl);
+  if (g.halt) return;
+  clearTimeout(out.expire);
+  out.want = { g: g, v: v }; // replaces a value still waiting to go out
+  pump();
+}
+
+// Slider values bypass the tap queue: one request at a time, the newest value waits,
+// at most one send per SLIDE_MS while dragging, none after a failure until release.
+async function pump() {
+  clearTimeout(out.timer);
+  if (out.cur) return;
+  var w = out.want;
+  if (w === null) {
+    repaint(); // nothing left to send: sliders that are done may show live again
+    // The PC pushes no change when the volume ends where it was (e.g. rounding), so the sent value must not stay forever.
+    if (!drag) {
+      clearTimeout(out.expire);
+      out.expire = setTimeout(function () {
+        Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
+        repaint();
+      }, OPTIMISTIC_MS);
+    }
+    return;
+  }
+  var wait = out.last + SLIDE_MS - Date.now();
+  if (w.g === drag && wait > 0) { out.timer = setTimeout(pump, wait); return; }
+  out.want = null;
+  var sl = w.g.sl;
+  if (w.g.sid !== session || pollTimer) { sl.release = true; pump(); return; } // unpaired or offline meanwhile
+  out.cur = w.g;
+  out.last = Date.now();
+  sl.release = false; // live news from before this send may predate it
+  var r = await api('POST', '/api/press', { id: sl.id, value: w.v }, w.g.rev);
+  out.cur = null;
+  if (!stale(r) && (r.net || r.status !== 200)) {
+    sl.release = true; // the value did not (surely) take: show live again
+    if (r.net || r.status === 409) {
+      // The PC or the deck is gone: everything queued is void, and the finger still down waits for release.
+      out.want = null;
+      if (drag) drag.halt = r.status === 409 ? 'deck' : 'stop';
+      if (r.timeout) { flash(sl.el, false); toast('No answer from the PC – the volume may still have changed'); }
+      else if (r.net) goOffline();
+      else if (!drag) { toast('Deck changed – tap again'); loadDeck(); }
+    } else {
+      // Only this gesture failed: drop its own work, a newer gesture keeps going.
+      if (out.want !== null && out.want.g === w.g) out.want = null;
+      if (drag === w.g) drag.halt = 'stop';
+      flash(sl.el, false);
+      toast(r.data.error || 'Request failed (HTTP ' + r.status + ')');
+    }
+  }
+  pump();
+}
+
 // Resolves true when the PC ran the action, false on failure, null when skipped or stale.
 // Taps queue in order and keep the deck revision they were made on (a changed deck answers 409);
 // hold ticks skip while anything is queued and retry next tick.
@@ -301,11 +557,18 @@ function layout() {
   var width = grid.clientWidth;
   var cols = Math.max(1, Math.min(columns, Math.floor((width + gap) / (MIN_KEY_W + gap))));
   var min = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--key-min')) || 96;
-  var rows = Math.ceil(buttonCount / cols);
+  // A slider takes a row of its own; keys before it leave their row short (sparse auto-placement).
+  var rows = 0, pos = cols;
+  kinds.forEach(function (k) {
+    if (k === 'volume') { rows++; pos = cols; return; }
+    if (pos === cols) { rows++; pos = 0; }
+    pos++;
+  });
   var availH = deck.clientHeight - parseFloat(ds.paddingTop) - parseFloat(ds.paddingBottom);
   var colW = (width - gap * (cols - 1)) / cols;
   var rowH = Math.max(min, Math.min(Math.floor(colW * KEY_ASPECT), Math.floor((availH - gap * (rows - 1)) / rows)));
-  grid.style.setProperty('--cols', Math.min(cols, buttonCount));
+  // A slider spans every track, so with one the grid keeps all columns even when there are few keys.
+  grid.style.setProperty('--cols', kinds.indexOf('volume') >= 0 ? cols : Math.min(cols, buttonCount));
   grid.style.setProperty('--col', colW + 'px');
   grid.style.setProperty('--row', rowH + 'px');
   grid.style.setProperty('--icon', Math.round(Math.max(22, Math.min(72, Math.min(rowH * 0.34, colW * 0.42)))) + 'px');
@@ -341,10 +604,10 @@ codeInput.addEventListener('input', function () {
   if (digits.length === 6 && !pairGo.disabled) submitPair();
 });
 
-window.addEventListener('blur', endGesture);
+window.addEventListener('blur', function () { endGesture(); endDrag(); });
 window.addEventListener('resize', layout);
 document.addEventListener('visibilitychange', function () {
-  if (document.hidden) endGesture();
+  if (document.hidden) { endGesture(); endDrag(); }
   else if (token && !pollTimer) loadDeck();
 });
 document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
