@@ -91,6 +91,7 @@ function liveConnect() {
   ws.onclose = function (e) {
     if (live !== ws) return;
     live = null;
+    livePending = null; // a deck refresh during the outage must not apply a stale switch
     setLive(null);
     if (e.code === 4001) unpair(); else liveRetry();
   };
@@ -106,6 +107,7 @@ function liveClose() {
   liveTimer = 0;
   liveDelay = LIVE_MIN_MS;
   var ws = live;
+  livePending = null;
   live = null; // before close(): its close event must not act
   if (ws) ws.close();
   setLive(null);
@@ -292,7 +294,10 @@ function showPage(i, manual) {
   var p = pages[i], dir = i - current;
   if (dir) swipe = null; // a swipe candidate belongs to the page it started on
   current = i;
-  if (manual && autoPage !== null) returnPage = autoPage = null;
+  if (manual) {
+    livePending = null; // the user's choice outranks a switch still waiting for its page
+    if (autoPage !== null) returnPage = autoPage = null;
+  }
   columns = p.columns;
   buttonCount = p.buttons.length;
   kinds = p.buttons.map(function (b) { return b.kind; });
@@ -710,9 +715,9 @@ codeInput.addEventListener('input', function () {
 
 // Swipe: a mostly horizontal move of SWIPE_PX anywhere on the deck (not from a slider) flips one page.
 deck.addEventListener('pointerdown', function (e) {
-  if (e.isPrimary) swipe = null; // a lost pointerup must not lock swiping
+  if (e.isPrimary && swipe && swipe.pointerType === e.pointerType) swipe = null; // a lost pointerup must not lock swiping
   if (pages.length < 2 || e.button > 0 || swipe || e.target.closest('.slider')) return;
-  swipe = { pointerId: e.pointerId, x0: e.clientX, y0: e.clientY };
+  swipe = { pointerId: e.pointerId, pointerType: e.pointerType, x0: e.clientX, y0: e.clientY };
 });
 window.addEventListener('pointermove', function (e) {
   if (!swipe || swipe.pointerId !== e.pointerId) return;
