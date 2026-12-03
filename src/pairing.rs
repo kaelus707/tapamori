@@ -1,0 +1,240 @@
+//! Pairing code, device tokens, brute-force lockout and the state file.
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct State {
+    pub code: String,
+    pub tokens: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum PairResult {
+    Ok(String),
+    WrongCode,
+    Locked { retry_after_secs: u64 },
+}
+
+pub struct Pairing {
+    state: State,
+    path: PathBuf,
+    failures: u32,
+    round: u32,
+    locked_until: Option<Instant>,
+}
+
+const MAX_FAILURES: u32 = 5;
+
+fn new_state() -> State {
+    State { code: format!("{:06}", rand::random_range(0..1_000_000u32)), tokens: Vec::new() }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+fn write_state(path: &Path, state: &State) -> std::io::Result<()> {
+    // Write to a temp file and rename so a crash never leaves a half-written state.
+    let tmp = with_suffix(path, ".tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(state)?)?;
+    std::fs::rename(&tmp, path)
+}
+
+impl Pairing {
+    fn fresh(path: &Path, state: State) -> Pairing {
+        Pairing { state, path: path.to_path_buf(), failures: 0, round: 0, locked_until: None }
+    }
+
+    pub fn load_or_create(path: &Path) -> std::io::Result<(Pairing, Option<String>)> {
+        let mut warning = None;
+        match std::fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice::<State>(&bytes) {
+                Ok(state) => return Ok((Pairing::fresh(path, state), None)),
+                Err(_) => {
+                    std::fs::rename(path, with_suffix(path, ".broken"))?;
+                    warning = Some("tapamori-state.json was unreadable and was moved to tapamori-state.json.broken; all devices must pair again".to_string());
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let state = new_state();
+        write_state(path, &state)?;
+        Ok((Pairing::fresh(path, state), warning))
+    }
+
+    pub fn code(&self) -> &str {
+        &self.state.code
+    }
+
+    /// If persisting the new token fails, no token is handed out and the attempt
+    /// is reported as `WrongCode` (not counted as a failure).
+    pub fn try_pair(&mut self, code: &str, now: Instant) -> PairResult {
+        if let Some(until) = self.locked_until {
+            if now < until {
+                let rem = until - now;
+                let secs = rem.as_secs() + u64::from(rem.subsec_nanos() > 0);
+                return PairResult::Locked { retry_after_secs: secs };
+            }
+            self.locked_until = None;
+        }
+        if code != self.state.code {
+            self.failures += 1;
+            if self.failures >= MAX_FAILURES {
+                let secs = (60u64 << self.round.min(10)).min(3600);
+                self.locked_until = Some(now + std::time::Duration::from_secs(secs));
+                self.round += 1;
+                self.failures = 0;
+            }
+            return PairResult::WrongCode;
+        }
+        let token: String = rand::random::<[u8; 32]>().iter().map(|b| format!("{b:02x}")).collect();
+        self.state.tokens.push(token.clone());
+        if let Err(e) = write_state(&self.path, &self.state) {
+            eprintln!("could not save pairing state: {e}");
+            self.state.tokens.pop();
+            return PairResult::WrongCode;
+        }
+        self.failures = 0;
+        self.round = 0;
+        PairResult::Ok(token)
+    }
+
+    pub fn is_valid(&self, token: &str) -> bool {
+        self.state.tokens.iter().any(|t| t == token)
+    }
+
+    pub fn new_code(&mut self) -> std::io::Result<()> {
+        let state = new_state();
+        write_state(&self.path, &state)?;
+        self.state = state;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn tmp() -> PathBuf {
+        std::env::temp_dir().join(format!("tapamori-test-{}", rand::random::<u64>()))
+    }
+
+    fn load(p: &Path) -> Pairing {
+        Pairing::load_or_create(p).unwrap().0
+    }
+
+    #[test]
+    fn creates_state_with_six_digit_code() {
+        let p = tmp();
+        let pairing = load(&p);
+        assert_eq!(pairing.code().len(), 6);
+        assert!(pairing.code().chars().all(|c| c.is_ascii_digit()));
+        assert!(p.exists());
+    }
+
+    #[test]
+    fn code_is_stable_across_reload() {
+        let p = tmp();
+        let a = load(&p).code().to_string();
+        assert_eq!(load(&p).code(), a);
+    }
+
+    #[test]
+    fn right_code_gives_64_hex_token_and_persists() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let code = pairing.code().to_string();
+        let PairResult::Ok(t) = pairing.try_pair(&code, Instant::now()) else {
+            panic!("expected Ok")
+        };
+        assert_eq!(t.len(), 64);
+        assert!(t.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        assert!(pairing.is_valid(&t));
+        assert!(load(&p).is_valid(&t));
+    }
+
+    #[test]
+    fn wrong_code_rejected() {
+        let mut pairing = load(&tmp());
+        assert_eq!(pairing.try_pair("xxxxxx", Instant::now()), PairResult::WrongCode);
+    }
+
+    #[test]
+    fn lockout_after_five_and_doubles() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let mut now = Instant::now();
+        let mut wait = 60;
+        for _ in 0..8 {
+            for _ in 0..5 {
+                assert_eq!(pairing.try_pair("xxxxxx", now), PairResult::WrongCode);
+            }
+            assert_eq!(pairing.try_pair(&code, now), PairResult::Locked { retry_after_secs: wait });
+            now += Duration::from_secs(wait + 1);
+            wait = (wait * 2).min(3600);
+        }
+        assert_eq!(wait, 3600);
+    }
+
+    #[test]
+    fn correct_code_during_lock_is_rejected() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let now = Instant::now();
+        for _ in 0..5 {
+            pairing.try_pair("xxxxxx", now);
+        }
+        let r = pairing.try_pair(&code, now + Duration::from_secs(10));
+        assert_eq!(r, PairResult::Locked { retry_after_secs: 50 });
+    }
+
+    #[test]
+    fn success_resets_counter() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let now = Instant::now();
+        for _ in 0..4 {
+            pairing.try_pair("xxxxxx", now);
+        }
+        assert!(matches!(pairing.try_pair(&code, now), PairResult::Ok(_)));
+        for _ in 0..4 {
+            assert_eq!(pairing.try_pair("xxxxxx", now), PairResult::WrongCode);
+        }
+        assert!(matches!(pairing.try_pair(&code, now), PairResult::Ok(_)));
+    }
+
+    #[test]
+    fn new_code_unpairs_all() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let now = Instant::now();
+        let code = pairing.code().to_string();
+        let PairResult::Ok(t1) = pairing.try_pair(&code, now) else { panic!() };
+        let PairResult::Ok(t2) = pairing.try_pair(&code, now) else { panic!() };
+        while pairing.code() == code {
+            pairing.new_code().unwrap();
+        }
+        assert!(!pairing.is_valid(&t1) && !pairing.is_valid(&t2));
+        let reloaded = load(&p);
+        assert!(!reloaded.is_valid(&t1) && !reloaded.is_valid(&t2));
+        assert_eq!(reloaded.code(), pairing.code());
+    }
+
+    #[test]
+    fn corrupt_state_is_moved_aside() {
+        let p = tmp();
+        std::fs::write(&p, "not json").unwrap();
+        let (pairing, warning) = Pairing::load_or_create(&p).unwrap();
+        assert!(warning.is_some());
+        let mut broken = p.clone().into_os_string();
+        broken.push(".broken");
+        assert!(Path::new(&broken).exists());
+        assert_eq!(pairing.code().len(), 6);
+        assert_eq!(load(&p).code(), pairing.code());
+    }
+}
