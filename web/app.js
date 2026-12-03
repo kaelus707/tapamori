@@ -510,7 +510,7 @@ function makeKey(b) {
   btn.keyId = b.id;
   btn.runKey = rev + ' ' + b.id;
   face(btn, b);
-  if (b.kind === 'multi' && running[btn.runKey]) btn.classList.add('is-running');
+  if (b.kind === 'multi' && pendingMacro === btn.runKey) btn.classList.add('is-running');
   if (b.kind === 'mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
@@ -745,9 +745,9 @@ function press(btn, id, hold) {
   if (hold && inflight) return Promise.resolve(null);
   var tap = { sid: session, gen: pressGen, rev: rev, key: rev + ' ' + id };
   if (btn.kind === 'multi') {
-    // The PC runs one macro at a time: a second tap of this key would only earn a 429.
-    if (running[tap.key]) { toast('Macro is still running'); return Promise.resolve(null); }
-    running[tap.key] = true;
+    // The PC runs one macro at a time: any macro tap meanwhile would only earn a 429, or run twice once queued.
+    if (pendingMacro) { toast('Macro is still running'); return Promise.resolve(null); }
+    pendingMacro = tap.key;
     btn.classList.add('is-running');
   }
   inflight++;
@@ -756,13 +756,13 @@ function press(btn, id, hold) {
   return p;
 }
 
-// Keys of kind multi whose press this device has queued or sent, by "rev id": after a redraw
-// with a new rev the same id may be another macro, which must not inherit the pending state. Not persisted.
-var running = {};
+// The macro press this device has queued or sent, as "rev id", or null. Only that rev's key pulses:
+// after a redraw with a new rev the same id may be another macro. Not persisted.
+var pendingMacro = null;
 
 function endRunning(btn, key) {
   if (btn.kind !== 'multi') return;
-  delete running[key];
+  if (pendingMacro === key) pendingMacro = null;
   btn.classList.remove('is-running');
   // The deck may have been redrawn since the tap: the key on screen is another element now.
   Array.prototype.forEach.call(grid.children, function (el) { if (el.runKey === key) el.classList.remove('is-running'); });
@@ -781,7 +781,10 @@ async function send(btn, id, tap) {
   // The action may still be running, so later taps must not overtake it: drop the queue.
   if (r.timeout) { pressGen++; stopHold(); flash(btn, false); toast('No answer from the PC – the action may still have run'); return false; }
   if (r.net) { goOffline(); return false; }
-  if (r.status === 409) { toast('Deck changed – tap again'); loadDeck(); return false; }
+  // A macro stopped part way: earlier steps ran, so no "tap again"; show which step failed.
+  var stopped = r.status === 409 && typeof r.data.error === 'string' && r.data.error.indexOf('Step ') === 0;
+  if (r.status === 409 && !stopped) { toast('Deck changed – tap again'); loadDeck(); return false; }
+  if (stopped) heartbeat(); // redraws only if the deck changed, so the red flash usually stays
   var ok = r.status === 200;
   flash(btn, ok);
   if (!ok) toast(r.data.error || 'Request failed (HTTP ' + r.status + ')');

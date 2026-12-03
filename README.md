@@ -178,7 +178,7 @@ text = "We are live!\n"
 Notes:
 - Text, like hotkeys, does not reach windows that run as administrator.
 - Some games and remote-desktop windows ignore Unicode input, so typed text may not arrive there.
-- Only one macro runs at a time. A second press, from any device, is rejected with "A macro is still running". On the iPad that button also ignores further taps while its macro runs, and its edge pulses.
+- Only one macro runs at a time. A second press, from any device, is rejected with "A macro is still running". On the iPad, while a macro press is still waiting or running, every macro key ignores taps, and the pressed key's edge pulses. If `[obs]` or `[adguard]` change while a macro runs, its next OBS or AdGuard step stops it with "The configuration changed; the macro stopped".
 - A macro has 20 seconds in total. Each step runs within the time that is left. A step still running at 20 seconds is cut off, and the macro ends with "The macro took too long" and frees the lock. A blocking step, such as a slow program launch, may still finish in the background afterwards.
 - Closing or reloading the iPad page does not stop a running macro.
 
