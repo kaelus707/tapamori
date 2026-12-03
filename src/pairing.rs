@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct State {
     pub code: String,
     pub tokens: Vec<String>,
@@ -15,7 +15,7 @@ pub struct State {
     pub devices: Vec<Device>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Device {
     pub id: String,
     pub token: String,
@@ -40,12 +40,46 @@ pub enum Change {
     SaveFailed(String),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub enum PairResult {
     Ok(String),
     WrongCode,
     SaveFailed(String),
     Locked { retry_after_secs: u64 },
+}
+
+// Tokens never appear in Debug output.
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("code", &self.code)
+            .field("tokens", &vec!["<redacted>"; self.tokens.len()])
+            .field("devices", &self.devices)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Device")
+            .field("id", &self.id)
+            .field("token", &"<redacted>")
+            .field("label", &self.label)
+            .field("paired_at", &self.paired_at)
+            .field("last_seen", &self.last_seen)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for PairResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ok(_) => f.debug_tuple("Ok").field(&"<redacted>").finish(),
+            Self::WrongCode => f.write_str("WrongCode"),
+            Self::SaveFailed(e) => f.debug_tuple("SaveFailed").field(e).finish(),
+            Self::Locked { retry_after_secs } => f.debug_struct("Locked").field("retry_after_secs", retry_after_secs).finish(),
+        }
+    }
 }
 
 pub struct Pairing {
@@ -391,6 +425,18 @@ mod tests {
 
     fn load(p: &Path) -> Pairing {
         Pairing::load_or_create(p).unwrap().0
+    }
+
+    #[test]
+    fn debug_output_never_shows_tokens() {
+        let token = "ab".repeat(32);
+        let device = Device { id: "1111111111111111".into(), token: token.clone(), label: "iPad".into(), paired_at: None, last_seen: None };
+        let state = State { code: "123456".into(), tokens: vec![token.clone()], devices: vec![device.clone()] };
+        for out in [format!("{device:?}"), format!("{state:?}"), format!("{:?}", PairResult::Ok(token.clone()))] {
+            assert!(!out.contains(&token), "{out}");
+            assert!(out.contains("<redacted>"));
+        }
+        assert!(format!("{state:?}").contains("iPad"));
     }
 
     #[test]
