@@ -27,8 +27,9 @@
   Keys fill the screen when the rows fit, otherwise keep a 96px floor and
   scroll vertically. Radius 18px (14px on phones).
 
-  Motion: one moment. Press = key sinks (scale .965) and its face takes an
-  accent wash within 60ms; release resolves to ok green (700ms) or error red
+  Motion: one moment. Press = the key brightens and its face takes an accent
+  wash within 60ms (never a transform: the layout rect must stay the hit area
+  for the release-inside check); release resolves to ok green (700ms) or error red
   (1400ms) and fades out over 400ms. Toast slides up 8px. Reduced motion keeps
   the color states and drops movement.
 */
@@ -134,7 +135,6 @@ body {
   cursor: pointer;
   touch-action: manipulation;
   isolation: isolate;
-  transition: transform .18s cubic-bezier(.2, .8, .2, 1);
 }
 /* Edge and wash are layers so any #rgb/#rrggbb accent gets alpha without color-mix (old iPadOS). */
 .key::before, .key::after {
@@ -150,7 +150,7 @@ body {
 .key::after { background: var(--state); opacity: 0; }
 
 @media (hover: hover) { .key:hover::before { opacity: .8; } }
-.key.is-down { transform: scale(.965); transition-duration: .06s; }
+.key.is-down { filter: brightness(1.25); }
 .key.is-down::before { opacity: 1; transition-duration: .06s; }
 .key.is-down::after { opacity: .2; transition-duration: .06s; }
 .key.is-ok { --state: var(--ok); }
@@ -289,7 +289,6 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .key, .key.is-down { transition: none; transform: none; }
   .toast, .toast.is-shown { transform: translate(-50%, 0); }
   .pulse { animation: none; }
 }

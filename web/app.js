@@ -13,7 +13,7 @@ var offline = $('offline'), toastEl = $('toast');
 
 var token = localStorage.getItem(TOKEN_KEY);
 var session = 0;      // bumped on every token change; replies to an older session are ignored
-var gesture = null;   // the one tracked pointer: { pointerId, btn, b, rect, live, timer }
+var gesture = null;   // the one tracked pointer, owned until its up/cancel: { pointerId, btn, b, live, timer }
 var inflight = 0;     // press requests pending; while > 0 no other press or repeat tick is sent
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
@@ -33,8 +33,8 @@ function setToken(t) {
   stopPoll(); // a token change means the PC just answered
 }
 
-// Never throws. Returns { net: true } on a transport failure, else { status, data }.
-// `stale` is true when the session changed while the request ran; callers then ignore the reply entirely.
+// Never throws. Returns { net: true } on a transport failure, else { status, data }; both carry the
+// session and token they were sent with, so handlers can check stale(r) right before any side effect.
 async function api(method, path, body) {
   var sid = session, sent = token;
   var headers = {};
@@ -44,17 +44,19 @@ async function api(method, path, body) {
   try {
     res = await fetch(path, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
   } catch (e) {
-    return { net: true, stale: sid !== session };
+    return { net: true, sid: sid, tok: sent };
   }
   var data = {};
   try { data = await res.json(); } catch (e) { /* non-JSON body */ }
-  if (sid !== session) return { stale: true };
-  if (res.status === 401 && path !== '/api/pair' && sent) { unpair(); return { stale: true }; }
-  return { status: res.status, data: data || {} };
+  var r = { status: res.status, data: data || {}, sid: sid, tok: sent };
+  if (!stale(r) && res.status === 401 && path !== '/api/pair' && sent) unpair(); // bumps the session: r is stale now
+  return r;
 }
 
+function stale(r) { return r.sid !== session || r.tok !== token; }
+
 function goOffline() {
-  endGesture();
+  stopHold();
   if (pollTimer) return;
   offline.hidden = false;
   pollTimer = setTimeout(poll, RECONNECT_MS);
@@ -67,9 +69,8 @@ function stopPoll() {
 }
 
 async function poll() {
-  var sid = session;
   var r = await api('GET', '/api/deck');
-  if (r.stale || sid !== session) return; // cancelled meanwhile; whoever cancelled owns the state now
+  if (stale(r)) return; // cancelled meanwhile; whoever cancelled owns the state now
   if (r.net) { pollTimer = setTimeout(poll, RECONNECT_MS); return; }
   // Reachable again. Without any deck yet, an HTTP error keeps retrying (its message is toasted).
   if (r.status === 401 || applyDeck(r) || loaded) stopPoll();
@@ -78,7 +79,7 @@ async function poll() {
 
 async function loadDeck() {
   var r = await api('GET', '/api/deck');
-  if (r.stale) return;
+  if (stale(r)) return;
   if (r.net) { goOffline(); return; }
   if (!applyDeck(r) && !loaded) goOffline(); // nothing to show yet: keep retrying
 }
@@ -94,19 +95,19 @@ function validDeck(d) {
   var str = function (v) { return typeof v === 'string'; };
   return d && typeof d.columns === 'number' && d.columns >= 1 && (d.error == null || str(d.error)) &&
     Array.isArray(d.buttons) && d.buttons.every(function (b) {
-      return b !== null && typeof b === 'object' && typeof b.id === 'number' && str(b.label) && str(b.icon) &&
+      return b !== null && typeof b === 'object' && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
         typeof b.repeat === 'boolean' && (b.color === null || str(b.color));
     });
 }
 
 function unpair() {
-  endGesture();
+  stopHold();
   setToken(null);
   show('pair');
 }
 
 function render(d) {
-  endGesture(); // the key a running repeat belongs to is about to be replaced
+  stopHold(); // its key is about to be replaced; the finger stays owned until its up/cancel reaches window
   loaded = true;
   bar.textContent = d.error || '';
   bar.hidden = !d.error;
@@ -140,8 +141,7 @@ function makeKey(b) {
   btn.addEventListener('pointerdown', function (e) {
     if (e.button > 0 || gesture) return; // while any tracked pointer is down, no new gesture starts
     lastDown = Date.now();
-    // Measured before .is-down scales the key, so bounds checks use the real footprint.
-    var g = gesture = { pointerId: e.pointerId, btn: btn, b: b, rect: btn.getBoundingClientRect(), live: true, timer: 0 };
+    var g = gesture = { pointerId: e.pointerId, btn: btn, b: b, live: true, timer: 0 };
     btn.classList.add('is-down');
     if (b.repeat) {
       tick(g);
@@ -159,17 +159,19 @@ function makeKey(b) {
 
 function tracks(e) { return gesture !== null && gesture.pointerId === e.pointerId; }
 
-function inside(rect, e) {
+// Keys are never transformed, so the current layout rect is the hit area.
+function inside(btn, e) {
+  var rect = btn.getBoundingClientRect();
   return e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
 }
 
 // Touch pointers are implicitly captured, so leaving the key shows up only as moves outside its rect.
 window.addEventListener('pointermove', function (e) {
-  if (tracks(e) && gesture.live && !inside(gesture.rect, e)) stopHold();
+  if (tracks(e) && gesture.live && !inside(gesture.btn, e)) stopHold();
 });
 window.addEventListener('pointerup', function (e) {
   if (!tracks(e)) return;
-  var g = gesture, tap = g.live && !g.b.repeat && inside(g.rect, e);
+  var g = gesture, tap = g.live && !g.b.repeat && inside(g.btn, e);
   endGesture();
   // Taps fire on release, only if the touch never left the key and was not cancelled (e.g. by a scroll).
   if (tap) press(g.btn, g.b.id);
@@ -200,7 +202,7 @@ async function press(btn, id) {
   inflight++;
   var r = await api('POST', '/api/press', { id: id });
   inflight--;
-  if (r.stale) return null;
+  if (stale(r)) return null;
   if (r.net) { goOffline(); return false; }
   var ok = r.status === 200;
   flash(btn, ok);
@@ -246,9 +248,9 @@ async function submitPair() {
   pairGo.disabled = true;
   var r = await api('POST', '/api/pair', { code: code });
   pairGo.disabled = false;
-  if (r.stale) return;
+  if (stale(r)) return;
   if (r.net) { goOffline(); return; }
-  if (r.status === 200 && typeof r.data.token === 'string') {
+  if (r.status === 200 && /^[0-9a-f]{64}$/.test(r.data.token)) {
     setToken(r.data.token);
     codeInput.value = '';
     pairMsg.textContent = '';
@@ -257,6 +259,7 @@ async function submitPair() {
     return;
   }
   if (r.status === 401) pairMsg.textContent = 'Wrong code';
+  else if (r.status === 200) pairMsg.textContent = 'Pairing failed: unexpected reply from the PC';
   else if (r.status === 429) pairMsg.textContent = 'Too many attempts. Try again in ' + r.data.retry_after + ' s.';
   else pairMsg.textContent = r.data.error || 'Pairing failed (HTTP ' + r.status + ')';
   codeInput.select();
