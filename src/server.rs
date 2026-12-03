@@ -19,6 +19,7 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -680,45 +681,32 @@ fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
     addr.ip().is_loopback() && host_ok
 }
 
-/// Local connect page with the pairing code: only for this PC.
+/// Connect page: only for this PC, never cached, never framed. It holds no code and no address;
+/// it fetches them from `/api/editor/connect` with the secret the tray puts in the URL fragment.
 async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
-    let port = st.port;
-    if !local_request(port, &addr, &headers) {
+    if !local_request(st.port, &addr, &headers) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let code = st.pairing.lock().unwrap().code().to_owned();
-    let html = connect_page(&lan_urls(port), &code);
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], html).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        ],
+        include_bytes!("../web/connect.html"),
+    )
+        .into_response()
 }
 
-/// The connect page; pure so tests do not depend on the machine having a LAN address.
-fn connect_page(urls: &[String], code: &str) -> String {
-    let address = match urls.first() {
-        Some(first) => format!(
-            "<div class=\"qr\">{}</div><ul>{}</ul><ol><li>Scan with the iPad camera, then enter the code</li><li>iPad and PC must be on the same network</li></ol>",
-            qr_svg(first),
-            urls.iter().map(|u| format!("<li>{u}</li>")).collect::<String>()
-        ),
-        None => "<p class=\"warn\">No network found. Connect this PC to your local network.</p>".to_owned(),
-    };
-    format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tapamori: connect</title><style>
-:root {{ color-scheme: dark; }}
-body {{ margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0b0c0e; color: #e8eaed; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }}
-main {{ width: 100%; max-width: 360px; padding: 32px 16px; text-align: center; }}
-h1 {{ margin: 0; font-size: 20px; font-weight: 600; }}
-.ver {{ color: #9aa0a8; font-size: 13px; }}
-.qr {{ margin: 24px auto 16px; width: 240px; max-width: 100%; padding: 12px; background: #fff; border-radius: 14px; box-sizing: border-box; }}
-.qr svg {{ display: block; width: 100%; height: auto; }}
-ul {{ list-style: none; margin: 0 0 24px; padding: 0; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }}
-ul li:first-child {{ color: #7fb4ff; }}
-.label {{ color: #9aa0a8; font-size: 13px; margin: 0; }}
-.code {{ margin: 4px 0 24px; font-size: 48px; font-weight: 600; letter-spacing: .2em; font-variant-numeric: tabular-nums; }}
-ol {{ text-align: left; color: #9aa0a8; padding-left: 20px; margin: 0 0 24px; }}
-.warn {{ color: #ff5d5d; margin: 24px 0; }}
-</style></head><body><main><h1>Tapamori</h1><div class="ver">v{version}</div>{address}<p class="label">Pairing code</p><div class="code">{code}</div></main></body></html>"#,
-        version = env!("CARGO_PKG_VERSION"),
-    )
+async fn editor_connect(State(st): State<Shared>) -> Response {
+    let code = st.pairing.lock().unwrap().code().to_owned();
+    ([(header::CACHE_CONTROL, "no-store")], Json(connect_info(&lan_urls(st.port), &code))).into_response()
+}
+
+/// Pure so tests do not depend on the machine having a LAN address.
+fn connect_info(urls: &[String], code: &str) -> serde_json::Value {
+    let qr = urls.first().map(|first| format!("data:image/svg+xml;base64,{}", STANDARD.encode(qr_svg(first))));
+    json!({ "code": code, "urls": urls, "qr": qr, "version": env!("CARGO_PKG_VERSION") })
 }
 
 /// Constant time for equal lengths; the length itself is not secret.
@@ -965,6 +953,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/image", post(editor_upload_image).layer(DefaultBodyLimit::max(MAX_IMAGE_BYTES)))
         .route("/image/{name}", get(editor_get_image).delete(editor_delete_image))
         .route("/devices", get(editor_list_devices))
+        .route("/connect", get(editor_connect))
         .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
         .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND })
         .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
@@ -1468,14 +1457,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connect_serves_code_to_loopback() {
+    async fn connect_page_never_contains_the_code() {
         let f = fx();
         let port = f.state.port;
         let code = f.state.pairing.lock().unwrap().code().to_owned();
-        let (s, cache, body) = get_connect(&f.app, &format!("127.0.0.1:{port}")).await;
+        let req = Request::builder().uri("/connect").header("host", format!("127.0.0.1:{port}")).body(Body::empty()).unwrap();
+        let (s, _, h, body) = send(&f, LOCAL, req).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(cache.as_deref(), Some("no-store"));
-        assert!(body.contains(&code));
+        assert!(h["content-type"].to_str().unwrap().starts_with("text/html"));
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(h["content-security-policy"], "frame-ancestors 'none'");
+        assert!(!body.contains(&code));
+        assert!(body.contains("/api/editor/connect"));
         for host in [format!("LOCALHOST:{port}"), format!("[::1]:{port}")] {
             let (s, _, _) = get_connect(&f.app, &host).await;
             assert_eq!(s, StatusCode::OK, "{host}");
@@ -1498,23 +1491,59 @@ mod tests {
     }
 
     #[test]
-    fn connect_page_shows_qr_urls_and_code() {
+    fn connect_info_has_qr_urls_and_code() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
         let urls = ["http://192.168.2.112:7878".to_owned(), "http://10.0.0.5:7878".to_owned()];
-        let page = connect_page(&urls, "482913");
-        assert!(page.contains("<svg"));
-        assert!(page.contains(&urls[0]) && page.contains(&urls[1]));
-        assert!(page.contains("482913"));
-        assert!(page.contains("Scan with the iPad camera, then enter the code"));
-        assert!(page.contains("iPad and PC must be on the same network"));
-        assert!(page.contains(concat!("v", env!("CARGO_PKG_VERSION"))));
+        let info = connect_info(&urls, "482913");
+        assert_eq!(info["code"], "482913");
+        assert_eq!(info["urls"], json!(urls));
+        assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+        let qr = info["qr"].as_str().unwrap();
+        let svg = STANDARD.decode(qr.strip_prefix("data:image/svg+xml;base64,").expect(qr)).unwrap();
+        assert!(svg.starts_with(b"<svg"));
     }
 
     #[test]
-    fn connect_page_without_network_says_so() {
-        let page = connect_page(&[], "482913");
-        assert!(page.contains("No network found. Connect this PC to your local network."));
-        assert!(page.contains("482913"));
-        assert!(!page.contains("<svg"));
+    fn connect_info_without_network() {
+        let info = connect_info(&[], "482913");
+        assert_eq!(info["urls"], json!([]));
+        assert_eq!(info["qr"], Value::Null);
+        assert_eq!(info["code"], "482913");
+    }
+
+    #[tokio::test]
+    async fn connect_api_requires_editor_checks() {
+        let f = fx();
+        let port = f.state.port;
+        let uri = "/api/editor/connect";
+        let code = f.state.pairing.lock().unwrap().code().to_owned();
+        let secret = f.state.editor_secret.clone();
+        let flipped = format!("{}{}", &secret[..63], if secret.ends_with('0') { '1' } else { '0' });
+        let with = |name: &str, value: &str| {
+            let mut r = editor_req(&f, "GET", uri, None);
+            r.headers_mut().insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), value.parse().unwrap());
+            r
+        };
+        let mut no_secret = editor_req(&f, "GET", uri, None);
+        no_secret.headers_mut().remove("x-tapamori-editor");
+        let cases = [
+            ("no secret", LOCAL, no_secret),
+            ("wrong secret", LOCAL, with("x-tapamori-editor", &flipped)),
+            ("remote peer", REMOTE, editor_req(&f, "GET", uri, None)),
+            ("foreign host", LOCAL, with("host", &format!("evil.com:{port}"))),
+            ("options", LOCAL, editor_req(&f, "OPTIONS", uri, None)),
+        ];
+        for (name, peer, req) in cases {
+            let (s, _, _, body) = send(&f, peer, req).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{name}");
+            assert!(body.is_empty(), "{name}");
+        }
+        let (s, v, h, _) = send(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(v["code"], code);
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert!(v["urls"].is_array());
     }
 
     #[tokio::test]

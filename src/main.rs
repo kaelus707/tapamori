@@ -178,8 +178,14 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
             tray::error_box(&error);
         }
     };
-    let connect_url = format!("http://127.0.0.1:{port}/connect");
-    let open_connect = || open_url(&connect_url);
+    let connect = connect_url(port, &state.editor_secret);
+    let open_connect = || {
+        if !tray::open(&connect) {
+            // The secret is shown only in the local dialog, never logged.
+            logln!("[open] Could not open the connect page in the browser");
+            tray::error_box(&format!("Open this address in your browser: {connect}"));
+        }
+    };
     if !state.pairing.lock().unwrap().has_devices() {
         open_connect();
     }
@@ -289,6 +295,11 @@ fn editor_url(port: u16, secret: &str) -> String {
     format!("http://127.0.0.1:{port}/edit#{secret}")
 }
 
+/// Same as the editor: the connect page fetches the pairing code with the secret in the fragment.
+fn connect_url(port: u16, secret: &str) -> String {
+    format!("http://127.0.0.1:{port}/connect#{secret}")
+}
+
 /// The full URL with the secret: the bare `/edit` only shows a hint. Ctrl+C copies the dialog text.
 fn editor_open_failed(url: &str) -> String {
     format!("Could not open your browser. Open this address in it:
@@ -329,6 +340,11 @@ mod tests {
         let message = editor_open_failed(&editor_url(7878, "ab12"));
         assert!(message.ends_with("
 http://127.0.0.1:7878/edit#ab12"), "{message}");
+    }
+
+    #[test]
+    fn connect_url_carries_the_secret_only_in_the_fragment() {
+        assert_eq!(connect_url(7878, "ab12"), "http://127.0.0.1:7878/connect#ab12");
     }
 
     #[test]
