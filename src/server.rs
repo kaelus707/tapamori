@@ -39,7 +39,9 @@ fn authorized(state: &Shared, headers: &HeaderMap) -> bool {
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| state.pairing.lock().unwrap().is_valid(t))
+        .is_some_and(|t| {
+            t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && state.pairing.lock().unwrap().is_valid(t)
+        })
 }
 
 fn asset(ct: &'static str, body: &'static [u8]) -> Response {
@@ -70,12 +72,14 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
     if !authorized(&st, &headers) {
         return err(StatusCode::UNAUTHORIZED, "Not paired");
     }
+    // Read, parse and publish under the deck lock so overlapping reloads cannot interleave.
+    let mut deck = st.deck.lock().unwrap();
     let loaded = std::fs::read_to_string(&st.config_path)
         .map_err(|e| format!("could not read {}: {e}", st.config_path.display()))
         .and_then(|src| config::parse(&src));
     let error = match loaded {
-        Ok(deck) => {
-            *st.deck.lock().unwrap() = deck;
+        Ok(new) => {
+            *deck = new;
             *st.last_error.lock().unwrap() = None;
             None
         }
@@ -88,7 +92,6 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
             Some(e)
         }
     };
-    let deck = st.deck.lock().unwrap();
     let buttons: Vec<_> = deck
         .buttons
         .iter()
@@ -218,6 +221,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_authorization_is_401() {
+        let f = fx();
+        for h in ["", "Bearer", "Bearer ", "Basic abc", "bearer abc", "Bearer ABCDEF"] {
+            for (m, u, b) in [("GET", "/api/deck", ""), ("POST", "/api/press", r#"{"id":0}"#)] {
+                let req = Request::builder().method(m).uri(u).header("authorization", h).header("content-type", "application/json").body(Body::from(b)).unwrap();
+                let res = f.app.clone().oneshot(req).await.unwrap();
+                assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{m} {u} {h:?}");
+            }
+        }
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failing_runner_gives_500_with_message() {
+        let mut f = fx();
+        let runner: Runner = Arc::new(|_| Err("boom".to_string()));
+        let st = Arc::new(AppState {
+            config_path: f.cfg.clone(),
+            deck: Mutex::new(config::parse(config::DEFAULT_TOML).unwrap()),
+            pairing: Mutex::new(Pairing::load_or_create(&f.cfg.with_file_name("s2.json")).unwrap().0),
+            runner,
+            last_error: Mutex::new(None),
+        });
+        f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
+        f.state = st;
+        let t = pair(&f).await;
+        let (s, v, _) = call(&f, "POST", "/api/press", Some(&t), Some(r#"{"id":0}"#)).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(v["error"], "boom");
+    }
+
+    #[tokio::test]
     async fn press_without_token_is_401_and_runs_nothing() {
         let f = fx();
         let (s, _, _) = call(&f, "POST", "/api/press", None, Some(r#"{"id":0}"#)).await;
@@ -311,6 +346,9 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
         assert_eq!(r.headers()["cache-control"], "no-cache");
+        let (s, _, r) = call(&f, "GET", "/app.css", None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
         let (_, _, r) = call(&f, "GET", "/icon.png", None, None).await;
         assert_eq!(r.headers()["content-type"], "image/png");
         let (_, _, r) = call(&f, "GET", "/app.js", None, None).await;
