@@ -11,6 +11,7 @@ var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch
 var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
 var SLIDE_MS = 100;  // slider: at most one value per this while dragging
 var STEP = 5;        // slider: arrow key step
+var OPTIMISTIC_MS = 1000; // slider: a set value nobody confirmed gives way to the live one after this
 var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
 
 var $ = function (id) { return document.getElementById(id); };
@@ -40,7 +41,7 @@ var liveTimer = 0, liveDelay = LIVE_MIN_MS;
 var liveState = null; // { volume, muted, playing } from the open socket; null = neutral
 var drag = null;      // the one slider gesture: { sl, pointerId, x0, y0, axis: null|'x'|'y', sid, rev, halt: null|'stop'|'deck' }
 // The one slider sender; all sliders set the same PC volume, so the newest value of any of them wins.
-var out = { want: null, cur: null, last: 0, timer: 0 }; // want: { g, v } waiting; cur: the gesture on the wire
+var out = { want: null, cur: null, last: 0, timer: 0, expire: 0 }; // want: { g, v } waiting; cur: the gesture on the wire
 var lastDown = 0, toastTimer = 0;
 
 function show(view) {
@@ -126,8 +127,8 @@ function paintKey(el) {
     el.setAttribute('aria-label', el.label + ', Volume ' + v + '%');
   } else if (k === 'volume') {
     var sl = el.sl;
-    // Its own value stays until it is no longer being set and live news came after its last send
-    // (until then the sent value is the best known one, also as the arrow-key baseline).
+    // Its own value stays until it is no longer being set and live news came after its last send or
+    // OPTIMISTIC_MS passed (until then the sent value is the best known one, also as the arrow-key baseline).
     if (sl.value !== null && !busy(sl) && (sl.release || !liveState)) sl.value = null;
     paintSlider(sl);
   }
@@ -163,6 +164,8 @@ function goOffline() {
   stopHold();
   liveClose(); // its socket is as dead as the PC; a fresh one opens when the deck is back
   pressGen++; // taps queued before the outage are not replayed after reconnecting
+  out.want = null; // nor is a waiting slider value, and the finger still down stops sending until it lifts
+  if (drag) drag.halt = 'stop';
   if (pollTimer) return;
   offline.hidden = false;
   pollTimer = setTimeout(poll, RECONNECT_MS);
@@ -445,6 +448,7 @@ function slideTo(g, v) {
   g.sl.value = v;
   paintSlider(g.sl);
   if (g.halt) return;
+  clearTimeout(out.expire);
   out.want = { g: g, v: v }; // replaces a value still waiting to go out
   pump();
 }
@@ -455,7 +459,18 @@ async function pump() {
   clearTimeout(out.timer);
   if (out.cur) return;
   var w = out.want;
-  if (w === null) { repaint(); return; } // nothing left to send: sliders that are done may show live again
+  if (w === null) {
+    repaint(); // nothing left to send: sliders that are done may show live again
+    // The PC pushes no change when the volume ends where it was (e.g. rounding), so the sent value must not stay forever.
+    if (!drag) {
+      clearTimeout(out.expire);
+      out.expire = setTimeout(function () {
+        Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
+        repaint();
+      }, OPTIMISTIC_MS);
+    }
+    return;
+  }
   var wait = out.last + SLIDE_MS - Date.now();
   if (w.g === drag && wait > 0) { out.timer = setTimeout(pump, wait); return; }
   out.want = null;
