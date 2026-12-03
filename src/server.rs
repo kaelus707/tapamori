@@ -375,8 +375,8 @@ enum MacroError {
 
 /// Runs the steps in order and stops at the first failure. Each step gets only the time left until
 /// `deadline`; a step cut off there ends the macro, even the last one (its blocking thread may run on).
-/// An OBS or AdGuard step fails once its handle's settings differ from `approved`, so a saved
-/// change never redirects a running macro to another server.
+/// An OBS or AdGuard step fails once either connection differs from `approved`, so a saved change
+/// stops the macro; the handles check their own settings again where they take their session.
 async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, deadline: Duration) -> Result<(), MacroError> {
     let start = tokio::time::Instant::now();
     for (i, step) in steps.iter().enumerate() {
@@ -390,7 +390,15 @@ async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, deadl
                     tokio::time::sleep(*d).await;
                     Ok(())
                 }
-                Step::Run(action) => run_action(st, action.clone(), Some(approved)).await,
+                Step::Run(action) => {
+                    if is_integration(action) {
+                        let (obs_now, adguard_now) = (st.obs.settings(), st.adguard.settings());
+                        if !obs::same_connection(approved.0.as_ref(), obs_now.as_ref()) || approved.1 != adguard_now {
+                            return Err(Failure::new(StatusCode::CONFLICT, CONFIG_CHANGED));
+                        }
+                    }
+                    run_action(st, action.clone(), Some(approved)).await
+                }
             }
         };
         match tokio::time::timeout(left, run).await {
@@ -2419,6 +2427,42 @@ mod tests {
         assert_eq!((s, v), (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "Step 1 of 2 failed: OBS is not connected" })));
         assert_eq!(cmd, ObsCommand::ToggleRecord);
         assert!(calls(&f).is_empty(), "Next never ran");
+    }
+
+    const REC_MACRO: &str = "[obs]\n[adguard]\nurl='http://127.0.0.1:1'\n[[button]]\nlabel='Rec'\naction='multi'\nsteps = [ { wait = 200 }, { action = 'obs_record' } ]\n";
+
+    #[tokio::test]
+    async fn obs_step_stops_when_adguard_settings_change() {
+        let mut f = fx_with(REC_MACRO, config::parse(REC_MACRO).unwrap());
+        let mut commands = take_commands(&mut f);
+        let f = Arc::new(f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let rec = spawn_press(&f, &t, &rev, 0);
+        until(|| f.state.macro_lock.try_lock().is_err()).await;
+        f.state.adguard.configure(Some(adguard::AdguardSettings { base: "http://127.0.0.1:2".into(), auth: None }));
+        let stopped = (StatusCode::CONFLICT, json!({ "error": "Step 2 of 2 failed: The configuration changed; the macro stopped" }));
+        assert_eq!(rec.await.unwrap(), stopped);
+        assert!(commands.try_recv().is_err(), "obs_record never reached OBS");
+    }
+
+    #[tokio::test]
+    async fn button_edit_keeps_a_running_macro() {
+        let mut f = fx_with(REC_MACRO, config::parse(REC_MACRO).unwrap());
+        let mut commands = take_commands(&mut f);
+        let f = Arc::new(f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let rec = spawn_press(&f, &t, &rev, 0);
+        until(|| f.state.macro_lock.try_lock().is_err()).await;
+        // A new obs_mute button changes the OBS input list, not the connection.
+        std::fs::write(&f.cfg, format!("{REC_MACRO}[[button]]\nlabel='Desk'\naction='obs_mute'\ntarget='Desk'\n")).unwrap();
+        deck_rev(&f, &t).await;
+        assert_eq!(f.obs.settings.borrow().as_ref().unwrap().inputs, ["Desk"]);
+        let (cmd, _, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("step reached OBS").unwrap();
+        assert_eq!(cmd, ObsCommand::ToggleRecord);
+        reply.send(Ok(())).unwrap();
+        assert_eq!(rec.await.unwrap(), (StatusCode::OK, json!({ "ok": true })));
     }
 
     #[tokio::test]

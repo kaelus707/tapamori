@@ -26,6 +26,11 @@ pub struct ObsSettings {
     pub inputs: Vec<String>,
 }
 
+/// Same server and login. `inputs` only drives the mute queries, so a button edit keeps the connection.
+pub fn same_connection(a: Option<&ObsSettings>, b: Option<&ObsSettings>) -> bool {
+    a.map(|s| (&s.url, &s.password)) == b.map(|s| (&s.url, &s.password))
+}
+
 impl fmt::Debug for ObsSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ObsSettings")
@@ -425,7 +430,7 @@ async fn reject_until_settings_change(
             _ = settings.changed() => return,
             command = commands.recv() => match command {
                 Some((_, approved, response)) => {
-                    let changed = approved.is_some_and(|a| Some(a) != *settings.borrow());
+                    let changed = approved.is_some_and(|a| !same_connection(Some(&a), settings.borrow().as_ref()));
                     let _ = response.send(Err(if changed { ObsError::Changed } else { ObsError::NotConnected }));
                 }
                 None => return,
@@ -672,7 +677,7 @@ async fn serve(
                 if response.is_closed() {
                     continue;
                 }
-                if approved.is_some_and(|a| a != *session) {
+                if approved.is_some_and(|a| !same_connection(Some(&a), Some(session))) {
                     let _ = response.send(Err(ObsError::Changed));
                     continue;
                 }
@@ -1476,6 +1481,15 @@ mod tests {
             }
             let current = obs.settings().expect("settings");
             assert_eq!(obs.request(ObsCommand::ToggleRecord, Some(&current)).await, Ok(()));
+        }
+
+        #[tokio::test]
+        async fn approved_command_survives_an_input_change() {
+            let (fake, obs) = connected().await;
+            let approved = obs.settings().expect("settings");
+            obs.configure(Some(settings(&fake, None, &["Mic", "Desk"])));
+            wait_state(&obs, |s| s.is_some_and(|s| s.inputs_muted.contains_key("Mic")) && fake.connections() == 2).await;
+            assert_eq!(obs.request(ObsCommand::ToggleRecord, Some(&approved)).await, Ok(()));
         }
 
         #[tokio::test]
