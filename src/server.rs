@@ -3291,8 +3291,8 @@ mod tests {
             let (s, _, body) = send_raw(&f, LOCAL, bare).await;
             assert_eq!((s, body.len()), (StatusCode::NOT_FOUND, 0), "{m} {uri} without secret");
         }
-        let (s, _, _) = send_raw(&f, LOCAL, editor_req(&f, "HEAD", "/api/editor/config", None)).await;
-        assert_eq!(s, StatusCode::OK);
+        let (s, _, body) = send_raw(&f, LOCAL, editor_req(&f, "HEAD", "/api/editor/config", None)).await;
+        assert_eq!((s, body.len()), (StatusCode::OK, 0));
     }
 
     #[tokio::test]
@@ -3320,7 +3320,8 @@ mod tests {
         let mut ws = live_connect(addr, Some(&t)).await;
         live_json(next_msg(&mut ws).await);
         f.live_tx.send(foreground(Some("game.exe"))).unwrap();
-        // The foreground switch maps to no page, so nothing is sent; the next message is the proof.
+        // The socket takes in the foreground change; no page maps to it, so nothing is sent.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), next_msg(&mut ws)).await.is_err(), "page stays null, so nothing is sent");
         let got = get_config(&f).await;
         let mut config = got["config"].clone();
         let pages = config["pages"].as_array().unwrap();
