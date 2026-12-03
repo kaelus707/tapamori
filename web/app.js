@@ -12,11 +12,13 @@ var pairForm = $('pair'), codeInput = $('code'), pairMsg = $('pair-msg'), pairGo
 var offline = $('offline'), toastEl = $('toast');
 
 var token = localStorage.getItem(TOKEN_KEY);
+var session = 0;      // bumped on every token change; replies to an older session are ignored
+var gesture = null;   // the one tracked pointer: { pointerId, btn, b, rect, live, timer }
+var inflight = 0;     // press requests pending; while > 0 no other press or repeat tick is sent
+var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
+var loaded = false;   // a deck has been drawn at least once
 var buttonCount = 0, columns = 5;
-var hold = null;      // the one active touch on a key: { btn, b, pointerId, timer, pending }
-var pollTimer = 0;    // the one offline reconnect poll; non-zero while it is scheduled or in flight
-var lastDown = 0;
-var toastTimer = 0;
+var lastDown = 0, toastTimer = 0;
 
 function show(view) {
   deck.hidden = view !== 'deck';
@@ -24,10 +26,17 @@ function show(view) {
   if (view === 'pair') { bar.hidden = true; codeInput.focus(); }
 }
 
+function setToken(t) {
+  token = t;
+  session++;
+  if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY);
+  stopPoll(); // a token change means the PC just answered
+}
+
 // Never throws. Returns { net: true } on a transport failure, else { status, data }.
-// `stale` is true when the token changed while the request ran; callers then ignore the reply.
+// `stale` is true when the session changed while the request ran; callers then ignore the reply entirely.
 async function api(method, path, body) {
-  var sent = token;
+  var sid = session, sent = token;
   var headers = {};
   if (sent) headers.Authorization = 'Bearer ' + sent;
   if (body) headers['Content-Type'] = 'application/json';
@@ -35,53 +44,70 @@ async function api(method, path, body) {
   try {
     res = await fetch(path, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
   } catch (e) {
-    return { net: true, stale: sent !== token };
+    return { net: true, stale: sid !== session };
   }
   var data = {};
   try { data = await res.json(); } catch (e) { /* non-JSON body */ }
-  var stale = sent !== token;
-  if (res.status === 401 && path !== '/api/pair' && !stale && sent) unpair();
-  return { status: res.status, data: data || {}, stale: stale };
+  if (sid !== session) return { stale: true };
+  if (res.status === 401 && path !== '/api/pair' && sent) { unpair(); return { stale: true }; }
+  return { status: res.status, data: data || {} };
 }
 
 function goOffline() {
-  cancelHold();
+  endGesture();
   if (pollTimer) return;
   offline.hidden = false;
   pollTimer = setTimeout(poll, RECONNECT_MS);
 }
 
-async function poll() {
-  var r = await api('GET', '/api/deck');
-  if (r.net) { pollTimer = setTimeout(poll, RECONNECT_MS); return; }
+function stopPoll() {
+  clearTimeout(pollTimer);
   pollTimer = 0;
-  offline.hidden = true; // any HTTP reply means the PC is reachable again
-  if (!r.stale && token) applyDeck(r);
+  offline.hidden = true;
+}
+
+async function poll() {
+  var sid = session;
+  var r = await api('GET', '/api/deck');
+  if (r.stale || sid !== session) return; // cancelled meanwhile; whoever cancelled owns the state now
+  if (r.net) { pollTimer = setTimeout(poll, RECONNECT_MS); return; }
+  // Reachable again. Without any deck yet, an HTTP error keeps retrying (its message is toasted).
+  if (r.status === 401 || applyDeck(r) || loaded) stopPoll();
+  else pollTimer = setTimeout(poll, RECONNECT_MS);
 }
 
 async function loadDeck() {
   var r = await api('GET', '/api/deck');
-  if (r.net) goOffline();
-  else if (!r.stale && token) applyDeck(r);
+  if (r.stale) return;
+  if (r.net) { goOffline(); return; }
+  if (!applyDeck(r) && !loaded) goOffline(); // nothing to show yet: keep retrying
 }
 
-// 401 was already handled by api(); anything else that is not a valid deck keeps the current view.
+// Draws the deck if the reply is a valid one; otherwise toasts and leaves the current grid alone.
 function applyDeck(r) {
-  if (r.status === 401) return;
-  var d = r.data;
-  if (r.status === 200 && typeof d.columns === 'number' && d.columns >= 1 && Array.isArray(d.buttons)) render(d);
-  else toast(d.error || 'Could not load the deck (HTTP ' + r.status + ')');
+  if (r.status === 200 && validDeck(r.data)) { render(r.data); return true; }
+  toast(r.data.error || (r.status === 200 ? 'Unexpected reply from the PC' : 'Could not load the deck (HTTP ' + r.status + ')'));
+  return false;
+}
+
+function validDeck(d) {
+  var str = function (v) { return typeof v === 'string'; };
+  return d && typeof d.columns === 'number' && d.columns >= 1 && (d.error == null || str(d.error)) &&
+    Array.isArray(d.buttons) && d.buttons.every(function (b) {
+      return b !== null && typeof b === 'object' && typeof b.id === 'number' && str(b.label) && str(b.icon) &&
+        typeof b.repeat === 'boolean' && (b.color === null || str(b.color));
+    });
 }
 
 function unpair() {
-  cancelHold();
-  token = null;
-  localStorage.removeItem(TOKEN_KEY);
+  endGesture();
+  setToken(null);
   show('pair');
 }
 
 function render(d) {
-  cancelHold(); // the key a running repeat belongs to is about to be replaced
+  endGesture(); // the key a running repeat belongs to is about to be replaced
+  loaded = true;
   bar.textContent = d.error || '';
   bar.hidden = !d.error;
   columns = d.columns;
@@ -112,30 +138,18 @@ function makeKey(b) {
   btn.appendChild(label);
 
   btn.addEventListener('pointerdown', function (e) {
-    if (e.button > 0 || hold) return; // a second finger neither starts nor cancels anything
+    if (e.button > 0 || gesture) return; // while any tracked pointer is down, no new gesture starts
     lastDown = Date.now();
+    // Measured before .is-down scales the key, so bounds checks use the real footprint.
+    var g = gesture = { pointerId: e.pointerId, btn: btn, b: b, rect: btn.getBoundingClientRect(), live: true, timer: 0 };
     btn.classList.add('is-down');
-    var h = hold = { btn: btn, b: b, pointerId: e.pointerId, timer: 0, pending: false };
     if (b.repeat) {
-      send(h);
-      h.timer = setInterval(function () { tick(h); }, REPEAT_MS);
+      tick(g);
+      g.timer = setInterval(function () { tick(g); }, REPEAT_MS);
     }
   });
-  btn.addEventListener('pointerup', function (e) {
-    if (!owns(btn, e)) return;
-    var h = hold;
-    cancelHold();
-    if (!h.b.repeat) press(btn, b.id); // taps fire on release, so a scroll that cancels the touch sends nothing
-  });
-  ['pointercancel', 'pointerleave', 'lostpointercapture'].forEach(function (type) {
-    btn.addEventListener(type, function (e) { if (owns(btn, e)) cancelHold(); });
-  });
-  // Touch pointers are implicitly captured, so leaving the key shows up only as moves outside its rect.
-  btn.addEventListener('pointermove', function (e) {
-    if (!owns(btn, e)) return;
-    var r = btn.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) cancelHold();
-  });
+  btn.addEventListener('pointerleave', function (e) { if (tracks(e)) stopHold(); });
+  btn.addEventListener('lostpointercapture', function (e) { if (tracks(e)) endGesture(); });
   // Keyboard / switch control activation arrives as a click with no pointer press before it.
   btn.addEventListener('click', function (e) {
     if (e.detail === 0 && Date.now() - lastDown > 500) press(btn, b.id);
@@ -143,34 +157,51 @@ function makeKey(b) {
   return btn;
 }
 
-function owns(btn, e) {
-  return hold !== null && hold.btn === btn && hold.pointerId === e.pointerId;
+function tracks(e) { return gesture !== null && gesture.pointerId === e.pointerId; }
+
+function inside(rect, e) {
+  return e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
 }
 
-function tick(h) {
-  if (hold !== h || !h.btn.isConnected) { if (hold === h) cancelHold(); else clearInterval(h.timer); return; }
-  if (!h.pending) send(h); // skip ticks while the previous press is still in flight
+// Touch pointers are implicitly captured, so leaving the key shows up only as moves outside its rect.
+window.addEventListener('pointermove', function (e) {
+  if (tracks(e) && gesture.live && !inside(gesture.rect, e)) stopHold();
+});
+window.addEventListener('pointerup', function (e) {
+  if (!tracks(e)) return;
+  var g = gesture, tap = g.live && !g.b.repeat && inside(g.rect, e);
+  endGesture();
+  // Taps fire on release, only if the touch never left the key and was not cancelled (e.g. by a scroll).
+  if (tap) press(g.btn, g.b.id);
+});
+window.addEventListener('pointercancel', function (e) { if (tracks(e)) endGesture(); });
+
+// Stops the key's press/repeat but keeps tracking the pointer until it is released.
+function stopHold() {
+  if (!gesture || !gesture.live) return;
+  gesture.live = false;
+  clearInterval(gesture.timer);
+  gesture.btn.classList.remove('is-down');
 }
 
-async function send(h) {
-  h.pending = true;
-  var ok = await press(h.btn, h.b.id);
-  h.pending = false;
-  if (!ok && hold === h) cancelHold();
+function endGesture() {
+  stopHold();
+  gesture = null;
 }
 
-function cancelHold() {
-  if (!hold) return;
-  clearInterval(hold.timer);
-  hold.btn.classList.remove('is-down');
-  hold = null;
+async function tick(g) {
+  if (gesture !== g || !g.live || !g.btn.isConnected) { clearInterval(g.timer); return; }
+  if (await press(g.btn, g.b.id) === false && gesture === g) stopHold();
 }
 
-// Resolves true when the PC ran the action.
+// Resolves true when the PC ran the action, false on failure, null when skipped or stale.
 async function press(btn, id) {
+  if (inflight) return null; // one press on the wire at a time; repeat ticks simply retry next time
+  inflight++;
   var r = await api('POST', '/api/press', { id: id });
+  inflight--;
+  if (r.stale) return null;
   if (r.net) { goOffline(); return false; }
-  if (r.stale || r.status === 401) return false;
   var ok = r.status === 200;
   flash(btn, ok);
   if (!ok) toast(r.data.error || 'Request failed (HTTP ' + r.status + ')');
@@ -215,10 +246,10 @@ async function submitPair() {
   pairGo.disabled = true;
   var r = await api('POST', '/api/pair', { code: code });
   pairGo.disabled = false;
+  if (r.stale) return;
   if (r.net) { goOffline(); return; }
-  if (r.status === 200 && r.data.token) {
-    token = r.data.token;
-    localStorage.setItem(TOKEN_KEY, token);
+  if (r.status === 200 && typeof r.data.token === 'string') {
+    setToken(r.data.token);
     codeInput.value = '';
     pairMsg.textContent = '';
     codeInput.blur();
@@ -238,10 +269,10 @@ codeInput.addEventListener('input', function () {
   if (digits.length === 6 && !pairGo.disabled) submitPair();
 });
 
-window.addEventListener('blur', cancelHold);
+window.addEventListener('blur', endGesture);
 window.addEventListener('resize', layout);
 document.addEventListener('visibilitychange', function () {
-  if (document.hidden) cancelHold();
+  if (document.hidden) endGesture();
   else if (token && !pollTimer) loadDeck();
 });
 document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
