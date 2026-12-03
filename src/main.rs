@@ -33,6 +33,7 @@ async fn main() -> ExitCode {
     };
     log::init(&dir.join("tapamori.log"));
     if let Err(error) = start(&dir).await {
+        logln!("[startup] {error}");
         return startup_failed(&error);
     }
     ExitCode::SUCCESS
