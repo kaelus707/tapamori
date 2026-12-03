@@ -8,6 +8,9 @@ var HEARTBEAT_MS = 5000; // a stopped PC shows as offline without waiting for a 
 var FETCH_MS = 4000;     // deadline for every request
 var MIN_KEY_W = 44; // Apple's minimum touch target, in CSS px (= pt)
 var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch into slabs
+var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
+var SLIDE_MS = 100;  // slider: at most one value per this while dragging
+var STEP = 5;        // slider: arrow key step
 
 var $ = function (id) { return document.getElementById(id); };
 var bar = $('bar'), deck = $('deck'), grid = $('grid'), empty = $('empty');
@@ -30,7 +33,11 @@ var pressGen = 0;     // bumped when queued taps must not run any more (offline,
 var deckReq = 0, deckSeen = 0; // deck request ids: last started, newest valid reply accepted
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
-var buttonCount = 0, columns = 5;
+var buttonCount = 0, columns = 5, kinds = [];
+var live = null;      // the current live socket; events from any other (older) socket are ignored
+var liveTimer = 0, liveDelay = LIVE_MIN_MS;
+var liveState = null; // { volume, muted, playing } from the open socket; null = neutral
+var drag = null;      // the slider record being dragged, see makeSlider
 var lastDown = 0, toastTimer = 0;
 
 function show(view) {
@@ -44,6 +51,77 @@ function setToken(t) {
   session++;
   remember(function (s) { if (t) s.setItem(TOKEN_KEY, t); else s.removeItem(TOKEN_KEY); });
   stopPoll(); // a token change means the PC just answered
+  liveClose();
+}
+
+// Live state socket: only for showing mute / playing / volume; the heartbeat still owns offline detection.
+function liveConnect() {
+  clearTimeout(liveTimer);
+  liveTimer = 0;
+  if (live || !token || deck.hidden) return;
+  var tok = token, ws;
+  try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/live'); } catch (e) { liveRetry(); return; }
+  live = ws;
+  ws.onopen = function () { if (live === ws) ws.send(JSON.stringify({ token: tok })); };
+  ws.onmessage = function (e) {
+    if (live !== ws) return;
+    var s;
+    try { s = JSON.parse(e.data); } catch (x) { return; }
+    if (!s || typeof s !== 'object') return;
+    liveDelay = LIVE_MIN_MS;
+    setLive(s);
+  };
+  ws.onclose = function (e) {
+    if (live !== ws) return;
+    live = null;
+    setLive(null);
+    if (e.code === 4001) unpair(); else liveRetry();
+  };
+}
+
+function liveRetry() {
+  liveTimer = setTimeout(liveConnect, liveDelay);
+  liveDelay = Math.min(liveDelay * 2, LIVE_MAX_MS);
+}
+
+function liveClose() {
+  clearTimeout(liveTimer);
+  liveTimer = 0;
+  liveDelay = LIVE_MIN_MS;
+  var ws = live;
+  live = null; // before close(): its close event must not act
+  if (ws) ws.close();
+  setLive(null);
+}
+
+function setLive(s) {
+  var bool = function (v) { return typeof v === 'boolean' ? v : null; };
+  liveState = s && {
+    volume: Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100 ? s.volume : null,
+    muted: bool(s.muted),
+    playing: bool(s.playing)
+  };
+  Array.prototype.forEach.call(grid.children, paintKey);
+}
+
+// Shows the live state on a key that has one; unknown values and no socket look neutral.
+function paintKey(el) {
+  var s = liveState || {}, k = el.kind;
+  if (k === 'mute' || k === 'play_pause') {
+    var on = k === 'mute' ? s.muted : s.playing;
+    el.classList.toggle('is-on', on === true);
+    if (on == null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
+  } else if (k === 'volume_up' || k === 'volume_down') {
+    var v = s.volume;
+    el.level.hidden = v == null;
+    if (v == null) { el.removeAttribute('aria-label'); return; }
+    el.level.firstChild.style.width = v + '%';
+    el.setAttribute('aria-label', el.label + ', Volume ' + v + '%');
+  } else if (k === 'volume') {
+    var sl = el.sl;
+    if (sl.value !== null && idle(sl)) sl.value = null; // released and settled: the live value takes over again
+    paintSlider(sl);
+  }
 }
 
 // Never throws. Returns { net: true, timeout } on a transport failure or missed deadline, else { status, data };
@@ -135,7 +213,7 @@ function validDeck(d) {
   return d && typeof d.columns === 'number' && d.columns >= 1 && (d.error == null || str(d.error)) && str(d.rev) &&
     Array.isArray(d.buttons) && d.buttons.every(function (b) {
       return b !== null && typeof b === 'object' && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
-        typeof b.repeat === 'boolean' && (b.color === null || str(b.color));
+        typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind));
     });
 }
 
@@ -152,11 +230,17 @@ function render(d) {
   setBanner(d.error);
   columns = d.columns;
   buttonCount = d.buttons.length;
+  kinds = d.buttons.map(function (b) { return b.kind; });
   grid.textContent = '';
-  d.buttons.forEach(function (b) { grid.appendChild(makeKey(b)); });
+  d.buttons.forEach(function (b) {
+    var el = b.kind === 'volume' ? makeSlider(b) : makeKey(b);
+    grid.appendChild(el);
+    paintKey(el);
+  });
   empty.hidden = buttonCount > 0;
   show('deck');
   layout();
+  liveConnect(); // the PC just answered, so a pending reconnect need not wait out its backoff
 }
 
 function setBanner(err) {
@@ -166,23 +250,36 @@ function setBanner(err) {
   if (was !== bar.hidden) layout(); // the bar changes the height left for the grid
 }
 
+function span(parent, cls, text) {
+  var el = document.createElement('span');
+  el.className = cls;
+  if (text != null) el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+
+// Accent, icon and label, shared by keys and the slider.
+function face(el, b) {
+  el.kind = b.kind;
+  el.label = b.label;
+  if (b.color) el.style.setProperty('--accent', b.color);
+  // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
+  if (b.icon) span(el, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon).setAttribute('aria-hidden', 'true');
+  span(el, 'label', b.label);
+}
+
 function makeKey(b) {
   var btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'key';
-  if (b.color) btn.style.setProperty('--accent', b.color);
-  if (b.icon) {
-    var icon = document.createElement('span');
-    // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
-    icon.className = /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text';
-    icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = b.icon;
-    btn.appendChild(icon);
+  face(btn, b);
+  if (b.kind === 'mute') span(btn, 'dot').setAttribute('aria-hidden', 'true');
+  if (b.kind === 'volume_up' || b.kind === 'volume_down') {
+    btn.classList.add('has-level');
+    btn.level = span(btn, 'level');
+    btn.level.setAttribute('aria-hidden', 'true');
+    span(btn.level, 'level-fill');
   }
-  var label = document.createElement('span');
-  label.className = 'label';
-  label.textContent = b.label;
-  btn.appendChild(label);
 
   btn.addEventListener('pointerdown', function (e) {
     if (e.button > 0) return;
@@ -245,6 +342,121 @@ async function tick(g, hold) {
   if (await press(g.btn, g.b.id, hold) === false && gesture === g) stopHold();
 }
 
+// The volume slider: a full-row key whose value follows the finger's x position.
+// Record: own value shown instead of the live one (null = live), the drag's pointer, and the sender's state.
+function makeSlider(b) {
+  var el = document.createElement('div');
+  el.className = 'key slider';
+  el.tabIndex = 0;
+  el.setAttribute('role', 'slider');
+  el.setAttribute('aria-label', b.label);
+  el.setAttribute('aria-valuemin', '0');
+  el.setAttribute('aria-valuemax', '100');
+  var sl = el.sl = { el: el, id: b.id, sid: 0, rev: '', value: null, dragId: null, want: null, busy: false, last: 0, timer: 0, halt: null, ok: false };
+  sl.fill = span(el, 'fill');
+  sl.fill.setAttribute('aria-hidden', 'true');
+  face(el, b);
+  sl.pct = span(el, 'pct');
+  sl.pct.setAttribute('aria-hidden', 'true');
+
+  el.addEventListener('pointerdown', function (e) {
+    if (e.button > 0 || drag) return;
+    try { el.setPointerCapture(e.pointerId); } catch (x) { /* window listeners still see the moves */ }
+    drag = sl;
+    sl.dragId = e.pointerId;
+    sl.sid = session;
+    sl.rev = rev; // like a tap: the deck it was touched on
+    el.classList.add('is-down');
+    slideTo(sl, valueAt(el, e));
+  });
+  el.addEventListener('keydown', function (e) {
+    var d = { ArrowRight: STEP, ArrowUp: STEP, ArrowLeft: -STEP, ArrowDown: -STEP }[e.key];
+    if (!d || drag === sl) return;
+    e.preventDefault();
+    var cur = shown(sl);
+    sl.sid = session;
+    sl.rev = rev;
+    slideTo(sl, Math.max(0, Math.min(100, (cur === null ? 0 : cur) + d)));
+  });
+  return el;
+}
+
+function valueAt(el, e) {
+  var r = el.getBoundingClientRect();
+  return Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
+}
+
+function shown(sl) { return sl.value !== null ? sl.value : liveState && liveState.volume; }
+
+function paintSlider(sl) {
+  var v = shown(sl);
+  sl.fill.hidden = v == null;
+  sl.fill.style.width = v + '%';
+  sl.pct.textContent = v == null ? '–' : v + '%';
+  if (v == null) sl.el.removeAttribute('aria-valuenow'); else sl.el.setAttribute('aria-valuenow', v);
+  sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : v + '%');
+}
+
+function idle(sl) { return sl.dragId === null && !sl.busy && sl.want === null; }
+
+window.addEventListener('pointermove', function (e) {
+  if (drag && e.pointerId === drag.dragId && drag.el.isConnected) slideTo(drag, valueAt(drag.el, e));
+});
+window.addEventListener('pointerup', function (e) { if (drag && e.pointerId === drag.dragId) endDrag(); });
+window.addEventListener('pointercancel', function (e) { if (drag && e.pointerId === drag.dragId) endDrag(); });
+
+// Release: the last value always goes out (unless sending was halted), then the live value takes over again.
+function endDrag() {
+  var sl = drag;
+  if (!sl) return;
+  drag = null;
+  sl.dragId = null;
+  sl.el.classList.remove('is-down');
+  if (sl.halt === 'deck') { toast('Deck changed – tap again'); loadDeck(); }
+  sl.halt = null;
+  pump(sl);
+}
+
+function slideTo(sl, v) {
+  sl.value = v;
+  paintSlider(sl);
+  if (sl.halt) return;
+  sl.want = v; // replaces a value still waiting to go out
+  pump(sl);
+}
+
+// Slider values bypass the tap queue: one request at a time, the newest value waits,
+// at most one send per SLIDE_MS while dragging, none after a failure until release.
+async function pump(sl) {
+  clearTimeout(sl.timer);
+  if (sl.busy) return;
+  if (sl.want === null) {
+    // Settled. Keep showing the sent value until the live state reports it, unless that will not happen.
+    if (sl.dragId === null && (!sl.ok || !liveState || liveState.volume === null)) { sl.value = null; paintSlider(sl); }
+    return;
+  }
+  var wait = sl.last + SLIDE_MS - Date.now();
+  if (sl.dragId !== null && wait > 0) { sl.timer = setTimeout(function () { pump(sl); }, wait); return; }
+  var v = sl.want;
+  sl.want = null;
+  if (sl.sid !== session || pollTimer) { sl.ok = false; pump(sl); return; } // unpaired or offline meanwhile
+  sl.busy = true;
+  sl.last = Date.now();
+  var r = await api('POST', '/api/press', { id: sl.id, value: v }, sl.rev);
+  sl.busy = false;
+  if (stale(r)) return;
+  sl.ok = r.status === 200 && !r.net;
+  if (!sl.ok) {
+    sl.want = null;
+    if (sl.dragId !== null) sl.halt = 'stop';
+    if (r.timeout) { flash(sl.el, false); toast('No answer from the PC – the volume may still have changed'); }
+    else if (r.net) goOffline();
+    else if (r.status === 409) { if (sl.dragId !== null) sl.halt = 'deck'; else { toast('Deck changed – tap again'); loadDeck(); } }
+    else { flash(sl.el, false); toast(r.data.error || 'Request failed (HTTP ' + r.status + ')'); }
+  }
+  pump(sl);
+}
+
 // Resolves true when the PC ran the action, false on failure, null when skipped or stale.
 // Taps queue in order and keep the deck revision they were made on (a changed deck answers 409);
 // hold ticks skip while anything is queued and retry next tick.
@@ -301,7 +513,13 @@ function layout() {
   var width = grid.clientWidth;
   var cols = Math.max(1, Math.min(columns, Math.floor((width + gap) / (MIN_KEY_W + gap))));
   var min = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--key-min')) || 96;
-  var rows = Math.ceil(buttonCount / cols);
+  // A slider takes a row of its own; keys before it leave their row short (sparse auto-placement).
+  var rows = 0, pos = cols;
+  kinds.forEach(function (k) {
+    if (k === 'volume') { rows++; pos = cols; return; }
+    if (pos === cols) { rows++; pos = 0; }
+    pos++;
+  });
   var availH = deck.clientHeight - parseFloat(ds.paddingTop) - parseFloat(ds.paddingBottom);
   var colW = (width - gap * (cols - 1)) / cols;
   var rowH = Math.max(min, Math.min(Math.floor(colW * KEY_ASPECT), Math.floor((availH - gap * (rows - 1)) / rows)));
@@ -341,10 +559,10 @@ codeInput.addEventListener('input', function () {
   if (digits.length === 6 && !pairGo.disabled) submitPair();
 });
 
-window.addEventListener('blur', endGesture);
+window.addEventListener('blur', function () { endGesture(); endDrag(); });
 window.addEventListener('resize', layout);
 document.addEventListener('visibilitychange', function () {
-  if (document.hidden) endGesture();
+  if (document.hidden) { endGesture(); endDrag(); }
   else if (token && !pollTimer) loadDeck();
 });
 document.addEventListener('contextmenu', function (e) { e.preventDefault(); });

@@ -120,7 +120,18 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         .buttons
         .iter()
         .enumerate()
-        .map(|(id, b)| json!({ "id": id, "label": b.label, "icon": b.icon, "color": b.color, "repeat": b.repeat }))
+        .map(|(id, b)| {
+            // Only the actions the UI draws state for; the action itself never leaves the PC.
+            let kind = match b.action {
+                Action::Mute => Some("mute"),
+                Action::PlayPause => Some("play_pause"),
+                Action::VolumeUp => Some("volume_up"),
+                Action::VolumeDown => Some("volume_down"),
+                Action::Volume { .. } => Some("volume"),
+                _ => None,
+            };
+            json!({ "id": id, "label": b.label, "icon": b.icon, "color": b.color, "repeat": b.repeat, "kind": kind })
+        })
         .collect();
     Json(json!({
         "columns": deck.columns,
@@ -518,6 +529,22 @@ mod tests {
         let calls = f.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(matches!(&calls[0], Action::Launch { target, .. } if target == "explorer.exe"));
+    }
+
+    #[tokio::test]
+    async fn deck_reports_kind() {
+        let f = fx();
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let kind = |label: &str| v["buttons"].as_array().unwrap().iter().find(|b| b["label"] == label).unwrap()["kind"].clone();
+        assert_eq!(kind("Mute"), json!("mute"));
+        assert_eq!(kind("Play/Pause"), json!("play_pause"));
+        assert_eq!(kind("Volume Up"), json!("volume_up"));
+        assert_eq!(kind("Volume Down"), json!("volume_down"));
+        assert_eq!(kind("Volume"), json!("volume"));
+        assert_eq!(kind("Explorer"), Value::Null);
+        assert_eq!(kind("Next"), Value::Null);
+        assert_eq!(v["buttons"].as_array().unwrap().last().unwrap()["kind"], "volume");
     }
 
     #[tokio::test]
