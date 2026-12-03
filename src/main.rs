@@ -6,6 +6,7 @@ mod actions;
 mod audio;
 mod autostart;
 mod config;
+mod images;
 mod keys;
 mod lan;
 mod pairing;
