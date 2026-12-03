@@ -599,6 +599,14 @@ mod tests {
         ));
     }
 
+    // FAST polling with a roomy outer deadline: for tests of ordering or of the connect limit alone.
+    fn roomy() -> Timing {
+        Timing {
+            timeout: Duration::from_secs(5),
+            ..Timing::FAST
+        }
+    }
+
     fn settings(base: &str, password: &str) -> AdguardSettings {
         AdguardSettings {
             base: base.into(),
@@ -712,7 +720,7 @@ mod tests {
                 drop(socket);
             }
         });
-        let handle = spawn_with(Timing::FAST);
+        let handle = spawn_with(roomy());
         handle.configure(Some(settings(&base, "pw")));
         let result = handle.toggle(None).await;
         accept.abort();
@@ -725,7 +733,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let handle = spawn_with(Timing::FAST);
+        let handle = spawn_with(roomy());
         handle.configure(Some(settings(&base, "pw")));
         let start = std::time::Instant::now();
         let result = handle.toggle(None).await;
@@ -803,7 +811,7 @@ mod tests {
     #[tokio::test]
     async fn approved_toggle_never_reaches_new_settings() {
         let (old, new) = (start_fake().await, start_fake().await);
-        let handle = spawn_with(Timing::FAST);
+        let handle = spawn_with(roomy());
         handle.configure(Some(settings(&old.url, "pw")));
         wait_for_protection(&handle, true).await;
         let approved = handle.settings().expect("settings");
