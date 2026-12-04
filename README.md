@@ -84,7 +84,7 @@ Under **Custom**, choose **Own program, file or link…** to enter a target or *
 
 A `multi` button shows a step list under the action: each step has an action (or Wait), its fields, and buttons to move or remove it, with a counter for steps and waiting time.
 
-Nothing changes on disk until you save. After saving button edits, reload the page on the iPad. A changed `port` needs a restart of Tapamori; the editor says so until you reload it.
+Nothing changes on disk until you save. After you save, the iPad shows the new buttons within about 5 seconds without a reload. A changed `port` needs a restart of Tapamori; the editor says so until you reload it.
 
 Saving rewrites `tapamori.toml` **without its comments** and keeps the previous file as `tapamori.toml.bak`. If Windows cannot replace `.bak` (for example because it is open in another program), the previous file is kept as `tapamori.toml.bak.new` instead and the editor shows a warning. If the file changed on disk after the editor loaded it, for example by a hand edit, the editor refuses to save until you reload. Reloading drops your unsaved edits. A configuration can be at most 1 MB.
 
@@ -96,7 +96,7 @@ You can also place files in `images\` by hand and set `image = "name.png"` in th
 
 ### Editing tapamori.toml by hand
 
-Buttons live in `tapamori.toml` next to the EXE. Choose **Edit tapamori.toml** in the tray menu to use any text editor. Reload the page on the iPad after editing buttons. You don't need to restart. Only a change of `port` needs a restart.
+Buttons live in `tapamori.toml` next to the EXE. Choose **Edit tapamori.toml** in the tray menu to use any text editor. After you save the file, the iPad shows the new buttons within about 5 seconds, without a reload or a restart. Only a change of `port` needs a restart.
 
 If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. If the file is already invalid at first start, Tapamori still starts, with an empty deck, and the error bar names the error. Unknown fields are rejected, so a typo is reported instead of ignored. Tapamori never changes your file by itself; only saving in the editor rewrites it.
 
