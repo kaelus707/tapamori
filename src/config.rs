@@ -1173,7 +1173,7 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
     let staged_bak = path.with_extension("toml.bak.tmp");
     let mut staged = false;
     let result = (|| {
-        let mut file = fs::File::create(&temp)?;
+        let mut file = crate::acl::create(&temp)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         drop(file);
@@ -1187,7 +1187,7 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
         }
         // shortcut: only a hand edit outside Tapamori between this check and the rename is lost; every Tapamori write holds the deck lock.
         staged = true;
-        fs::write(&staged_bak, &current)?;
+        crate::acl::create(&staged_bak)?.write_all(&current)?;
         fs::rename(&temp, path)?;
         if fs::rename(&staged_bak, path.with_extension("toml.bak")).is_ok() {
             return Ok(Saved::Done);
@@ -1593,6 +1593,18 @@ url = 'http://x'
         let dir = std::env::temp_dir().join(format!("tapamori-save-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_writes_owner_only_files() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        assert_eq!(save_with_backup(&path, "b", |_| true).unwrap(), Saved::Done);
+        crate::acl::assert_private(&path);
+        crate::acl::assert_private(&dir.join("tapamori.toml.bak"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

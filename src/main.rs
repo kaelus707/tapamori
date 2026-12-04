@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod log;
+mod acl;
 mod actions;
 mod adguard;
 mod audio;
@@ -18,7 +19,7 @@ mod update;
 
 use std::{
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     net::SocketAddr,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -34,6 +35,20 @@ use tokio::net::TcpListener;
 use tray::Command;
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
+/// Files that can hold the pairing code, tokens or credentials, including temp, backup and rotated copies.
+const DATA_FILES: [&str; 10] = [
+    "tapamori.toml",
+    "tapamori.toml.tmp",
+    "tapamori.toml.bak",
+    "tapamori.toml.bak.new",
+    "tapamori.toml.bak.tmp",
+    "tapamori-state.json",
+    "tapamori-state.json.tmp",
+    "tapamori-state.json.broken",
+    "tapamori.log",
+    "tapamori.log.old",
+];
+
 fn main() -> ExitCode {
     let (exe, dir, _instance_lock) = match locate_and_lock() {
         Ok(instance) => instance,
@@ -43,6 +58,10 @@ fn main() -> ExitCode {
         }
     };
     log::init(&dir.join("tapamori.log"));
+    // Files written before v0.9 kept the folder's ACL; this also reports an ACL failure on the new log.
+    for name in DATA_FILES {
+        acl::restrict_existing(&dir.join(name));
+    }
     if let Err(error) = start(&exe, &dir) {
         logln!("[startup] {error}");
         tray::error_box(&error);
@@ -86,7 +105,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
 
     let source = match fs::read_to_string(&config_path) {
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            fs::write(&config_path, DEFAULT_TOML).map_err(|_| {
+            acl::create(&config_path).and_then(|mut file| file.write_all(DEFAULT_TOML.as_bytes())).map_err(|_| {
                 format!(
                     "Cannot write to {}. Move tapamori.exe to a writable folder (not Program Files).",
                     dir.display()

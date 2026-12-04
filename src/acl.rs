@@ -1,0 +1,219 @@
+//! Owner-only data files: a protected DACL granting full access to the current user, SYSTEM and
+//! Administrators and inheriting nothing from the folder, so other Windows accounts cannot read the pairing
+//! tokens, the pairing code or TOML credentials even when the install folder is shared.
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+/// Creates `path` afresh for writing, owner-only before the caller writes a byte. A failed ACL is logged
+/// once and the file is still returned.
+pub fn create(path: &Path) -> io::Result<File> {
+    let (file, acl) = create_unlogged(path)?;
+    if let Err(error) = acl {
+        warn(path, &error);
+    }
+    Ok(file)
+}
+
+/// `create` that returns the ACL result instead of logging it (the log file cannot log while locked).
+pub fn create_unlogged(path: &Path) -> io::Result<(File, io::Result<()>)> {
+    // A new file is always ours, so as owner we may set its DACL even if someone planted one at this name.
+    let _ = fs::remove_file(path);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // No sharing until the DACL is set, so no other account can hold a handle opened under the folder's ACL.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let exclusive = options.open(path)?;
+    let acl = restrict(path);
+    drop(exclusive);
+    // Reopened with normal sharing so the log stays readable while Tapamori runs.
+    Ok((OpenOptions::new().write(true).open(path)?, acl))
+}
+
+/// Restricts a file that already exists; a missing file is fine.
+pub fn restrict_existing(path: &Path) {
+    match restrict(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => warn(path, &error),
+        _ => {}
+    }
+}
+
+static WARNED: AtomicBool = AtomicBool::new(false);
+
+fn warn(path: &Path, error: &io::Error) {
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        // File name only: the folder path can carry the account name.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        logln!("[acl] could not make {name} private to this Windows account ({error}); other accounts may read it");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn restrict(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub use windows_acl::restrict;
+
+#[cfg(windows)]
+mod windows_acl {
+    use std::{io, mem::size_of, os::windows::ffi::OsStrExt, path::Path};
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            Foundation::{CloseHandle, HANDLE},
+            Security::{
+                AddAccessAllowedAce, CreateWellKnownSid, GetLengthSid, GetTokenInformation, InitializeAcl,
+                InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+                TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION,
+                DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
+                SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
+            },
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+    };
+
+    // Not in the enabled windows features (Storage_FileSystem, System_SystemServices).
+    pub(super) const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+    const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+
+    /// Replaces the file's DACL with a protected one: current user, SYSTEM and Administrators, Full.
+    pub fn restrict(path: &Path) -> io::Result<()> {
+        let sids = sids()?;
+        // ACCESS_ALLOWED_ACE ends in the first DWORD of the SID.
+        let ace_base = size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>();
+        let acl_len = size_of::<ACL>() + sids.iter().map(|sid| ace_base + sid.len()).sum::<usize>();
+        let mut acl = vec![0u32; acl_len.div_ceil(4)]; // u32 storage: an ACL must be DWORD-aligned
+        let acl = acl.as_mut_ptr().cast::<ACL>();
+        let mut sd = SECURITY_DESCRIPTOR::default();
+        let psd = PSECURITY_DESCRIPTOR((&raw mut sd).cast());
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            InitializeAcl(acl, acl_len as u32, ACL_REVISION)?;
+            for sid in &sids {
+                AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, PSID(sid.as_ptr() as _))?;
+            }
+            InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION)?;
+            SetSecurityDescriptorDacl(psd, true, Some(acl), false)?;
+            SetSecurityDescriptorControl(psd, SE_DACL_PROTECTED, SE_DACL_PROTECTED)?;
+            SetFileSecurityW(PCWSTR(wide.as_ptr()), DACL_SECURITY_INFORMATION, psd).ok()?;
+        }
+        Ok(())
+    }
+
+    /// The SIDs granted access, in ACE order: current user, SYSTEM, Administrators.
+    pub(super) fn sids() -> io::Result<[Vec<u8>; 3]> {
+        Ok([user_sid()?, well_known(WinLocalSystemSid)?, well_known(WinBuiltinAdministratorsSid)?])
+    }
+
+    fn user_sid() -> io::Result<Vec<u8>> {
+        // TOKEN_USER plus a SID of at most SECURITY_MAX_SID_SIZE bytes; u64 storage for the pointer's alignment.
+        let mut buffer = [0u64; 16];
+        let mut len = 0;
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+            let result = GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buffer.as_mut_ptr().cast()),
+                size_of_val(&buffer) as u32,
+                &mut len,
+            );
+            let _ = CloseHandle(token);
+            result?;
+            let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            Ok(std::slice::from_raw_parts(sid.0.cast::<u8>(), GetLengthSid(sid) as usize).to_vec())
+        }
+    }
+
+    fn well_known(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Vec<u8>> {
+        let mut sid = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
+        let mut len = SECURITY_MAX_SID_SIZE;
+        unsafe { CreateWellKnownSid(kind, None, Some(PSID(sid.as_mut_ptr().cast())), &mut len)? };
+        sid.truncate(len as usize);
+        Ok(sid)
+    }
+}
+
+/// Asserts that `path` carries exactly the owner-only protected DACL.
+#[cfg(all(test, windows))]
+pub fn assert_private(path: &Path) {
+    use std::{mem::size_of, os::windows::ffi::OsStrExt};
+    use windows::{
+        core::PCWSTR,
+        Win32::Security::{
+            GetAce, GetFileSecurityW, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, ACCESS_ALLOWED_ACE,
+            ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+        },
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buffer = vec![0u64; 512];
+    let mut needed = 0;
+    let psd = PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast());
+    let expected = windows_acl::sids().unwrap();
+    unsafe {
+        let info = DACL_SECURITY_INFORMATION.0;
+        GetFileSecurityW(PCWSTR(wide.as_ptr()), info, Some(psd), (buffer.len() * 8) as u32, &mut needed)
+            .ok()
+            .unwrap();
+        let (mut control, mut revision) = (0u16, 0u32);
+        GetSecurityDescriptorControl(psd, &mut control, &mut revision).unwrap();
+        assert_ne!(control & SE_DACL_PROTECTED.0, 0, "DACL must not inherit from the folder");
+        let (mut present, mut defaulted) = (Default::default(), Default::default());
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        GetSecurityDescriptorDacl(psd, &mut present, &mut acl, &mut defaulted).unwrap();
+        assert!(present.as_bool() && !acl.is_null());
+        assert_eq!((*acl).AceCount, 3);
+        for (index, sid) in expected.iter().enumerate() {
+            let mut ace = std::ptr::null_mut();
+            GetAce(acl, index as u32, &mut ace).unwrap();
+            let ace = &*ace.cast::<ACCESS_ALLOWED_ACE>();
+            assert_eq!((ace.Header.AceType, ace.Header.AceFlags), (0, 0), "allow ACE, not inherited");
+            assert_eq!(ace.Mask, windows_acl::FILE_ALL_ACCESS);
+            let start = (&raw const ace.SidStart).cast::<u8>();
+            let len = ace.Header.AceSize as usize - (size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>());
+            assert_eq!(std::slice::from_raw_parts(start, len), sid.as_slice());
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn temp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("tapamori-acl-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn restrict_sets_a_protected_owner_only_dacl() {
+        let dir = temp_dir();
+        let path = dir.join("secret.json");
+        fs::write(&path, "x").unwrap();
+        restrict(&path).unwrap();
+        assert_private(&path);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn create_is_private_and_replaces_a_planted_file() {
+        let dir = temp_dir();
+        let path = dir.join("secret.tmp");
+        fs::write(&path, "planted").unwrap();
+        let (mut file, acl) = create_unlogged(&path).unwrap();
+        acl.unwrap();
+        io::Write::write_all(&mut file, b"new").unwrap();
+        drop(file);
+        assert_private(&path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

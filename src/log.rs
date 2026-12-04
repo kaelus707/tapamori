@@ -22,11 +22,16 @@ fn slot() -> &'static Mutex<Option<Sink>> {
     LOG.get_or_init(|| Mutex::new(None))
 }
 
-/// Truncates or creates the file. Errors are ignored: `logln!` then writes nowhere.
+/// Creates the file afresh, owner-only. Errors are ignored: `logln!` then writes nowhere.
 pub fn init(path: &Path) {
-    *slot().lock().unwrap_or_else(|e| e.into_inner()) = File::create(path)
-        .ok()
-        .map(|file| Sink { file: Some(file), path: path.to_path_buf(), written: 0 });
+    *slot().lock().unwrap_or_else(|e| e.into_inner()) =
+        create(path).map(|file| Sink { file: Some(file), path: path.to_path_buf(), written: 0 });
+}
+
+/// The ACL result is dropped: logging it here would re-enter the log lock. main's startup pass over the data
+/// files re-applies it to the log and reports a failure.
+fn create(path: &Path) -> Option<File> {
+    crate::acl::create_unlogged(path).ok().map(|(file, _)| file)
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -36,8 +41,9 @@ pub fn path() -> Option<PathBuf> {
 impl Sink {
     fn rotate(&mut self) {
         drop(self.file.take());
+        // The rename keeps the log's owner-only DACL on log.old.
         let _ = std::fs::rename(&self.path, self.path.with_extension("log.old"));
-        self.file = File::create(&self.path).ok();
+        self.file = create(&self.path);
         self.written = 0;
     }
 
@@ -54,7 +60,7 @@ impl Sink {
         if line_len > limit.saturating_sub(self.written) {
             self.rotate();
         } else if self.file.is_none() {
-            self.file = File::create(&self.path).ok();
+            self.file = create(&self.path);
         }
         if let Some(file) = &mut self.file {
             let _ = file.write_all(line.as_bytes());
@@ -78,7 +84,7 @@ macro_rules! logln {
 
 #[cfg(test)]
 mod tests {
-    use super::{File, Sink};
+    use super::{create, Sink};
     use std::fs;
 
     const TIME: (u16, u16, u16) = (1, 2, 3);
@@ -87,7 +93,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tapamori-log-{}", rand::random::<u64>()));
         fs::create_dir(&dir).unwrap();
         let path = dir.join("tapamori.log");
-        let mut sink = Sink { file: Some(File::create(&path).unwrap()), path, written: 0 };
+        let mut sink = Sink { file: Some(create(&path).unwrap()), path, written: 0 };
         test(&mut sink);
         drop(sink);
         fs::remove_dir_all(dir).unwrap();
@@ -139,6 +145,10 @@ mod tests {
             assert_eq!(archived, format!("01:02:03 {first}\n01:02:03 {second}\n"));
             assert_eq!(current, "01:02:03 latest\n");
             assert!(archived.len() <= 100 && current.len() <= 100);
+            #[cfg(windows)]
+            for path in [sink.path.clone(), sink.path.with_extension("log.old")] {
+                crate::acl::assert_private(&path);
+            }
         });
     }
 

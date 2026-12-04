@@ -213,7 +213,7 @@ fn write_state(path: &Path, state: &State) -> std::io::Result<()> {
     // Write to a temp file and rename so a crash never leaves a half-written state.
     let contents = serde_json::to_vec_pretty(state)?;
     let tmp = with_suffix(path, ".tmp");
-    let mut f = std::fs::File::create(&tmp)?;
+    let mut f = crate::acl::create(&tmp)?;
     let result = f.write_all(&contents).and_then(|()| f.sync_all());
     drop(f);
     let result = result.and_then(|()| std::fs::rename(&tmp, path));
@@ -531,6 +531,15 @@ mod tests {
         let result = pairing.try_pair(&code, Instant::now(), label, unix);
         let PairResult::Ok(token) = result else { panic!("expected token, got {result:?}") };
         token
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn state_file_is_owner_only() {
+        let p = tmp();
+        Pairing::load_or_create(&p).unwrap();
+        crate::acl::assert_private(&p);
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]
