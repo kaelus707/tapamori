@@ -31,6 +31,7 @@ const chars = (s) => [...s.replace(/\r\n/g, "\n")].length;
 const REPEAT_DEFAULT = ["volume_up", "volume_down"];
 const MAX_PAGES = 20;
 const MAX_IMAGE = 1048576;
+const IMAGE_TOO_BIG = "Use an image of at most 1 MB"; // the server's 413 text
 const DRAG_PX = 6;
 const SAVED_KEY = "tapamori.editor.saved";
 const NOTICE = "Saving rewrites tapamori.toml. Comments are not kept; the previous file is saved as tapamori.toml.bak.";
@@ -43,6 +44,7 @@ let dirty = false;
 let sel = { p: 0, b: -1 }; // b === -1: no key chosen
 let broken = false; // the file on disk does not parse; Save stays locked
 let saving = false;
+let checkShown = false; // the bar shows a check() finding, so typing re-checks it
 let loading = false; // a reload is pending; the editor is inert so no edit can be lost to it
 // Page key -> the page object it opens. Renames follow this binding, never the name, so a
 // name that collides with another page for a moment cannot capture that page's links.
@@ -137,6 +139,7 @@ const imageUsed = (name) => cfg.pages.some((pg) => pg.buttons.some((k) => k.imag
 
 /** Bar under the top bar; an empty msg hides it. action: { label, run }. */
 function showBar(msg, kind, action) {
+  checkShown = false;
   const bar = $("bar"), act = $("bar-act");
   bar.hidden = !msg;
   bar.className = "bar " + (kind === "info" ? "info" : "error");
@@ -149,17 +152,18 @@ function showBar(msg, kind, action) {
 function errorBar(status, data, withReload) {
   if (status === 0) return showBar(OFFLINE, "error");
   if (status === 404) return showBar(EXPIRED, "error");
-  const msg = (data && data.error) || "Tapamori answered with an error (" + status + ").";
+  const msg = (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
   showBar(msg, "error", withReload ? { label: "Reload", run: load } : null);
 }
 
-function ask(text, okLabel) {
+/** Destructive confirms start on Cancel; okFirst (the harmless save notice) starts on the OK button. */
+function ask(text, okLabel, okFirst) {
   const dlg = $("ask");
   $("ask-text").textContent = text;
   $("ask-ok").textContent = okLabel;
   dlg.returnValue = "";
   dlg.showModal();
-  $("ask-ok").focus();
+  (okFirst ? $("ask-ok") : dlg.querySelector('button[value=""]')).focus();
   return new Promise((resolve) => dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"), { once: true }));
 }
 
@@ -210,10 +214,10 @@ function actionProblem(k, c, names) {
   if (a === "launch" && !k.target) return "Launch needs a target: a program, file or URL.";
   if (a === "hotkey" && !k.keys) return "Hotkey needs keys, for example ctrl+shift+m.";
   if (a === "page" && !(k.target && names.some((n) => sameName(n, k.target)))) return "Choose the page this button opens.";
-  if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first";
-  if (a === "adguard_protection" && !c.adguard) return "Set up AdGuard Home under Integrations first";
-  if (a === "obs_scene" && !k.target) return "Enter a scene name";
-  if (a === "obs_mute" && !k.target) return "Enter an audio source name";
+  if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first.";
+  if (a === "adguard_protection" && !c.adguard) return "Set up AdGuard Home under Integrations first.";
+  if (a === "obs_scene" && !k.target) return "Enter a scene name.";
+  if (a === "obs_mute" && !k.target) return "Enter an audio source name.";
   if (a === "text") {
     const t = (k.text || "").replace(/\r\n/g, "\n");
     if (!t) return "Enter the text to type.";
@@ -250,8 +254,8 @@ function stepsProblem(k, c, names) {
 
 function check(c) {
   // URL findings open the Integrations dialog instead of choosing a key.
-  if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://", dialog: true };
-  if (c.adguard && !(c.adguard.url || "").startsWith("http://")) return { p: -1, b: -1, msg: "AdGuard URL must start with http://", dialog: true };
+  if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://.", dialog: true };
+  if (c.adguard && !(c.adguard.url || "").startsWith("http://")) return { p: -1, b: -1, msg: "AdGuard URL must start with http://.", dialog: true };
   const names = [];
   for (let p = 0; p < c.pages.length; p++) {
     const pg = c.pages[p];
@@ -284,18 +288,20 @@ async function save() {
   const found = check(cfg);
   if (found) {
     showBar(found.msg, "error");
+    checkShown = true;
     if (found.dialog) return openIntegrations(found.msg);
+    if ($("integrations").open) $("integrations").close();
     sel = { p: found.p, b: found.b };
     render();
     if (found.step !== undefined) focusStep(found.step);
     return;
   }
+  saving = true; // also covers the first-save notice, so a second Ctrl+S cannot open another
+  renderTop();
   if (!savedBefore()) {
-    if (!(await ask(NOTICE, "Save"))) return;
+    if (!(await ask(NOTICE, "Save", true))) { saving = false; renderTop(); return; }
     try { localStorage.setItem(SAVED_KEY, "1"); } catch (e) { /* no storage: the notice comes again next time */ }
   }
-  saving = true;
-  renderTop();
   const sent = edits;
   const secrets = sentSecrets();
   const { status, data } = await api("PUT", "/api/editor/config", { rev, config: cfg });
@@ -305,8 +311,8 @@ async function save() {
     dirty = edits !== sent;
     settleSecrets(secrets);
     // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
-    const notes = [data.warning, data.restart && "Restart Tapamori to use the new port"].filter(Boolean);
-    showBar(notes.join(" "), data.warning ? "error" : "info");
+    showBar(data.warning || "", "error");
+    if (data.restart) $("restart").hidden = false; // only a page reload hides it
   } else {
     errorBar(status, data, status === 409);
   }
@@ -321,6 +327,10 @@ async function discard() {
 function changed() {
   edits++;
   dirty = true;
+  if (checkShown) {
+    const f = check(cfg);
+    if (f) { showBar(f.msg, "error"); checkShown = true; } else showBar("");
+  }
   render();
 }
 
@@ -438,12 +448,15 @@ function seenText(d, nowSec) {
 /** Result of a device call. Shown in the dialog (the page bar sits behind its backdrop). A 404 with a message means the device is gone, so refresh; a bare 404 is the guard (expired session). */
 function devFail(status, data) {
   if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
-  $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 ? EXPIRED : (data && data.error) || "Tapamori answered with an error (" + status + ").";
+  $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
 }
 
-async function loadDevices(keepMsg) {
+async function loadDevices(keepMsg, after) {
   const { status, data } = await api("GET", "/api/editor/devices");
-  if (status !== 200 || !Array.isArray(data)) return errorBar(status, data, false);
+  if (status !== 200 || !Array.isArray(data)) {
+    $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
+    return;
+  }
   if (keepMsg !== true) $("dev-msg").textContent = "";
   const list = $("dev-list"), now = Math.floor(Date.now() / 1000);
   // Keyed in-place update: a row that survives is never detached or moved, so an open rename input keeps focus and draft.
@@ -458,10 +471,12 @@ async function loadDevices(keepMsg) {
     prev = li;
   }
   $("dev-empty").hidden = data.length > 0;
+  if (after) after();
 }
 
 function deviceRow(first, now) {
   let d = first; // the latest server copy; an open input compares against `orig` instead
+  const list = $("dev-list");
   const li = document.createElement("li");
   li.dataset.id = d.id;
   const main = document.createElement("div");
@@ -500,13 +515,13 @@ function deviceRow(first, now) {
     input.autocomplete = "off";
     let done = false;
     li.dropDraft = () => { done = true; }; // the device is gone: its removal must not save
-    const finish = async (save) => {
+    const finish = async (save, byKey) => {
       if (done) return;
       const label = input.value;
       done = true;
       if (!save || label === orig) { input.replaceWith(name); if (!save) name.focus(); return; }
       const { status, data } = await api("PATCH", "/api/editor/devices/" + encodeURIComponent(d.id), { label });
-      if (status === 200) { input.replaceWith(name); return loadDevices(); }
+      if (status === 200) { input.replaceWith(name); return loadDevices(false, byKey && (() => list.querySelector('li[data-id="' + CSS.escape(d.id) + '"] .dev-name').focus())); }
       if (status === 400) { // keep the field open
         done = false;
         $("dev-msg").textContent = (data && data.error) || "Could not rename.";
@@ -517,7 +532,7 @@ function deviceRow(first, now) {
       devFail(status, data);
     };
     input.onkeydown = (e) => {
-      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      if (e.key === "Enter") { e.preventDefault(); finish(true, true); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
     };
     input.onblur = () => finish(true);
@@ -528,7 +543,13 @@ function deviceRow(first, now) {
   del.onclick = async () => {
     if (!(await ask("Unpair " + d.label + "? It must enter the pairing code again.", "Unpair"))) return;
     const { status, data } = await api("DELETE", "/api/editor/devices/" + encodeURIComponent(d.id));
-    if (status === 204) return loadDevices();
+    if (status === 204) {
+      const rows = [...list.children], at = rows.indexOf(li);
+      return loadDevices(false, () => {
+        const now = [...list.children];
+        (now[at] || now[at - 1]) ? (now[at] || now[at - 1]).querySelector(".dev-name").focus() : $("dev-close").focus();
+      });
+    }
     devFail(status, data);
   };
   li.update(d, now);
@@ -548,7 +569,8 @@ function wireDevices() {
 
 function renderTop() {
   $("save").disabled = !dirty || broken || saving || loading;
-  $("dirty").textContent = dirty ? "Unsaved changes" : "";
+  const note = dirty ? "Unsaved changes" : "";
+  if ($("dirty").textContent !== note) $("dirty").textContent = note; // a live region: rewriting the same text would announce it on every keystroke
   $("port").disabled = !cfg || loading;
   $("integrations-open").disabled = !cfg || loading; // outside #editor, so the reload lock needs it too
   if (cfg) setVal($("port"), String(cfg.port));
@@ -704,10 +726,10 @@ function renderForm() {
   pick.textContent = "";
   const none = document.createElement("option");
   none.value = "";
-  none.textContent = k.target ? "Missing page: " + k.target : "Choose a page";
-  pick.append(none);
   let linked = cfg.pages.indexOf(linkOf.get(k));
   if (linked < 0 && k.target) linked = cfg.pages.findIndex((pg) => sameName(pg.name, k.target));
+  none.textContent = linked < 0 && k.target ? "Missing page: " + k.target : "Choose a page";
+  pick.append(none);
   cfg.pages.forEach((pg, i) => {
     const o = document.createElement("option");
     o.value = String(i);
@@ -761,7 +783,9 @@ function stepRow(k, s, i) {
     stepFocus = [i, "sel"];
     changed();
   };
-  head.append(sel);
+  const tools = document.createElement("span");
+  tools.className = "step-tools"; // wraps below the action as one group
+  head.append(sel, tools);
   const tool = (cls, glyph, label, off, run) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -771,7 +795,7 @@ function stepRow(k, s, i) {
     b.setAttribute("aria-label", label + " (step " + n + ")");
     b.disabled = off;
     b.onclick = run;
-    head.append(b);
+    tools.append(b);
   };
   const move = (d, cls) => () => {
     k.steps.splice(i + d, 0, k.steps.splice(i, 1)[0]);
@@ -834,7 +858,7 @@ function stepRow(k, s, i) {
     ta.spellcheck = false;
     ta.value = s.text || "";
     const count = document.createElement("span");
-    count.className = "count";
+    count.className = "chars";
     count.setAttribute("aria-live", "polite");
     showCount(count, ta.value);
     ta.oninput = () => {
@@ -882,11 +906,11 @@ async function deleteButton() {
 }
 
 async function uploadImage(file) {
-  if (file.size > MAX_IMAGE) return showBar("Images can be at most 1 MiB", "error");
+  if (file.size > MAX_IMAGE) return showBar(IMAGE_TOO_BIG, "error");
   const k = button();
   const name = file.name.normalize("NFKD").replace(/[^\x20-\x7e]/g, "");
   const { status, data } = await api("POST", "/api/editor/image", null, file, { "X-File-Name": name });
-  if (status === 413) return showBar("Images can be at most 1 MiB", "error");
+  if (status === 413) return showBar((data && data.error) || IMAGE_TOO_BIG, "error");
   if (status !== 200 || !data || typeof data.name !== "string") return errorBar(status, data, false);
   showBar("");
   // The button that started the upload, even if another one is selected now, while it is still in the draft.
@@ -903,7 +927,7 @@ async function openPicker() {
   dlg.showModal();
   const { status, data } = await api("GET", "/api/editor/images");
   if (status !== 200 || !data || !Array.isArray(data.images)) {
-    $("pick-msg").textContent = status === 0 ? OFFLINE : "Could not list the images (" + status + ").";
+    $("pick-msg").textContent = status === 0 ? OFFLINE : "Could not list the images (HTTP " + status + ").";
     return;
   }
   const k = button();
@@ -920,6 +944,7 @@ async function openPicker() {
     const label = document.createElement("span");
     label.className = "tile-name";
     label.textContent = name;
+    use.title = name; // the tile cuts long names short
     use.append(view, label);
     use.onclick = () => {
       if (button() === k && k) { k.image = name; changed(); }
@@ -930,6 +955,7 @@ async function openPicker() {
     del.type = "button";
     del.className = "btn danger tile-del";
     del.textContent = "Delete image";
+    del.setAttribute("aria-label", "Delete image " + name);
     if (imageUsed(name)) {
       del.disabled = true;
       del.title = "This image is used by a button";
@@ -943,7 +969,7 @@ async function openPicker() {
         $("tiles-empty").hidden = tiles.children.length > 0;
         return;
       }
-      const msg = (r.data && r.data.error) || (r.status === 0 ? OFFLINE : "Could not delete the image (" + r.status + ").");
+      const msg = (r.data && r.data.error) || (r.status === 0 ? OFFLINE : "Could not delete the image (HTTP " + r.status + ").");
       $("pick-msg").textContent = msg; // the bar sits behind the open dialog
       showBar(msg, "error");
     };

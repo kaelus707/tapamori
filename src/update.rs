@@ -81,7 +81,10 @@ pub fn parse_release(body: &[u8]) -> Option<Release> {
 }
 
 pub fn download_url(html_url: &str) -> &str {
-    if html_url.starts_with(RELEASES_PREFIX)
+    if html_url.strip_prefix(RELEASES_PREFIX).is_some_and(|suffix| {
+        let path = suffix.split(['?', '#']).next().unwrap_or_default();
+        !path.split('/').any(|segment| matches!(segment, "." | ".."))
+    })
         && !html_url
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control())
@@ -524,6 +527,8 @@ mod tests {
             "https://github.com/kaelus707/tapamori/releases/\n",
             "https://github.com/kaelus707/tapamori/releases/\u{7f}",
             "https://github.com/kaelus707/Tapamori/releases/",
+            "https://github.com/kaelus707/tapamori/releases/../../x/y",
+            "https://github.com/kaelus707/tapamori/releases/tag/./v1",
         ] {
             assert_eq!(download_url(url), FALLBACK_URL, "{url:?}");
         }

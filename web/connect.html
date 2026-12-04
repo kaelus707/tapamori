@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tapamori: connect</title>
+<style>
+:root {
+  --bg: #0b0c0e;
+  --key-top: #16181c;
+  --key-bottom: #111316;
+  --line: #2a2e35;
+  --text: #e8eaed;
+  --muted: #9aa0a8;
+  --accent-default: #7fb4ff;
+  --ok: #3ddc84;
+  --err: #ff5d5d;
+  --offline: #e0a93b;
+  --gap: 12px;
+  --radius: 18px;
+  --target: 44px;
+  --dur: 180ms;
+  color-scheme: dark;
+}
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { width: 100%; max-width: 360px; padding: 32px 16px; text-align: center; }
+h1 { margin: 0; font-size: 16px; font-weight: 600; }
+.ver { color: var(--muted); font-size: 13px; }
+.qr { margin: 24px auto 16px; width: 240px; max-width: 100%; padding: 12px; background: #fff; border-radius: var(--radius); box-sizing: border-box; }
+.qr img { display: block; width: 100%; height: auto; }
+ul { list-style: none; margin: 0 0 24px; padding: 0; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+ul li:first-child { color: var(--accent-default); }
+.label { color: var(--muted); font-size: 13px; margin: 0; }
+.code { margin: 4px 0 24px; padding-left: .2em; font-size: 48px; font-weight: 600; letter-spacing: .2em; font-variant-numeric: tabular-nums; } /* padding: optical center despite the trailing tracking */
+ol { text-align: left; color: var(--muted); padding-left: 20px; margin: 0 0 24px; }
+.warn { color: var(--err); margin: 24px 0; }
+.hint { color: var(--muted); margin: 24px 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>Tapamori</h1>
+<div class="ver" id="ver" hidden></div>
+<div id="info" hidden>
+<div id="address" hidden>
+<div class="qr"><img id="qr" alt=""></div>
+<ul id="urls"></ul>
+<ol><li>Scan with the iPad camera, then enter the code</li><li>iPad and PC must be on the same network</li></ol>
+</div>
+<p class="warn" id="nonet" hidden>No network found. Connect this PC to your local network.</p>
+<p class="label">Pairing code</p>
+<div class="code" id="code"></div>
+</div>
+<p class="hint" id="msg" hidden></p>
+</main>
+<script>
+// The tray opens /connect#<secret>. Keep it in memory only and drop it from the address bar at once.
+const secret = /^#[0-9a-f]{64}$/.test(location.hash) ? location.hash.slice(1) : "";
+history.replaceState(null, "", "/connect");
+const $ = (id) => document.getElementById(id);
+const say = (text) => { $("info").hidden = $("ver").hidden = true; $("msg").textContent = text; $("msg").hidden = false; };
+const fromTray = "Open this page from the Tapamori tray menu.";
+if (!secret) {
+  say(fromTray);
+} else {
+  fetch("/api/editor/connect", { headers: { "X-Tapamori-Editor": secret } }).then(
+    (res) => res.status !== 200 ? say(fromTray) : res.json().then((info) => {
+      $("ver").textContent = "v" + info.version;
+      $("ver").hidden = false;
+      $("code").textContent = info.code;
+      if (info.urls.length && info.qr) {
+        $("qr").src = info.qr;
+        $("qr").alt = "QR code for " + info.urls[0];
+        for (const url of info.urls) {
+          const li = document.createElement("li");
+          li.textContent = url;
+          $("urls").appendChild(li);
+        }
+        $("address").hidden = false;
+      } else {
+        $("nonet").hidden = false;
+      }
+      $("info").hidden = false;
+    }),
+    () => say("Tapamori is not running. Start it, then open this page from the tray menu.")
+  ).catch(() => say(fromTray)); // a bad reply (not JSON, wrong shape) never leaves a blank page
+}
+</script>
+</body>
+</html>

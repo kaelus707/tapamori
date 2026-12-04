@@ -110,7 +110,10 @@ pub fn cpu_percent(prev: CpuTimes, now: CpuTimes) -> Option<u8> {
 }
 
 pub fn clean_media_text(raw: &str) -> Option<String> {
-    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+    let cleaned: String = raw
+        .chars()
+        .filter(|&ch| !ch.is_control() && !matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return None;
@@ -520,6 +523,7 @@ mod tests {
 
     #[test]
     fn clean_media_text_rules() {
+        assert_eq!(clean_media_text("a\u{202E}b\u{2066}c").as_deref(), Some("abc"));
         assert_eq!(
             clean_media_text("  Song\u{7}\n Title  ").as_deref(),
             Some("Song Title")

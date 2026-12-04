@@ -1,0 +1,252 @@
+# Changelog
+
+All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+
+Only 0.1.0 is a final release. 0.2.0 to 0.9.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the 0.9.0 state once that test passes.
+
+## [Unreleased]
+
+### Planned after 1.0
+
+- Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
+- The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.9.0] - 2026-12-04
+
+Pre-release: v0.9.0-rc.1.
+
+No new features: this version polishes, hardens and documents what is there. Every `tapamori.toml` and `tapamori-state.json` from 0.1 to 0.8 loads unchanged.
+
+### Added
+
+- `CHANGELOG.md`. The README is rebuilt in one order, with a table of all actions, and a test checks that every TOML example in it loads.
+
+### Changed
+
+- `tapamori.log` no longer stops at 1 MB. It moves to `tapamori.log.old`, replacing an older one, and a new log starts.
+- Deck: a running macro key shows a steady dashed edge instead of a pulse, and screen readers hear it as busy. The offline dot no longer pulses or fades in.
+- Deck: images fill the key down to the label, so wide pictures span the key.
+- Deck: toasts and the config error bar use the deck's own colors, animations last at most 180 ms, and "Reduce motion" turns all of them off. Labels on phones are larger, and the pairing code placeholder is easier to read.
+- Editor: every control is at least 44 px tall, and fields show a clear focus ring. In a narrow window or at 200 % zoom the three columns stack, so nothing is cut off. On wide screens a macro step's action and its buttons share one row.
+- Editor: error messages read "(HTTP n)" like the deck, and the Integrations hint names AdGuard Home.
+
+### Fixed
+
+- Too large uploads and configurations get a JSON error that the editor shows: `Use an image of at most 1 MB` or `The configuration can be at most 1 MB`.
+- A saved deck that gives the program in front its own page switches the iPad to it at once, not on the next live change.
+- An AdGuard Home that refuses connections shows as not reachable instead of timing out.
+- Deck: a key's green or red flash shows even when the deck redraws meanwhile, and the screen no longer stays awake after the deck is hidden.
+- Editor: the "Restart Tapamori" hint stays until you reload, a check message goes away as soon as you fix it, the first save shows its notice once, Devices errors appear inside the dialog, and the Integrations dialog closes when a check points to a button.
+- Connect page: a broken reply shows the tray hint instead of a blank page.
+
+### Security
+
+- The connect page needs the tray's secret, like the editor. Opening `/connect` by hand shows "Open this page from the Tapamori tray menu.", so another program or Windows user on the PC cannot read the pairing code from it.
+- Request bodies are capped: 4 KB for pairing and presses, 1 MB for the configuration.
+- Each device keeps at most 4 live connections. A fifth closes the oldest with code 4002 ("Too many connections"), and that one does not reconnect by itself.
+- Device keys and the pairing code are compared in constant time. The editor API answers unknown methods with 404.
+- A wrongly typed `args` is reported as "`args` must be a string" instead of quoting the value.
+- Media titles lose bidirectional control characters, and the update check opens only real GitHub release pages.
+- Tapamori's data files (`tapamori.toml` and its backups, `tapamori-state.json`, `tapamori.log` and `tapamori.log.old`) are limited to your account, SYSTEM and Administrators, when written and at each start, so other Windows users on the PC cannot read them. Images are not restricted.
+- Live connections from another web page get 403. Live connections that have not proven their pairing are capped at 4 per address and 64 in total (503 above that), and a pairing request that arrives too slowly gets 408.
+- The pairing lockout works per device address: 5 wrong codes lock that address for 60 s, doubling up to 1 hour, so a device that keeps guessing only lengthens its own lock. Wrong codes from several addresses add up, at most 5 per address. At 10, pairing pauses for everyone for 60 s, doubling up to 1 hour with each further pause, and Tapamori picks a new pairing code by itself. The count starts again after each pause. Paired devices stay paired. To see the new code, open the connect page again from the tray (**Show address / QR code**); reloading a page that is already open only shows the hint. One device alone can no longer lock you out.
+- The deck page cannot be shown inside another site's frame.
+- Deck and editor revisions are keyed per run, so they reveal nothing about the configuration. After a restart, an open deck redraws once.
+- A running macro stops before its next action once its device is unpaired.
+- Upgrading: if other Windows users could read your Tapamori folder before 0.9, choose **New pairing code…** once after updating. This replaces device keys someone could have read; then pair your iPad again.
+- The README has a Security section: a trusted network only, AdGuard Home credentials only on the same PC, and a folder that only you can write.
+
+## [0.8.0] - 2026-12-04
+
+Pre-release: v0.8.0-rc.1.
+
+### Added
+
+- **Devices** in the editor: list every paired device with its name, pairing date and online or last-seen time; rename a device, or unpair one. Unpairing closes its live connection at once.
+- New devices are named after their kind, for example "iPad", "iPhone" or "iPad (Home Screen)".
+- Home Screen support: a web app manifest and icons, so Tapamori opens full screen.
+- The deck tries to keep the iPad screen on while it is visible.
+- **Check for updates…** in the tray menu. It asks GitHub only when you click and never downloads anything.
+
+### Changed
+
+- The **Start with Windows** checkmark follows the switch under Windows Settings → Apps → Startup, and clicking it turns that switch back on.
+- Devices paired before 0.8 are called "Device". The state file loads unchanged.
+
+### Fixed
+
+- The Devices list keeps a rename in progress when it refreshes, and shows unpair errors.
+- When the browser cannot open, the tray shows the update page's address.
+
+### Security
+
+- The update check is one HTTPS request to `api.github.com`, follows no redirects and opens only GitHub release pages.
+
+## [0.7.0] - 2026-12-03
+
+Pre-release: v0.7.0-rc.1.
+
+### Added
+
+- `now_playing` key: shows the title and artist of the current media session. Tapping it plays or pauses.
+- `stat` tiles: CPU, RAM or the clock.
+- Both in the editor.
+
+### Fixed
+
+- Media titles are read on their own thread, so a hung media app cannot stall volume or live updates. A request that stalls is cancelled after 3 s, and the tile clears.
+- Tile readouts scale to the key, so "100 %" and "11:59 AM" are never cut off.
+
+### Security
+
+- Titles, CPU and RAM are read only while a deck shows such a tile. Titles never appear in the log or the deck data.
+
+## [0.6.0] - 2026-12-03
+
+Pre-release: v0.6.0-rc.1.
+
+### Added
+
+- `text` action: types a fixed text with Unicode input, independent of the keyboard layout.
+- `url` action: opens an `http://` or `https://` link in the default browser.
+- `multi` action: a macro of up to 20 steps with waits. One macro runs at a time, within 20 s, and the first failing step stops it.
+- The editor edits texts, links and macro steps.
+- A running macro key is marked, and macro keys ignore taps meanwhile.
+
+### Fixed
+
+- A running macro stops when `[obs]` or `[adguard]` change.
+- `url` links need a host name, in the TOML and in the editor.
+
+### Security
+
+- Texts, links and macro steps never reach the iPad, error messages or the log. The `launch` error no longer names its target.
+- OBS failures reply "OBS rejected the request" instead of passing on OBS's own text.
+
+## [0.5.0] - 2026-12-03
+
+Pre-release: v0.5.0-rc.1.
+
+### Added
+
+- `[obs]` integration for OBS 28 or newer: `obs_scene`, `obs_record`, `obs_stream` and `obs_mute`.
+- `[adguard]` integration for AdGuard Home: `adguard_protection`.
+- These keys light up for the active scene, recording, streaming, mute and protection, and show an offline dot when OBS or AdGuard cannot be reached.
+- **Integrations** in the editor. Changes apply without a restart.
+
+### Fixed
+
+- A paused recording keeps the record key lit, and mute lights follow OBS sources being removed, renamed or created.
+- An AdGuard toggle is never sent after the press has given up.
+
+### Security
+
+- Passwords are write-only in the editor.
+- OBS errors are redacted before the log and the reply, and integration config errors never quote values.
+- Integration addresses with a login are rejected, and AdGuard addresses reject a query or `#`.
+
+## [0.4.0] - 2026-12-03
+
+Pre-release: v0.4.0-rc.1.
+
+### Added
+
+- Button editor in the PC's browser (tray menu: **Edit buttons**): pages, a live preview, a form, drag and drop and keyboard shortcuts.
+- Images on keys: upload PNG, JPEG or WebP up to 1 MB into `images\`, or place files there by hand.
+- Saving keeps the previous file as `tapamori.toml.bak` (or `.bak.new`) and refuses to overwrite a hand edit made meanwhile.
+
+### Changed
+
+- Saving in the editor rewrites `tapamori.toml` without its comments.
+
+### Fixed
+
+- A failed image keeps the icon and is retried after 5 s, doubling up to 5 minutes.
+- The editor keeps unsaved edits and assigns an upload to the button it was meant for.
+
+### Security
+
+- The editor works only on the PC: a loopback connection, the right `Host` and a secret in the tray link. The secret is never logged.
+- Image names are cleaned, file types are checked by content, and files stay inside `images\`.
+
+## [0.3.0] - 2026-12-03
+
+Pre-release: v0.3.0-rc.1.
+
+### Added
+
+- Pages: `[[page]]` with a name, its own `columns` and its buttons, up to 20. A tab bar and sideways swipes flip pages.
+- `page` action: jump to a page by name.
+- Profiles: a page's `apps` switch the iPad to it when one of those programs comes to the front, and back when it goes.
+- The iPad remembers its page across reloads.
+
+### Changed
+
+- A deck without `[[page]]` is one page called Main. An existing `tapamori.toml` is never changed: add pages and new buttons, such as the volume slider from 0.2, yourself. The example file Tapamori writes when it starts without a `tapamori.toml` shows how.
+
+### Fixed
+
+- A swipe never fires a repeating key, and recovers from a lost touch.
+
+### Security
+
+- Only the name of the matching page goes to the iPad, never program or window names.
+
+## [0.2.0] - 2026-12-03
+
+Pre-release: v0.2.0-rc.1.
+
+### Added
+
+- Tray icon and menu instead of the console window. The connect page with the addresses, QR code and pairing code opens in the PC's browser.
+- **Start with Windows** in the tray menu: a per-user entry that needs no administrator rights.
+- Live key states over a live connection: mute and play/pause light up, and the volume keys show the level.
+- `volume` action: a full-width volume slider.
+- `tapamori.log` next to the EXE replaces the console output.
+
+### Changed
+
+- If you used a `shell:startup` shortcut with 0.1, delete it, or Tapamori starts twice. Tapamori reminds you and opens the Startup folder when you turn **Start with Windows** on.
+
+### Fixed
+
+- The tray icon comes back after Explorer restarts, also when Tapamori runs as administrator.
+- The slider drops changes queued while the PC was offline.
+
+### Security
+
+- The connect page answers only the PC itself.
+- The live connection limits message size before the device is checked.
+
+## [0.1.0] - 2026-12-03
+
+Includes v0.1.0-rc.1.
+
+### Added
+
+- One portable EXE that serves a touch deck for Safari on the iPad.
+- Pairing with a fixed 6-digit code, shown with the LAN addresses and a QR code in a console window. Devices stay paired across restarts.
+- Buttons in `tapamori.toml`: `launch`, `hotkey`, the media keys and `lock`, with a label, an icon and a color.
+- Holding a key repeats it; on by default for the volume keys.
+- The deck reloads `tapamori.toml` without a restart. A mistake shows an error bar with the line number, and the last valid deck stays active.
+- "PC offline – reconnecting…" while the PC is away, and an automatic reconnect.
+
+### Fixed
+
+- Taps are sent in order and dropped after an outage, a timeout or a redraw, and a held key stops when its press times out.
+
+### Security
+
+- After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
+- A press is checked against its device key before its body is read.
+
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.9.0-rc.1...HEAD
+[0.9.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.9.0-rc.1
+[0.8.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.8.0-rc.1
+[0.7.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.7.0-rc.1
+[0.6.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.6.0-rc.1
+[0.5.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.5.0-rc.1
+[0.4.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.4.0-rc.1
+[0.3.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.3.0-rc.1
+[0.2.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.2.0-rc.1
+[0.1.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.1.0

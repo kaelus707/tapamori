@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod log;
+mod acl;
 mod actions;
 mod adguard;
 mod audio;
@@ -18,7 +19,7 @@ mod update;
 
 use std::{
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     net::SocketAddr,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -34,6 +35,20 @@ use tokio::net::TcpListener;
 use tray::Command;
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
+/// Files that can hold the pairing code, tokens or credentials, including temp, backup and rotated copies.
+const DATA_FILES: [&str; 10] = [
+    "tapamori.toml",
+    "tapamori.toml.tmp",
+    "tapamori.toml.bak",
+    "tapamori.toml.bak.new",
+    "tapamori.toml.bak.tmp",
+    "tapamori-state.json",
+    "tapamori-state.json.tmp",
+    "tapamori-state.json.broken",
+    "tapamori.log",
+    "tapamori.log.old",
+];
+
 fn main() -> ExitCode {
     let (exe, dir, _instance_lock) = match locate_and_lock() {
         Ok(instance) => instance,
@@ -43,6 +58,10 @@ fn main() -> ExitCode {
         }
     };
     log::init(&dir.join("tapamori.log"));
+    // Files written before v0.9 kept the folder's ACL; this also reports an ACL failure on the new log.
+    for name in DATA_FILES {
+        acl::restrict_existing(&dir.join(name));
+    }
     if let Err(error) = start(&exe, &dir) {
         logln!("[startup] {error}");
         tray::error_box(&error);
@@ -86,7 +105,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
 
     let source = match fs::read_to_string(&config_path) {
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            fs::write(&config_path, DEFAULT_TOML).map_err(|_| {
+            acl::create(&config_path).and_then(|mut file| file.write_all(DEFAULT_TOML.as_bytes())).map_err(|_| {
                 format!(
                     "Cannot write to {}. Move tapamori.exe to a writable folder (not Program Files).",
                     dir.display()
@@ -133,9 +152,10 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         logln!("{warning}");
     }
 
-    let (live_tx, live_rx) = tokio::sync::watch::channel(audio::LiveState::default());
+    // The poller stops when no receiver is left, so main keeps one for its whole run.
+    let (live_tx, _live_keepalive) = tokio::sync::watch::channel(audio::LiveState::default());
     let wants = Arc::new(audio::Wants::default());
-    audio::spawn_poller(live_tx, wants.clone());
+    audio::spawn_poller(live_tx.clone(), wants.clone());
     // Scoped: the guard borrows the runtime, which `shutdown_background` consumes at the end.
     let (obs, adguard) = {
         let _rt = runtime.enter();
@@ -149,7 +169,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         last_error: Mutex::new(last_error),
         port,
         config_port,
-        live: live_rx,
+        live: live_tx,
         editor_secret: editor_secret(),
         images_dir: dir.join("images"),
         obs,
@@ -177,8 +197,14 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
             tray::error_box(&error);
         }
     };
-    let connect_url = format!("http://127.0.0.1:{port}/connect");
-    let open_connect = || open_url(&connect_url);
+    let connect = connect_url(port, &state.editor_secret);
+    let open_connect = || {
+        if !tray::open(&connect) {
+            // The secret is shown only in the local dialog, never logged.
+            logln!("[open] Could not open the connect page in the browser");
+            tray::error_box(&format!("Open this address in your browser: {connect}"));
+        }
+    };
     if !state.pairing.lock().unwrap().has_devices() {
         open_connect();
     }
@@ -288,6 +314,11 @@ fn editor_url(port: u16, secret: &str) -> String {
     format!("http://127.0.0.1:{port}/edit#{secret}")
 }
 
+/// Same as the editor: the connect page fetches the pairing code with the secret in the fragment.
+fn connect_url(port: u16, secret: &str) -> String {
+    format!("http://127.0.0.1:{port}/connect#{secret}")
+}
+
 /// The full URL with the secret: the bare `/edit` only shows a hint. Ctrl+C copies the dialog text.
 fn editor_open_failed(url: &str) -> String {
     format!("Could not open your browser. Open this address in it:
@@ -328,6 +359,11 @@ mod tests {
         let message = editor_open_failed(&editor_url(7878, "ab12"));
         assert!(message.ends_with("
 http://127.0.0.1:7878/edit#ab12"), "{message}");
+    }
+
+    #[test]
+    fn connect_url_carries_the_secret_only_in_the_fragment() {
+        assert_eq!(connect_url(7878, "ab12"), "http://127.0.0.1:7878/connect#ab12");
     }
 
     #[test]

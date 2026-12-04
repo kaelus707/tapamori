@@ -503,9 +503,9 @@ struct RawButton {
     image: Option<Spanned<String>>,
     color: Option<Spanned<String>>,
     action: Option<Spanned<String>>,
-    // Untyped: a toml type error would quote the value (a text, link or launch target).
+    // Untyped: a toml type error would quote the value (a text, link, launch target or its arguments).
     target: RawField,
-    args: Option<String>,
+    args: RawField,
     keys: Option<Spanned<String>>,
     repeat: Option<bool>,
     text: RawField,
@@ -819,7 +819,7 @@ fn parse_action(
             target: target
                 .clone()
                 .ok_or_else(|| err(span.clone(), "`launch` needs `target`".into()))?,
-            args: b.args.clone(),
+            args: raw_string(src, &span, &b.args, "args", prefix)?,
         },
         "hotkey" => {
             let k = b
@@ -929,7 +929,7 @@ fn parse_step(
             action,
             wait,
             target: raw_string(src, &span, &s.target, "target", &prefix)?,
-            args: s.args.clone(),
+            args: raw_string(src, &span, &s.args, "args", &prefix)?,
             keys: s.keys.as_ref().map(|k| k.get_ref().clone()),
             text: raw_string(src, &span, &s.text, "text", &prefix)?,
         })
@@ -1071,7 +1071,7 @@ fn parse_button(
         color: b.color.map(Spanned::into_inner),
         action: act.into_inner(),
         target,
-        args: b.args,
+        args: raw_string(src, &span, &b.args, "args", "")?,
         keys: b.keys.map(Spanned::into_inner),
         repeat: b.repeat,
         text: raw_string(src, &span, &b.text, "text", "")?,
@@ -1093,7 +1093,7 @@ pub const EDITOR_HEADER: &str = "\
 # Tapamori buttons, saved by the editor (tray menu: Edit buttons).\n\
 # You can still edit this file by hand. The editor rewrites it on save and\n\
 # does not keep comments; the previous file is kept as tapamori.toml.bak.\n\
-# Field reference: README, section \"Your own buttons\".\n\n";
+# Field reference: README, sections \"Editing tapamori.toml by hand\" and \"Actions\".\n\n";
 
 #[derive(Serialize)]
 struct TomlOut<'a> {
@@ -1173,7 +1173,7 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
     let staged_bak = path.with_extension("toml.bak.tmp");
     let mut staged = false;
     let result = (|| {
-        let mut file = fs::File::create(&temp)?;
+        let mut file = crate::acl::create(&temp)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         drop(file);
@@ -1185,9 +1185,9 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
         if !unchanged(&current) {
             return Ok(Saved::Conflict);
         }
-        // shortcut: a hand edit during this backup write and the rename is still lost; a real fix needs a file lock both sides honour.
+        // shortcut: only a hand edit outside Tapamori between this check and the rename is lost; every Tapamori write holds the deck lock.
         staged = true;
-        fs::write(&staged_bak, &current)?;
+        crate::acl::create(&staged_bak)?.write_all(&current)?;
         fs::rename(&temp, path)?;
         if fs::rename(&staged_bak, path.with_extension("toml.bak")).is_ok() {
             return Ok(Saved::Done);
@@ -1207,6 +1207,16 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bom_toml_loads() {
+        let with_bom = format!("\u{feff}{DEFAULT_TOML}");
+        assert_eq!(parse(&with_bom).unwrap(), parse(DEFAULT_TOML).unwrap());
+        assert_eq!(
+            parse_edit(&with_bom).unwrap(),
+            parse_edit(DEFAULT_TOML).unwrap()
+        );
+    }
 
     #[test]
     fn image_field_parses() {
@@ -1583,6 +1593,18 @@ url = 'http://x'
         let dir = std::env::temp_dir().join(format!("tapamori-save-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_writes_owner_only_files() {
+        let dir = save_test_dir();
+        let path = dir.join("tapamori.toml");
+        std::fs::write(&path, "a").unwrap();
+        assert_eq!(save_with_backup(&path, "b", |_| true).unwrap(), Saved::Done);
+        crate::acl::assert_private(&path);
+        crate::acl::assert_private(&dir.join("tapamori.toml.bak"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2183,6 +2205,8 @@ action='lock'
             assert!(e.starts_with("line "), "{e}");
             assert!(!e.contains(value), "value leaked: {e}");
         }
+        let e = one_button("action='launch'\ntarget='a.exe'\nargs = 1234\n").unwrap_err();
+        assert!(e.ends_with("`args` must be a string"), "{e}");
     }
 
     #[test]
@@ -2318,10 +2342,22 @@ action='lock'
     }
 
     #[test]
+    fn readme_examples_parse() {
+        let readme = include_str!("../README.md").replace("\r\n", "\n");
+        let blocks: Vec<&str> = readme.split("```toml\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
+        assert!(blocks.len() >= 4, "only {} TOML blocks in the README", blocks.len());
+        for (i, block) in blocks.iter().enumerate() {
+            if let Err(e) = parse(block) {
+                panic!("README TOML block {} does not parse: {e}\n{block}", i + 1);
+            }
+        }
+    }
+
+    #[test]
     fn readme_macro_example_parses() {
         let readme = include_str!("../README.md").replace("\r\n", "\n");
         let block = readme.split("### Text, links and macros\n\n```toml\n").nth(1).expect("README example");
-        let d = parse(&format!("[obs]\n{}", block.split("```").next().unwrap())).unwrap();
+        let d = parse(block.split("```").next().unwrap()).unwrap();
         let Action::Multi { steps } = &d.button(2).unwrap().action else { panic!("Go live is a macro") };
         assert_eq!(steps.last(), Some(&Step::Run(Action::Text { text: "We are live!\n".into() })));
     }

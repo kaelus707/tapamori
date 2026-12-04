@@ -5,24 +5,26 @@ use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
 use crate::obs::{self, ObsCommand, ObsError};
-use crate::pairing::{self, Change, PairResult, Pairing};
+use crate::pairing::{self, same_secret, Change, PairResult, Pairing};
 use axum::{
     body::Bytes,
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
-        rejection::JsonRejection,
+        rejection::{BytesRejection, JsonRejection},
         ConnectInfo, DefaultBodyLimit, FromRequest, Path as UrlPath, Request, State,
     },
     http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
-    Json, Router,
+    Extension, Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    net::SocketAddr,
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -41,7 +43,7 @@ pub struct AppState {
     pub port: u16,
     /// `port` from the TOML at startup; differs from `port` when it is 0 and the OS picked one.
     pub config_port: u16,
-    pub live: tokio::sync::watch::Receiver<crate::audio::LiveState>,
+    pub live: tokio::sync::watch::Sender<crate::audio::LiveState>,
     /// New at every start; only the `/edit` page carries it, and `/api/editor/*` requires it.
     pub editor_secret: String,
     pub images_dir: PathBuf,
@@ -80,16 +82,16 @@ fn err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
-fn token_ok(state: &Shared, t: &str) -> bool {
+fn token_ok(state: &AppState, t: &str) -> bool {
     t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && state.pairing.lock().unwrap().seen(t, pairing::unix_now())
 }
 
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
+}
+
 fn authorized(state: &Shared, headers: &HeaderMap) -> bool {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| token_ok(state, t))
+    bearer(headers).is_some_and(|t| token_ok(state, t))
 }
 
 fn asset(ct: &'static str, body: &'static [u8]) -> Response {
@@ -148,12 +150,18 @@ struct PairReq {
     standalone: Option<serde_json::Value>,
 }
 
-async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(req): Json<PairReq>) -> Response {
+async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {
+    // A body that trickles in would hold the connection; the limit layer bounds only its size.
+    let req = match tokio::time::timeout(PRE_AUTH_TIMEOUT, Json::<PairReq>::from_request(request, &st)).await {
+        Ok(Ok(Json(req))) => req,
+        Ok(Err(error)) => return error.into_response(),
+        Err(_) => return err(StatusCode::REQUEST_TIMEOUT, "Request timed out"),
+    };
     let label = pairing::device_label(
         req.device.as_ref().and_then(|d| d.as_str()),
         req.standalone.as_ref().and_then(|s| s.as_bool()) == Some(true),
     );
-    let result = st.pairing.lock().unwrap().try_pair(&req.code, Instant::now(), label, pairing::unix_now());
+    let result = st.pairing.lock().unwrap().try_pair(&req.code, addr.ip(), Instant::now(), label, pairing::unix_now());
     match result {
         PairResult::Ok(token) => Json(json!({ "token": token })).into_response(),
         PairResult::WrongCode => {
@@ -166,20 +174,16 @@ async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAdd
             err(StatusCode::INTERNAL_SERVER_ERROR, &message)
         }
         PairResult::Locked { retry_after_secs } => {
-            logln!("[pair] wrong code from {}", addr.ip());
             (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "Too many attempts", "retry_after": retry_after_secs }))).into_response()
         }
     }
 }
 
-/// FNV-1a as 16 hex characters.
-fn fnv_hex(bytes: &[u8]) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+/// SipHash with a key new at every start, as 16 hex characters: hidden values in the hashed
+/// deck or TOML cannot be checked offline against it.
+fn rev_hex(bytes: &[u8]) -> String {
+    static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    format!("{:016x}", std::hash::BuildHasher::hash_one(KEY.get_or_init(Default::default), bytes))
 }
 
 /// `name?v=version` for an image file that exists; the version makes a replaced file load anew.
@@ -199,11 +203,21 @@ fn revision_with(deck: &Deck, refs: &[Option<String>]) -> String {
     for image in refs.iter().flatten() {
         text.push_str(image);
     }
-    fnv_hex(text.as_bytes())
+    rev_hex(text.as_bytes())
 }
 
 fn deck_revision(deck: &Deck, images_dir: &Path) -> String {
     revision_with(deck, &image_refs(deck, images_dir))
+}
+
+/// Publishes a reloaded deck; a changed one also wakes the live sockets so they resend the profile page.
+fn replace_deck(st: &AppState, deck: &mut Deck, new: Deck) {
+    let changed = *deck != new;
+    *deck = new;
+    sync_integrations(st, deck);
+    if changed {
+        st.live.send_modify(|_| {});
+    }
 }
 
 async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
@@ -217,8 +231,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         .and_then(|src| config::parse(&src));
     let error = match loaded {
         Ok(new) => {
-            *deck = new;
-            sync_integrations(&st, &deck);
+            replace_deck(&st, &mut deck, new);
             *st.last_error.lock().unwrap() = None;
             None
         }
@@ -351,7 +364,8 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         }
     };
     if let Action::Multi { steps } = action {
-        return press_macro(st, label, steps, approved).await;
+        let token = bearer(&headers).unwrap_or_default().to_owned();
+        return press_macro(st, label, steps, approved, token).await;
     }
     let action = if action == Action::NowPlaying { Action::PlayPause } else { action };
     logln!("[press] {label}");
@@ -396,7 +410,7 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
         Ok(result) => result.map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, &e)),
-        Err(e) => Err(Failure { status: StatusCode::INTERNAL_SERVER_ERROR, reply: "Action panicked".into(), log: e.to_string() }),
+        Err(_) => Err(Failure { status: StatusCode::INTERNAL_SERVER_ERROR, reply: "Action panicked".into(), log: "Action panicked".into() }),
     }
 }
 
@@ -444,7 +458,8 @@ enum MacroError {
 /// `deadline`; a step cut off there ends the macro, even the last one (its blocking thread may run on).
 /// An OBS or AdGuard step fails once either connection differs from `approved`, so a saved change
 /// stops the macro; the handles check their own settings again where they take their session.
-async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, deadline: Duration) -> Result<(), MacroError> {
+/// Every action step also needs `token` still paired, so an unpair or a new code stops the macro.
+async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, token: &str, deadline: Duration) -> Result<(), MacroError> {
     let start = tokio::time::Instant::now();
     for (i, step) in steps.iter().enumerate() {
         let left = deadline.saturating_sub(start.elapsed());
@@ -458,6 +473,9 @@ async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, deadl
                     Ok(())
                 }
                 Step::Run(action) => {
+                    if !st.pairing.lock().unwrap().is_paired(token) {
+                        return Err(Failure::new(StatusCode::UNAUTHORIZED, "Not paired"));
+                    }
                     if is_integration(action) {
                         let (obs_now, adguard_now) = (st.obs.settings(), st.adguard.settings());
                         if !obs::same_connection(approved.0.as_ref(), obs_now.as_ref()) || approved.1 != adguard_now {
@@ -485,7 +503,7 @@ fn macro_reply(e: &MacroError) -> (StatusCode, String) {
 }
 
 /// One macro at a time across all devices; the run is its own task, so an aborted request does not stop it.
-async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Integrations) -> Response {
+async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Integrations, token: String) -> Response {
     let Ok(guard) = st.macro_lock.clone().try_lock_owned() else {
         logln!("[press] {label} rejected: a macro is still running");
         return err(StatusCode::TOO_MANY_REQUESTS, "A macro is still running");
@@ -494,7 +512,7 @@ async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Inte
     let name = label.clone();
     let task = tokio::spawn(async move {
         let _guard = guard;
-        let result = run_steps(&st, &steps, &approved, MACRO_DEADLINE).await;
+        let result = run_steps(&st, &steps, &approved, &token, MACRO_DEADLINE).await;
         match &result {
             Err(MacroError::Step { index, failure, .. }) => logln!("[press] {name} failed at step {index}: {}", failure.log),
             Err(MacroError::TooLong) => logln!("[press] {name} failed: the macro took too long"),
@@ -505,18 +523,21 @@ async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Inte
     match task.await {
         Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
         Ok(Err((status, reply))) => err(status, &reply),
-        Err(e) => {
-            logln!("[press] {label} failed: {e}");
+        Err(_) => {
+            logln!("[press] {label} failed: Action panicked");
             err(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")
         }
     }
 }
 
-/// How long a live client has to send its token.
+/// Upgrades still waiting for their token, across all clients and from one peer IP; more get 503.
+const MAX_PENDING_LIVE: usize = 64;
+const MAX_PENDING_LIVE_PER_IP: usize = 4;
+/// How long a live client has to send its token, and a pairing request its body.
 #[cfg(not(test))]
-const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
+const PRE_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
-const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_millis(200);
+const PRE_AUTH_TIMEOUT: Duration = Duration::from_millis(200);
 /// A live socket rechecks its token at least this often, so a new pairing code closes idle sockets too.
 /// Also bounds each write, so a client that stops reading cannot hold a revoked socket open.
 const LIVE_RECHECK: Duration = Duration::from_secs(5);
@@ -526,26 +547,77 @@ struct TokenMsg {
     token: String,
 }
 
-async fn live(State(st): State<Shared>, ws: WebSocketUpgrade) -> Response {
+/// Pending live upgrades per peer IP; only IPs with a pending upgrade are in it, so it stays small.
+type PendingLive = Arc<Mutex<HashMap<IpAddr, usize>>>;
+
+/// One pending live upgrade; dropping it gives the slot back.
+struct PendingSlot {
+    pending: PendingLive,
+    ip: IpAddr,
+}
+
+impl PendingSlot {
+    fn take(pending: &PendingLive, ip: IpAddr) -> Option<Self> {
+        let mut map = pending.lock().unwrap();
+        if map.values().sum::<usize>() >= MAX_PENDING_LIVE || map.get(&ip).is_some_and(|&n| n >= MAX_PENDING_LIVE_PER_IP) {
+            return None;
+        }
+        *map.entry(ip).or_default() += 1;
+        Some(PendingSlot { pending: pending.clone(), ip })
+    }
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.pending.lock() {
+            if let Some(n) = map.get_mut(&self.ip) {
+                *n -= 1;
+                if *n == 0 {
+                    map.remove(&self.ip);
+                }
+            }
+        }
+    }
+}
+
+/// Refuses a foreign page's socket (403) and a socket not yet authenticated over the pending caps (503).
+async fn live(
+    State(st): State<Shared>,
+    Extension(pending): Extension<PendingLive>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(slot) = PendingSlot::take(&pending, addr.ip()) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     // The token message is ~80 bytes and nothing larger ever comes in; cap before auth.
-    ws.max_frame_size(1024).max_message_size(1024).on_upgrade(move |socket| live_socket(st, socket))
+    // The read buffer is allocated up front (128 KiB by default), so keep it small too.
+    ws.read_buffer_size(4096).max_frame_size(256).max_message_size(256).on_upgrade(move |socket| live_socket(st, socket, slot))
 }
 
 /// Live state push: first message is `{"token"}`, then the state now and on every change while the token stays valid.
-async fn live_socket(st: Shared, mut socket: WebSocket) {
-    let token = match tokio::time::timeout(LIVE_TOKEN_TIMEOUT, socket.recv()).await {
+/// `slot` counts the socket as pending until its token message or the deadline.
+async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
+    let token = match tokio::time::timeout(PRE_AUTH_TIMEOUT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<TokenMsg>(&text).ok().map(|m| m.token),
         _ => None,
     };
+    drop(slot);
     let Some(token) = token.filter(|t| token_ok(&st, t)) else {
         return not_paired(socket).await;
     };
-    st.pairing.lock().unwrap().connected(&token, pairing::unix_now());
-    let _online = Online { st: st.clone(), token: token.clone() };
+    let Some(id) = st.pairing.lock().unwrap().connected(&token, pairing::unix_now()) else {
+        return not_paired(socket).await;
+    };
+    let _online = Online { st: st.clone(), token: token.clone(), id };
     // Before the first check in the loop, so an unpair right after auth still wakes it.
     let mut paired = st.pairing.lock().unwrap().subscribe();
     let mut paired_alive = true;
-    let mut live = st.live.clone();
+    let mut live = st.live.subscribe();
     let mut obs = st.obs.subscribe();
     let mut adguard = st.adguard.subscribe();
     // A closed integration channel only switches its branch off; the socket keeps serving the rest.
@@ -556,6 +628,11 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
     loop {
         if !token_ok(&st, &token) {
             return not_paired(socket).await;
+        }
+        if !st.pairing.lock().unwrap().live_ok(&token, id) {
+            let close = CloseFrame { code: 4002, reason: "Too many connections".into() };
+            send_bounded(&mut socket, Message::Close(Some(close))).await;
+            return;
         }
         if send_state {
             let state = live.borrow_and_update().clone();
@@ -601,12 +678,13 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
 struct Online {
     st: Shared,
     token: String,
+    id: u64,
 }
 
 impl Drop for Online {
     fn drop(&mut self) {
-        if let Ok(mut pairing) = self.st.pairing.lock() {
-            pairing.disconnected(&self.token, pairing::unix_now());
+        if let Ok(mut p) = self.st.pairing.lock() {
+            p.disconnected(&self.token, self.id, pairing::unix_now());
         }
     }
 }
@@ -660,6 +738,13 @@ async fn send_bounded(socket: &mut WebSocket, msg: Message) -> bool {
     matches!(tokio::time::timeout(LIVE_RECHECK, socket.send(msg)).await, Ok(Ok(())))
 }
 
+/// No `Origin`, or the one this `Host` serves: a page from elsewhere cannot use the browser's access.
+fn same_origin(headers: &HeaderMap) -> bool {
+    headers.get(header::ORIGIN).is_none_or(|origin| {
+        headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
+    })
+}
+
 /// Only this PC: loopback peer and a loopback `Host` with our port (blocks DNS rebinding).
 fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
     let host_ok = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| {
@@ -671,50 +756,32 @@ fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
     addr.ip().is_loopback() && host_ok
 }
 
-/// Local connect page with the pairing code: only for this PC.
+/// Connect page: only for this PC, never cached, never framed. It holds no code and no address;
+/// it fetches them from `/api/editor/connect` with the secret the tray puts in the URL fragment.
 async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
-    let port = st.port;
-    if !local_request(port, &addr, &headers) {
+    if !local_request(st.port, &addr, &headers) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let code = st.pairing.lock().unwrap().code().to_owned();
-    let html = connect_page(&lan_urls(port), &code);
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], html).into_response()
-}
-
-/// The connect page; pure so tests do not depend on the machine having a LAN address.
-fn connect_page(urls: &[String], code: &str) -> String {
-    let address = match urls.first() {
-        Some(first) => format!(
-            "<div class=\"qr\">{}</div><ul>{}</ul><ol><li>Scan with the iPad camera, then enter the code</li><li>iPad and PC must be on the same network</li></ol>",
-            qr_svg(first),
-            urls.iter().map(|u| format!("<li>{u}</li>")).collect::<String>()
-        ),
-        None => "<p class=\"warn\">No network found. Connect this PC to your local network.</p>".to_owned(),
-    };
-    format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tapamori: connect</title><style>
-:root {{ color-scheme: dark; }}
-body {{ margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0b0c0e; color: #e8eaed; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }}
-main {{ width: 100%; max-width: 360px; padding: 32px 16px; text-align: center; }}
-h1 {{ margin: 0; font-size: 20px; font-weight: 600; }}
-.ver {{ color: #9aa0a8; font-size: 13px; }}
-.qr {{ margin: 24px auto 16px; width: 240px; max-width: 100%; padding: 12px; background: #fff; border-radius: 14px; box-sizing: border-box; }}
-.qr svg {{ display: block; width: 100%; height: auto; }}
-ul {{ list-style: none; margin: 0 0 24px; padding: 0; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }}
-ul li:first-child {{ color: #7fb4ff; }}
-.label {{ color: #9aa0a8; font-size: 13px; margin: 0; }}
-.code {{ margin: 4px 0 24px; font-size: 48px; font-weight: 600; letter-spacing: .2em; font-variant-numeric: tabular-nums; }}
-ol {{ text-align: left; color: #9aa0a8; padding-left: 20px; margin: 0 0 24px; }}
-.warn {{ color: #ff5d5d; margin: 24px 0; }}
-</style></head><body><main><h1>Tapamori</h1><div class="ver">v{version}</div>{address}<p class="label">Pairing code</p><div class="code">{code}</div></main></body></html>"#,
-        version = env!("CARGO_PKG_VERSION"),
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        ],
+        include_bytes!("../web/connect.html"),
     )
+        .into_response()
 }
 
-/// Constant time for equal lengths; the length itself is not secret.
-fn same_secret(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+async fn editor_connect(State(st): State<Shared>) -> Response {
+    let code = st.pairing.lock().unwrap().code().to_owned();
+    ([(header::CACHE_CONTROL, "no-store")], Json(connect_info(&lan_urls(st.port), &code))).into_response()
+}
+
+/// Pure so tests do not depend on the machine having a LAN address.
+fn connect_info(urls: &[String], code: &str) -> serde_json::Value {
+    let qr = urls.first().map(|first| format!("data:image/svg+xml;base64,{}", STANDARD.encode(qr_svg(first))));
+    json!({ "code": code, "urls": urls, "qr": qr, "version": env!("CARGO_PKG_VERSION") })
 }
 
 /// Editor page: only for this PC, never cached, never framed. It never carries the secret;
@@ -742,11 +809,7 @@ async fn editor_guard(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<S
         .get("x-tapamori-editor")
         .is_some_and(|v| same_secret(v.as_bytes(), st.editor_secret.as_bytes()));
     let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::PATCH | Method::DELETE);
-    let origin_ok = !writes
-        || headers.get(header::ORIGIN).is_none_or(|origin| {
-            headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
-        });
-    if !local_request(st.port, &addr, headers) || !secret_ok || !origin_ok {
+    if !local_request(st.port, &addr, headers) || !secret_ok || (writes && !same_origin(headers)) {
         return StatusCode::NOT_FOUND.into_response();
     }
     next.run(request).await
@@ -761,7 +824,7 @@ async fn editor_get_config(State(st): State<Shared>) -> Response {
     match parsed {
         Ok(mut config) => {
             config::redact_secrets(&mut config);
-            Json(json!({ "rev": fnv_hex(&bytes), "config": config })).into_response()
+            Json(json!({ "rev": rev_hex(&bytes), "config": config })).into_response()
         }
         Err(e) => err(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -787,6 +850,9 @@ fn without_line(e: &str) -> &str {
 async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>, JsonRejection>) -> Response {
     let req = match body {
         Ok(Json(req)) => req,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return err(StatusCode::PAYLOAD_TOO_LARGE, "The configuration can be at most 1 MB")
+        }
         Err(e) => return err(StatusCode::BAD_REQUEST, &e.body_text()),
     };
     let mut edit = req.config;
@@ -803,7 +869,7 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
     };
-    if fnv_hex(&current) != req.rev {
+    if rev_hex(&current) != req.rev {
         return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor");
     }
     // The editor never sees passwords; a blank one means "keep what the file has".
@@ -815,7 +881,7 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
     };
     // Same rev as the read above, so the passwords kept from it are still the file's.
-    let warning = match config::save_with_backup(&st.config_path, &toml, |current| fnv_hex(current) == req.rev) {
+    let warning = match config::save_with_backup(&st.config_path, &toml, |current| rev_hex(current) == req.rev) {
         Ok(config::Saved::Done) => None,
         Ok(config::Saved::BackupAt(kept)) => {
             let kept = kept.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -830,11 +896,10 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         }
     };
     let restart = new.port != st.config_port;
-    *deck = new;
-    sync_integrations(&st, &deck);
+    replace_deck(&st, &mut deck, new);
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
-    Json(json!({ "rev": fnv_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
+    Json(json!({ "rev": rev_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
 }
 
 /// Image bytes typed from their first bytes, never by name, and never sniffed by the browser.
@@ -865,7 +930,12 @@ async fn editor_get_image(State(st): State<Shared>, UrlPath(name): UrlPath<Strin
     image_response(&st.images_dir, &name, "no-store")
 }
 
-async fn editor_upload_image(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+async fn editor_upload_image(State(st): State<Shared>, headers: HeaderMap, body: Result<Bytes, BytesRejection>) -> Response {
+    let body = match body {
+        Ok(body) => body,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => return err(StatusCode::PAYLOAD_TOO_LARGE, "Use an image of at most 1 MB"),
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e.body_text()),
+    };
     let original = headers.get("x-file-name").and_then(|v| v.to_str().ok()).unwrap_or("image");
     // Under the deck lock, so a delete cannot race a save that starts using the image.
     let _deck = st.deck.lock().unwrap();
@@ -925,9 +995,9 @@ async fn editor_rename_device(State(st): State<Shared>, UrlPath(id): UrlPath<Str
     let Some(label) = label else {
         return err(StatusCode::BAD_REQUEST, "Use 1 to 32 characters without control characters.");
     };
-    let mut pairing = st.pairing.lock().unwrap();
-    match pairing.rename(&id, label) {
-        Change::Done => match pairing.devices().into_iter().find(|d| d.id == id) {
+    let mut p = st.pairing.lock().unwrap();
+    match p.rename(&id, label) {
+        Change::Done => match p.devices().into_iter().find(|d| d.id == id) {
             Some(device) => Json(device).into_response(),
             None => change_response(Change::NotFound),
         },
@@ -947,15 +1017,22 @@ async fn editor_unpair_device(State(st): State<Shared>, UrlPath(id): UrlPath<Str
 
 pub fn router(state: Arc<AppState>) -> Router {
     let editor_api = Router::new()
-        .route("/config", get(editor_get_config).put(editor_put_config))
+        .route("/config", get(editor_get_config).put(editor_put_config).layer(DefaultBodyLimit::max(1_048_576)))
         .route("/images", get(editor_list_images))
         .route("/image", post(editor_upload_image).layer(DefaultBodyLimit::max(MAX_IMAGE_BYTES)))
         .route("/image/{name}", get(editor_get_image).delete(editor_delete_image))
         .route("/devices", get(editor_list_devices))
+        .route("/connect", get(editor_connect))
         .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
+        .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND })
         .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
     Router::new()
-        .route("/", get(|| async { asset("text/html; charset=utf-8", include_bytes!("../web/index.html")) }))
+        .route(
+            "/",
+            get(|| async {
+                ([(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'")], asset("text/html; charset=utf-8", include_bytes!("../web/index.html")))
+            }),
+        )
         .route("/app.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/app.css")) }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/app.js")) }))
         .route("/icon.png", get(|| async { asset("image/png", include_bytes!("../web/icon.png")) }))
@@ -967,12 +1044,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
         .route("/edit", get(edit_page))
         .nest("/api/editor", editor_api)
-        .route("/api/pair", post(pair))
+        .route("/api/pair", post(pair).layer(DefaultBodyLimit::max(4096)))
         .route("/api/deck", get(get_deck))
-        .route("/api/press", post(press))
+        .route("/api/press", post(press).layer(DefaultBodyLimit::max(4096)))
         .route("/api/image/{name}", get(get_image))
         .route("/connect", get(connect))
-        .route("/api/live", get(live))
+        .route("/api/live", get(live).layer(Extension(PendingLive::default())))
         .with_state(state)
 }
 
@@ -994,6 +1071,8 @@ mod tests {
         calls: Arc<Mutex<Vec<Action>>>,
         cfg: PathBuf,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
+        // Keeps `send` working before any socket subscribes.
+        _live_rx: tokio::sync::watch::Receiver<crate::audio::LiveState>,
         obs: obs::TestObs,
     }
 
@@ -1014,7 +1093,7 @@ mod tests {
             rec.lock().unwrap().push(a.clone());
             outcome(a)
         });
-        let (live_tx, live) = tokio::sync::watch::channel(crate::audio::LiveState::default());
+        let (live_tx, live_rx) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
@@ -1025,7 +1104,7 @@ mod tests {
             pairing: Mutex::new(pairing),
             runner,
             last_error: Mutex::new(None),
-            live,
+            live: live_tx.clone(),
             editor_secret: crate::pairing::random_hex(),
             images_dir: dir.join("images"),
             obs,
@@ -1035,7 +1114,7 @@ mod tests {
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, cfg, live_tx, obs: test_obs }
+        Fx { app, state, calls, cfg, live_tx, _live_rx: live_rx, obs: test_obs }
     }
 
     fn fx() -> Fx {
@@ -1129,7 +1208,7 @@ mod tests {
             last_error: Mutex::new(None),
             port: 7878,
             config_port: 7878,
-            live: tokio::sync::watch::channel(crate::audio::LiveState::default()).1,
+            live: tokio::sync::watch::channel(crate::audio::LiveState::default()).0,
             editor_secret: crate::pairing::random_hex(),
             images_dir: f.cfg.with_file_name("images"),
             obs: f.state.obs.clone(),
@@ -1325,6 +1404,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pair_body_that_never_ends_is_408() {
+        let f = fx();
+        let chunks = futures_util::stream::once(async { Ok::<_, std::io::Error>(Bytes::from_static(b"{\"code\":")) })
+            .chain(futures_util::stream::pending());
+        let req = Request::post("/api/pair").header("content-type", "application/json").body(Body::from_stream(chunks)).unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(3), f.app.clone().oneshot(req)).await.expect("no answer in time").unwrap();
+        assert_eq!(res.status(), StatusCode::REQUEST_TIMEOUT);
+    }
+
+    #[tokio::test]
     async fn pair_save_failure_is_500_and_can_be_retried() {
         let f = fx();
         let token = pair(&f).await;
@@ -1375,7 +1464,7 @@ mod tests {
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(all_buttons(&v).len(), 0);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
-        assert_eq!(v["rev"], "ab560432afb807c5");
+        assert_eq!(v["rev"], deck_revision(&Deck::empty(), &f.state.images_dir));
     }
 
     #[tokio::test]
@@ -1452,14 +1541,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connect_serves_code_to_loopback() {
+    async fn connect_page_never_contains_the_code() {
         let f = fx();
         let port = f.state.port;
         let code = f.state.pairing.lock().unwrap().code().to_owned();
-        let (s, cache, body) = get_connect(&f.app, &format!("127.0.0.1:{port}")).await;
+        let req = Request::builder().uri("/connect").header("host", format!("127.0.0.1:{port}")).body(Body::empty()).unwrap();
+        let (s, _, h, body) = send(&f, LOCAL, req).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(cache.as_deref(), Some("no-store"));
-        assert!(body.contains(&code));
+        assert!(h["content-type"].to_str().unwrap().starts_with("text/html"));
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(h["content-security-policy"], "frame-ancestors 'none'");
+        assert!(!body.contains(&code));
+        assert!(body.contains("/api/editor/connect"));
         for host in [format!("LOCALHOST:{port}"), format!("[::1]:{port}")] {
             let (s, _, _) = get_connect(&f.app, &host).await;
             assert_eq!(s, StatusCode::OK, "{host}");
@@ -1482,23 +1575,59 @@ mod tests {
     }
 
     #[test]
-    fn connect_page_shows_qr_urls_and_code() {
+    fn connect_info_has_qr_urls_and_code() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
         let urls = ["http://192.168.2.112:7878".to_owned(), "http://10.0.0.5:7878".to_owned()];
-        let page = connect_page(&urls, "482913");
-        assert!(page.contains("<svg"));
-        assert!(page.contains(&urls[0]) && page.contains(&urls[1]));
-        assert!(page.contains("482913"));
-        assert!(page.contains("Scan with the iPad camera, then enter the code"));
-        assert!(page.contains("iPad and PC must be on the same network"));
-        assert!(page.contains(concat!("v", env!("CARGO_PKG_VERSION"))));
+        let info = connect_info(&urls, "482913");
+        assert_eq!(info["code"], "482913");
+        assert_eq!(info["urls"], json!(urls));
+        assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+        let qr = info["qr"].as_str().unwrap();
+        let svg = STANDARD.decode(qr.strip_prefix("data:image/svg+xml;base64,").expect(qr)).unwrap();
+        assert!(svg.starts_with(b"<svg"));
     }
 
     #[test]
-    fn connect_page_without_network_says_so() {
-        let page = connect_page(&[], "482913");
-        assert!(page.contains("No network found. Connect this PC to your local network."));
-        assert!(page.contains("482913"));
-        assert!(!page.contains("<svg"));
+    fn connect_info_without_network() {
+        let info = connect_info(&[], "482913");
+        assert_eq!(info["urls"], json!([]));
+        assert_eq!(info["qr"], Value::Null);
+        assert_eq!(info["code"], "482913");
+    }
+
+    #[tokio::test]
+    async fn connect_api_requires_editor_checks() {
+        let f = fx();
+        let port = f.state.port;
+        let uri = "/api/editor/connect";
+        let code = f.state.pairing.lock().unwrap().code().to_owned();
+        let secret = f.state.editor_secret.clone();
+        let flipped = format!("{}{}", &secret[..63], if secret.ends_with('0') { '1' } else { '0' });
+        let with = |name: &str, value: &str| {
+            let mut r = editor_req(&f, "GET", uri, None);
+            r.headers_mut().insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), value.parse().unwrap());
+            r
+        };
+        let mut no_secret = editor_req(&f, "GET", uri, None);
+        no_secret.headers_mut().remove("x-tapamori-editor");
+        let cases = [
+            ("no secret", LOCAL, no_secret),
+            ("wrong secret", LOCAL, with("x-tapamori-editor", &flipped)),
+            ("remote peer", REMOTE, editor_req(&f, "GET", uri, None)),
+            ("foreign host", LOCAL, with("host", &format!("evil.com:{port}"))),
+            ("options", LOCAL, editor_req(&f, "OPTIONS", uri, None)),
+        ];
+        for (name, peer, req) in cases {
+            let (s, _, _, body) = send(&f, peer, req).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{name}");
+            assert!(body.is_empty(), "{name}");
+        }
+        let (s, v, h, _) = send(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(v["code"], code);
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert!(v["urls"].is_array());
     }
 
     #[tokio::test]
@@ -1526,6 +1655,8 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
         assert_eq!(r.headers()["cache-control"], "no-cache");
+        // A framed deck could be clickjacked into pressing keys with the stored token.
+        assert_eq!(r.headers()["content-security-policy"], "frame-ancestors 'none'");
         let (s, _, r) = call(&f, "GET", "/app.css", None, None).await;
         assert_eq!(s, StatusCode::OK);
         assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
@@ -1764,9 +1895,32 @@ mod tests {
     async fn editor_get_config_returns_rev_and_full_config() {
         let f = fx();
         let v = get_config(&f).await;
-        assert_eq!(v["rev"], fnv_hex(config::DEFAULT_TOML.as_bytes()));
+        assert_eq!(v["rev"], rev_hex(config::DEFAULT_TOML.as_bytes()));
         assert_eq!(v["config"]["port"], 7878);
         assert_eq!(v["config"]["pages"][0]["buttons"][0]["target"], "explorer.exe");
+    }
+
+    /// Unkeyed FNV-1a, as v0.8 sent it: anyone could check a guessed hidden value against it.
+    fn unkeyed_fnv(bytes: &[u8]) -> String {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    #[tokio::test]
+    async fn revisions_are_keyed_per_process() {
+        let f = fx();
+        let editor_rev = get_config(&f).await["rev"].clone();
+        assert_ne!(editor_rev, unkeyed_fnv(config::DEFAULT_TOML.as_bytes()));
+        let t = pair(&f).await;
+        let deck = f.state.deck.lock().unwrap().clone();
+        let images: String = image_refs(&deck, &f.state.images_dir).into_iter().flatten().collect();
+        assert_ne!(deck_rev(&f, &t).await, unkeyed_fnv(format!("{deck:?}{images}").as_bytes()));
+        // Stable within the process, so the stale-write checks still match.
+        assert_eq!(get_config(&f).await["rev"], editor_rev);
     }
 
     #[tokio::test]
@@ -1791,7 +1945,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         let saved = std::fs::read_to_string(&f.cfg).unwrap();
         assert_ne!(r["rev"], v["rev"]);
-        assert_eq!(r["rev"], fnv_hex(saved.as_bytes()));
+        assert_eq!(r["rev"], rev_hex(saved.as_bytes()));
         assert!(saved.starts_with(config::EDITOR_HEADER));
         assert_eq!(std::fs::read_to_string(bak(&f)).unwrap(), config::DEFAULT_TOML);
         assert_eq!(r["restart"], false);
@@ -2101,9 +2255,13 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message as WsMsg;
 
     async fn live_server(f: &Fx) -> SocketAddr {
+        serve(router(f.state.clone())).await
+    }
+
+    async fn serve(app: Router) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = router(f.state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let app = app.into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     }
@@ -2269,7 +2427,7 @@ mod tests {
             (json!({}), "Device"),
             (json!({ "device": 5, "standalone": "yes" }), "Device"),
             (json!({ "device": "<b>iPad</b>" }), "Device"),
-            (json!({ "device": "x".repeat(10_000) }), "Device"),
+            (json!({ "device": "x".repeat(4_000) }), "Device"),
         ] {
             let f = fx();
             pair_as(&f, extra.clone()).await;
@@ -2318,6 +2476,81 @@ mod tests {
             assert!(Instant::now() < deadline, "still online 1 s after closing");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn fifth_live_socket_closes_the_oldest() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut sockets = Vec::new();
+        for _ in 0..5 {
+            let mut ws = live_connect(addr, Some(&t)).await;
+            live_json(next_msg(&mut ws).await);
+            sockets.push(ws);
+        }
+        let first = tokio::time::timeout(Duration::from_secs(1), sockets[0].next()).await.expect("no close within 1 s");
+        match first.expect("stream ended").expect("ws error") {
+            WsMsg::Close(Some(frame)) => {
+                assert_eq!(u16::from(frame.code), 4002);
+                assert_eq!(frame.reason.as_str(), "Too many connections");
+            }
+            other => panic!("expected close 4002, got {other:?}"),
+        }
+        f.live_tx.send(crate::audio::LiveState { volume: Some(11), ..Default::default() }).unwrap();
+        for ws in &mut sockets[1..] {
+            assert_eq!(live_json(next_msg(ws).await)["volume"], 11);
+        }
+        assert_eq!(list_devices(&f).await.0[0]["online"], true);
+    }
+
+    /// `head` padded with spaces to exactly `len` bytes of valid JSON (whitespace before the closing brace).
+    fn padded(head: &str, len: usize) -> String {
+        let body = head.strip_suffix('}').unwrap();
+        format!("{body}{}}}", " ".repeat(len - body.len() - 1))
+    }
+
+    #[tokio::test]
+    async fn body_limits() {
+        let f = fx();
+        let code = f.state.pairing.lock().unwrap().code().to_owned();
+        let pair_body = padded(&json!({ "code": code, "device": "iPad" }).to_string(), 4097);
+        let (s, _, _) = call(&f, "POST", "/api/pair", None, Some(&pair_body)).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(!f.state.pairing.lock().unwrap().has_devices());
+
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, _, _) = press_with_revision(&f, Some(&t), &padded(r#"{"id":0}"#, 4097), &rev).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(f.calls.lock().unwrap().is_empty());
+        let (s, _, _) = press_with_revision(&f, Some(&t), &padded(r#"{"id":0}"#, 4096), &rev).await;
+        assert_eq!(s, StatusCode::OK);
+
+        let before = std::fs::read(&f.cfg).unwrap();
+        let got = get_config(&f).await;
+        let mut config = got["config"].clone();
+        config["pages"][0]["name"] = json!("Renamed");
+        let save = padded(&json!({ "rev": got["rev"], "config": config }).to_string(), 1_048_577);
+        let (s, v, _, text) = send(&f, LOCAL, editor_req(&f, "PUT", "/api/editor/config", Some(&save))).await;
+        assert_eq!((s, v), (StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": "The configuration can be at most 1 MB" })));
+        assert_eq!(text, r#"{"error":"The configuration can be at most 1 MB"}"#);
+        assert_eq!(std::fs::read(&f.cfg).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn big_valid_config_still_saves() {
+        let f = fx();
+        let got = get_config(&f).await;
+        let mut config = got["config"].clone();
+        let text = "ü".repeat(config::MAX_TEXT_CHARS);
+        let buttons: Vec<Value> = (0..40).map(|i| json!({ "label": format!("T{i}"), "action": "text", "text": text })).collect();
+        config["pages"] = (1..=20).map(|n| json!({ "name": format!("P{n}"), "buttons": buttons })).collect();
+        let save = json!({ "rev": got["rev"], "config": config }).to_string();
+        assert!((800_000..=1_048_576).contains(&save.len()), "{} bytes", save.len());
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "PUT", "/api/editor/config", Some(&save))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(f.state.deck.lock().unwrap().pages.len(), 20);
     }
 
     #[tokio::test]
@@ -2467,8 +2700,8 @@ mod tests {
         let t = pair(&f).await;
         let addr = live_server(&f).await;
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/live")).await.unwrap();
-        // A valid token padded past 1 KiB: only the size cap stops it from being served.
-        let _ = ws.send(WsMsg::text(json!({ "token": t, "pad": "x".repeat(2048) }).to_string())).await;
+        // A valid token padded past 256 bytes: only the size cap stops it from being served.
+        let _ = ws.send(WsMsg::text(json!({ "token": t, "pad": "x".repeat(200) }).to_string())).await;
         loop {
             match tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await.expect("socket stayed open") {
                 Some(Ok(WsMsg::Text(text))) => panic!("served state: {text}"),
@@ -2484,6 +2717,76 @@ mod tests {
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, None).await;
         assert_not_paired(next_msg(&mut ws).await);
+    }
+
+    /// The socket from source address `from`, or the HTTP status that refused the upgrade.
+    async fn live_upgrade(addr: SocketAddr, from: [u8; 4], origin: Option<&str>) -> Result<Ws, StatusCode> {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
+        let mut req = format!("ws://{addr}/api/live").into_client_request().unwrap();
+        if let Some(origin) = origin {
+            req.headers_mut().insert("origin", origin.parse().unwrap());
+        }
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from((from, 0))).unwrap();
+        let stream = socket.connect(addr).await.unwrap();
+        match tokio_tungstenite::client_async(req, tokio_tungstenite::MaybeTlsStream::Plain(stream)).await {
+            Ok((ws, _)) => Ok(ws),
+            Err(Error::Http(res)) => Err(StatusCode::from_u16(res.status().as_u16()).unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    async fn pending_from(addr: SocketAddr, from: [u8; 4], n: usize) -> Vec<Ws> {
+        let all = futures_util::future::join_all((0..n).map(|_| live_upgrade(addr, from, None))).await;
+        all.into_iter().map(|ws| ws.expect("a pending slot")).collect()
+    }
+
+    #[tokio::test]
+    async fn live_caps_pending_upgrades_per_peer() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        // An authenticated socket gives its slot back.
+        let mut paired = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut paired).await);
+        let pending = pending_from(addr, LOCAL, MAX_PENDING_LIVE_PER_IP).await;
+        assert_eq!(live_upgrade(addr, LOCAL, None).await.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
+        // One busy peer leaves the others room.
+        let mut other = live_upgrade(addr, [127, 0, 0, 2], None).await.expect("a second peer");
+        other.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
+        live_json(next_msg(&mut other).await);
+        // The token deadline frees the slots.
+        for mut ws in pending {
+            assert_not_paired(next_msg(&mut ws).await);
+        }
+        let mut ws = live_upgrade(addr, LOCAL, None).await.expect("a slot again");
+        ws.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
+        live_json(next_msg(&mut ws).await);
+    }
+
+    #[tokio::test]
+    async fn live_caps_pending_upgrades_globally() {
+        let f = fx();
+        // The slots are held here, not by sockets that would race the token deadline on a slow runner.
+        let pending = PendingLive::default();
+        let _held: Vec<PendingSlot> = (0..MAX_PENDING_LIVE)
+            .map(|i| PendingSlot::take(&pending, IpAddr::from([127, 0, 1, (i / MAX_PENDING_LIVE_PER_IP) as u8 + 1])).expect("a free slot"))
+            .collect();
+        let addr = serve(Router::new().route("/api/live", get(live).layer(Extension(pending))).with_state(f.state.clone())).await;
+        assert_eq!(live_upgrade(addr, [127, 0, 2, 1], None).await.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
+    }
+
+    #[tokio::test]
+    async fn live_rejects_a_foreign_origin() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        for origin in ["http://evil.example", "null", &format!("https://{addr}")] {
+            assert_eq!(live_upgrade(addr, LOCAL, Some(origin)).await.err(), Some(StatusCode::FORBIDDEN), "{origin}");
+        }
+        let mut ws = live_upgrade(addr, LOCAL, Some(&format!("http://{addr}"))).await.expect("own origin");
+        ws.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
+        live_json(next_msg(&mut ws).await);
     }
 
     const INTEGRATION_TOML: &str = "[obs]\npassword = 'hunter2-obs'\n\
@@ -2722,7 +3025,7 @@ mod tests {
 
     #[tokio::test]
     async fn press_adguard_unreachable_is_503() {
-        // Accepts and hangs up at once: a refused connect on Windows retries for ~2 s, past the press limit.
+        // Accepts and hangs up at once (an I/O error); a refused connect is Unreachable too, within its own connect limit.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -2941,11 +3244,20 @@ mod tests {
         assert_not_paired(next_msg(&mut ws).await);
     }
 
+    static LOG_TEST: Mutex<()> = Mutex::new(());
+
+    /// The log is global: hold the guard for the whole test so no other log test re-points it.
+    fn log_capture() -> (std::sync::MutexGuard<'static, ()>, PathBuf) {
+        let guard = LOG_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let path = std::env::temp_dir().join(format!("tapamori-log-{}.log", rand::random::<u64>()));
+        crate::log::init(&path);
+        (guard, path)
+    }
+
     #[tokio::test]
     async fn media_title_never_reaches_log() {
+        let (_log, log) = log_capture();
         let f = fx_tiles(TILES_TOML);
-        let log = f.cfg.with_file_name("tapamori.log");
-        crate::log::init(&log);
         let t = pair(&f).await;
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
@@ -2958,6 +3270,163 @@ mod tests {
         deck_rev(&f, &t).await;
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("[press] Music") && !text.contains("Mark-"), "{text}");
+    }
+
+    /// Every marker is `MK-…` or a number from 7731001 to 7731099.
+    fn has_marker(text: &str) -> bool {
+        text.contains("MK-") || (7_731_001..7_731_100).any(|n| text.contains(&n.to_string()))
+    }
+
+    const MARKED_TOML: &str = "[obs]\npassword = 'MK-obspw-7731'\n\
+        [adguard]\nurl = 'ADGUARD_URL'\nusername = 'MK-aguser-7731'\npassword = 'MK-agpw-7731'\n\
+        [[page]]\nname = 'Main'\n\
+        [[page.button]]\nlabel = 'Launch'\naction = 'launch'\ntarget = 'MK-launch-7731'\nargs = 'MK-args-7731'\n\
+        [[page.button]]\nlabel = 'Link'\naction = 'url'\ntarget = 'https://MK-url-7731.example/'\n\
+        [[page.button]]\nlabel = 'Type'\naction = 'text'\ntext = 'MK-text-7731'\n\
+        [[page.button]]\nlabel = 'Scene'\naction = 'obs_scene'\ntarget = 'Spiel'\n\
+        [[page.button]]\nlabel = 'Ads'\naction = 'adguard_protection'\n\
+        [[page.button]]\nlabel = 'Macro'\naction = 'multi'\nsteps = [ { action = 'launch', target = 'MK-step-launch-7731', args = 'MK-step-args-7731' }, \
+        { action = 'text', text = 'MK-step-text-7731' }, { action = 'url', target = 'https://MK-step-url-7731.example/' } ]\n\
+        [[page.button]]\nlabel = 'Scenes'\naction = 'multi'\nsteps = [ { action = 'obs_scene', target = 'Spiel' } ]\n\
+        [[page.button]]\nlabel = 'Mic'\naction = 'obs_mute'\ntarget = 'Mic'\n";
+
+    /// Config files that each fail one check with a marker in a value-bearing field.
+    fn marked_config_errors() -> Vec<String> {
+        const SECTIONS: &str = "[obs]\n[adguard]\nurl = 'http://127.0.0.1:1'\n";
+        let long_link = format!("https://MK-url-7731{}", "a".repeat(2048));
+        let long_text = format!("MK-text-7731{}", "x".repeat(500));
+        // `key = value` pairs, for a button and for a macro step alike.
+        let actions = [
+            "action = 'launch', target = 7731001".to_owned(),
+            "action = 'launch', target = 'a.exe', args = 7731002".into(),
+            "action = 'url', target = 7731003".into(),
+            "action = 'url', target = 'https://:443/MK-url-7731'".into(),
+            "action = 'url', target = 'ftp://MK-url-7731'".into(),
+            "action = 'url', target = 'https://MK-url-7731 x'".into(),
+            "action = 'url', target = \"https://MK-url-7731\\u0007\"".into(),
+            format!("action = 'url', target = '{long_link}'"),
+            "action = 'obs_scene', target = 7731004".into(),
+            "action = 'obs_mute', target = 7731005".into(),
+            "action = 'text', text = 7731006".into(),
+            format!("action = 'text', text = '{long_text}'"),
+            "action = 'text', text = \"MK-text-7731\\u0007\"".into(),
+            "action = 'text', text = 'MK-text-7731".into(),
+        ];
+        let without_sections = ["action = 'obs_scene', target = 'MK-scene-7731'", "action = 'obs_mute', target = 'MK-input-7731'"];
+        let wait_steps = ["wait = 100, target = 'MK-launch-7731'", "wait = 100, args = 'MK-args-7731'", "wait = 100, args = 7731007", "wait = 100, text = 'MK-text-7731'"];
+        let button = |head: &str, fields: &str| format!("{head}[[button]]\nlabel = 'x'\n{}\n", fields.replace(", ", "\n"));
+        let step = |head: &str, fields: &str| format!("{head}[[button]]\nlabel = 'G'\naction = 'multi'\nsteps = [ {{ {fields} }} ]\n");
+        let mut files = Vec::new();
+        for fields in &actions {
+            files.push(button(SECTIONS, fields));
+            files.push(step(SECTIONS, fields));
+        }
+        for fields in without_sections {
+            files.push(button("", fields));
+            files.push(step("", fields));
+        }
+        files.extend(wait_steps.map(|fields| step(SECTIONS, fields)));
+        files.extend(
+            [
+                "[obs]\npassword = 7731021\n",
+                "[obs]\nurl = 7731022\n",
+                "[obs]\nurl = 'http://MK-obsurl-7731'\n",
+                "[obs]\nurl = 'ws://MK-obspw-7731@127.0.0.1:4455'\n",
+                "obs = 'MK-obspw-7731'\n",
+                "obs = 7731023\n",
+                "[adguard]\nurl = 'http://h'\nusername = 7731024\n",
+                "[adguard]\nurl = 'http://h'\npassword = 7731025\n",
+                "[adguard]\nurl = 7731026\n",
+                "[adguard]\nusername = 'MK-aguser-7731'\npassword = 'MK-agpw-7731'\n",
+                "[adguard]\nurl = 'http://h/?MK-agurl-7731'\n",
+                "[adguard]\nurl = 'https://MK-agurl-7731'\n",
+                "[adguard]\nurl = 'http://MK-aguser-7731:MK-agpw-7731@h'\n",
+                "adguard = 'MK-agpw-7731'\n",
+                "[obs]\npassword = 'MK-obspw-7731'\n[[button]]\nlabel = 'x'\naction = 'nope'\n",
+            ]
+            .map(str::to_owned),
+        );
+        files
+    }
+
+    #[tokio::test]
+    async fn no_config_value_reaches_any_channel() {
+        let (_log, log) = log_capture();
+        // Accepts and hangs up, so every AdGuard request is Unreachable.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let adguard_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+        let toml = MARKED_TOML.replace("ADGUARD_URL", &adguard_url);
+        // The fake runner fails every action as the real one would, without touching the system.
+        let mut f = fx_runner(&toml, config::parse(&toml).unwrap(), Arc::new(|_| Err("code 2".into())));
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+
+        let (s, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!((s, &deck["error"]), (StatusCode::OK, &Value::Null));
+        assert!(!has_marker(&deck.to_string()), "{deck}");
+        let rev = deck["rev"].as_str().unwrap().to_owned();
+
+        // Press replies.
+        let failed = |name: &str| Err(ObsError::Failed(format!("No source was found by the name of `{name}`.")));
+        let mut replies = Vec::new();
+        for id in [0, 1, 2, 5] {
+            let (s, v) = press_id(&f, &t, &rev, id).await;
+            assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+            replies.push(v);
+        }
+        for (id, name) in [(3, "MK-scene-7731"), (6, "MK-scene-7731"), (7, "MK-input-7731")] {
+            let (s, v, _) = press_obs(&f, &mut commands, &t, &rev, id, failed(name)).await;
+            assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+            replies.push(v);
+        }
+        let (s, v) = press_id(&f, &t, &rev, 4).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+        replies.push(v);
+        assert_eq!(replies[3], json!({ "error": "Step 1 of 3 failed: code 2" }));
+        for reply in &replies {
+            assert!(!has_marker(&reply.to_string()), "{reply}");
+        }
+
+        // Live JSON: a scene and an input no button names, and an app no page names.
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let mut texts = vec![live_text(next_msg(&mut ws).await)];
+        f.live_tx.send(foreground(Some("MK-app-7731.exe"))).unwrap();
+        f.obs.state.send(Some(obs::ObsState {
+            scene: Some("MK-scene-7731".into()),
+            recording: true,
+            streaming: false,
+            inputs_muted: [("MK-input-7731".to_owned(), true), ("Mic".to_owned(), false)].into(),
+        })).unwrap();
+        texts.push(live_text(next_msg(&mut ws).await));
+        while let Ok(msg) = tokio::time::timeout(Duration::from_millis(300), next_msg(&mut ws)).await {
+            texts.push(live_text(msg));
+        }
+        assert!(texts.iter().any(|t| t.contains(r#""inputs_muted":{"Mic":false}"#)), "{texts:?}");
+        assert!(texts.iter().all(|t| !has_marker(t)), "{texts:?}");
+
+        let (s, _, _, body) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!body.contains("MK-obspw") && !body.contains("MK-agpw"), "{body}");
+
+        // Config errors: the deck keeps the last good config and reports the error without the value.
+        for file in marked_config_errors() {
+            std::fs::write(&f.cfg, &file).unwrap();
+            let (s, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+            assert_eq!(s, StatusCode::OK);
+            assert!(deck["error"].is_string(), "no error for:\n{file}");
+            assert!(!has_marker(&deck.to_string()), "{}\nfor:\n{file}", deck["error"]);
+        }
+
+        // Spec no. 2 keeps OBS comments, so scene and input names may be logged; nothing else may.
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("[config] ") && text.contains("[press] Launch failed: code 2"), "{text}");
+        let rest = text.replace("MK-scene-7731", "").replace("MK-input-7731", "");
+        assert!(!has_marker(&rest), "{text}");
     }
 
     #[tokio::test]
@@ -3107,6 +3576,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unpair_stops_a_running_macro() {
+        let toml = "[[button]]\nlabel='M'\naction='multi'\nsteps = [ { wait = 200 }, { action = 'mute' } ]\n";
+        let f = Arc::new(fx_with(toml, config::parse(toml).unwrap()));
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let id = device_id(&f, "Device").await;
+        let press = spawn_press(&f, &t, &rev, 0);
+        until(|| f.state.macro_lock.try_lock().is_err()).await;
+        let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "DELETE", &format!("/api/editor/devices/{id}"), None)).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(press.await.unwrap(), (StatusCode::UNAUTHORIZED, json!({ "error": "Step 2 of 2 failed: Not paired" })));
+        assert!(calls(&f).is_empty(), "mute never ran");
+    }
+
+    #[tokio::test]
     async fn macro_obs_error_hides_the_step_target() {
         let mut f = fx_macro();
         let mut commands = take_commands(&mut f);
@@ -3151,16 +3635,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn macro_deadline_skips_later_steps() {
         let f = fx_macro();
+        let t = pair(&f).await;
         let wait = || Step::Wait(Duration::from_millis(800));
         let steps = [wait(), wait(), Step::Run(Action::Mute)];
-        let e = run_steps(&f.state, &steps, &(None, None), Duration::from_secs(1)).await.err().expect("too long");
+        let e = run_steps(&f.state, &steps, &(None, None), &t, Duration::from_secs(1)).await.err().expect("too long");
         assert!(matches!(e, MacroError::TooLong));
         assert!(calls(&f).is_empty());
         assert_eq!(macro_reply(&e), (StatusCode::GATEWAY_TIMEOUT, "The macro took too long; later steps were skipped".to_owned()));
-        assert!(run_steps(&f.state, &steps, &(None, None), Duration::from_secs(2)).await.is_ok());
+        assert!(run_steps(&f.state, &steps, &(None, None), &t, Duration::from_secs(2)).await.is_ok());
         // The last step is cut off at the deadline too, so the macro did not finish.
         let start = tokio::time::Instant::now();
-        let e = run_steps(&f.state, &[wait(), wait()], &(None, None), Duration::from_secs(1)).await.err().expect("too long");
+        let e = run_steps(&f.state, &[wait(), wait()], &(None, None), &t, Duration::from_secs(1)).await.err().expect("too long");
         assert!(matches!(e, MacroError::TooLong));
         assert_eq!(start.elapsed(), Duration::from_secs(1));
     }
@@ -3233,5 +3718,82 @@ mod tests {
         assert!(saved.contains("[[page.button.steps]]"), "{saved}");
         let again = get_config(&f).await;
         assert_eq!(again["config"]["pages"][0]["buttons"][GO]["steps"], config["pages"][0]["buttons"][GO]["steps"]);
+    }
+
+    #[tokio::test]
+    async fn editor_api_unknown_method_is_404() {
+        let f = fx();
+        for (m, uri) in [("OPTIONS", "/api/editor/config"), ("PATCH", "/api/editor/config"), ("POST", "/api/editor/devices")] {
+            let (s, _, body) = send_raw(&f, LOCAL, editor_req(&f, m, uri, None)).await;
+            assert_eq!((s, body.len()), (StatusCode::NOT_FOUND, 0), "{m} {uri}");
+            let mut bare = editor_req(&f, m, uri, None);
+            bare.headers_mut().remove("x-tapamori-editor");
+            let (s, _, body) = send_raw(&f, LOCAL, bare).await;
+            assert_eq!((s, body.len()), (StatusCode::NOT_FOUND, 0), "{m} {uri} without secret");
+        }
+        let (s, _, body) = send_raw(&f, LOCAL, editor_req(&f, "HEAD", "/api/editor/config", None)).await;
+        assert_eq!((s, body.len()), (StatusCode::OK, 0));
+    }
+
+    #[tokio::test]
+    async fn image_too_large_is_json() {
+        let f = fx();
+        let (s, _, body) = send_raw(&f, LOCAL, upload_req(&f, "big.png", vec![0; crate::images::MAX_IMAGE_BYTES + 1])).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(String::from_utf8(body).unwrap(), r#"{"error":"Use an image of at most 1 MB"}"#);
+    }
+
+    #[tokio::test]
+    async fn image_save_failure_is_500() {
+        let f = fx();
+        std::fs::write(&f.state.images_dir, b"file").unwrap();
+        let (s, v, _, _) = send(&f, LOCAL, upload_req(&f, "a.png", png(b"a"))).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(v["error"].as_str().unwrap().starts_with("Could not save image: "), "{v}");
+    }
+
+    #[tokio::test]
+    async fn deck_change_resends_profile_page() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        f.live_tx.send(foreground(Some("game.exe"))).unwrap();
+        // The socket takes in the foreground change; no page maps to it, so nothing is sent.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), next_msg(&mut ws)).await.is_err(), "page stays null, so nothing is sent");
+        let got = get_config(&f).await;
+        let mut config = got["config"].clone();
+        let pages = config["pages"].as_array().unwrap();
+        assert!(pages.len() >= 2, "default deck needs a second page");
+        let name = pages[1]["name"].clone();
+        config["pages"][1]["apps"] = json!(["game.exe"]);
+        let (s, v) = put_config(&f, &got["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), next_msg(&mut ws)).await.expect("no resend after deck change");
+        assert_eq!(live_json(msg)["page"], name);
+    }
+
+    #[tokio::test]
+    async fn rename_save_failure_is_500() {
+        let f = fx();
+        pair(&f).await;
+        let id = device_id(&f, "Device").await;
+        let state_file = f.cfg.with_file_name("state.json");
+        std::fs::remove_file(&state_file).unwrap();
+        std::fs::create_dir(&state_file).unwrap();
+        let uri = format!("/api/editor/devices/{id}");
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "PATCH", &uri, Some(r#"{"label":"New"}"#))).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(v["error"].as_str().unwrap().starts_with("Could not save: "), "{v}");
+        assert_eq!(list_devices(&f).await.0[0]["label"], "Device");
+    }
+
+    #[test]
+    fn byte_range_rejects_malformed() {
+        for h in ["bytes=a-b", "bytes=", "bytes=-", "bytes=99999999999999999999-", ""] {
+            assert_eq!(byte_range(Some(h), 100), Ok(None), "{h:?}");
+        }
+        assert_eq!(byte_range(Some("bytes=0-"), 0), Err(()));
     }
 }

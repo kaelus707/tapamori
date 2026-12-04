@@ -1,8 +1,8 @@
 # Tapamori
 
-Tapamori turns an iPad into a touch control panel for your Windows PC. Buttons can launch programs, send hotkeys, control volume and media, or lock the PC. It is a free, self-hosted alternative to a Stream Deck. It runs on your home network and needs no cloud account.
+Tapamori turns an iPad into a touch control panel for your Windows PC. Buttons can launch programs, send hotkeys, type text, open links, run macros, control volume and media, switch OBS scenes, or lock the PC. It is a free, self-hosted alternative to a Stream Deck. It runs on your home network and needs no cloud account.
 
-Tapamori is one portable EXE. It serves a web page that you open in Safari on the iPad.
+Tapamori is one portable EXE. It serves a web page that you open in Safari on the iPad. What changed between versions is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Download
 
@@ -18,66 +18,52 @@ There is no console window. Tapamori lives in the notification area (tray), wher
 
 If Tapamori is already running from the same folder, a second start shows a message box and exits.
 
+## Pairing
+
+1. Make sure the iPad is on the same network as the PC.
+2. Open the connect page from the tray menu (**Show address / QR code**, or a left click on the tray icon).
+3. Scan the QR code with the iPad camera, or type its address into Safari (for example `http://192.168.1.20:7878`).
+4. Enter the pairing code from the connect page.
+5. Optional: add Tapamori to the Home Screen. See Home Screen.
+
+The connect page opens only from the tray menu. Its link carries a secret after the `#`, so opening `/connect` by hand only shows "Open this page from the Tapamori tray menu." Other devices cannot reach it.
+
+The iPad stays paired across restarts. To get a new code, choose **New pairing code…** in the tray menu and confirm. This unpairs all devices.
+
+Wrong codes are counted per device address. After 5 wrong codes, that address is locked for 60 seconds. Each further lock doubles the time, up to 1 hour. A single device that keeps guessing only makes its own lock longer.
+
+Wrong codes from different addresses also add up, but each address counts at most 5, so this takes at least two addresses. At 10, pairing pauses for everyone for 60 seconds and Tapamori changes the pairing code by itself. The count then starts again from zero, and each further pause doubles, up to 1 hour. A successful pairing resets the count and the pause time. Paired devices stay paired. A new device reads the new code from the connect page; to see the new code, open the connect page again from the tray (**Show address / QR code**), because reloading a page that is already open only shows the hint.
+
+So one misbehaving device alone cannot lock you out, but several devices on your network working together can still pause new pairings for a while. **New pairing code…** in the tray menu clears all locks, but it also unpairs every device.
+
+If the PC goes away, the iPad shows "PC offline – reconnecting…" and reconnects by itself. After Tapamori restarts, an open deck redraws once.
+
 ## Tray menu
 
 Right-click the tray icon. A left click shows the connect page.
 
 - **Show address / QR code**: open the connect page.
-- **New pairing code…**: see below.
-- **Edit buttons**: open the button editor in the PC's browser. See below.
+- **New pairing code…**: see Pairing.
+- **Edit buttons**: open the button editor in the PC's browser. See Editing buttons.
 - **Edit tapamori.toml**: open `tapamori.toml` in your text editor.
-- **Open log**: open `tapamori.log`.
+- **Open log**: open `tapamori.log`. See Log.
 - **Start with Windows**: start Tapamori when you sign in. It is checked while on. See below.
 - **Check for updates…**: ask GitHub whether a newer version exists. See Updates.
 - **Quit**: stop Tapamori.
 
-## Start with Windows
+### Start with Windows
 
 Tick **Start with Windows** in the tray menu. This writes a per-user entry (`HKCU\...\Run`) and needs no administrator rights. Untick it to remove the entry.
 
 If Tapamori is turned off under Windows Settings → Apps → Startup, the checkmark is empty. Clicking it turns Tapamori back on there as well.
 
-If you used a `shell:startup` shortcut with v0.1, delete it. Otherwise Tapamori starts twice. Tapamori reminds you and opens the Startup folder when you turn "Start with Windows" on.
+### Log
 
-## Pairing the iPad
-
-1. Make sure the iPad is on the same network as the PC.
-2. Scan the QR code on the connect page with the iPad camera, or type its address into Safari (for example `http://192.168.1.20:7878`).
-3. Enter the pairing code from the connect page.
-4. Optional: tap Share, then **Add to Home Screen**. Tapamori then opens full screen. See Home Screen.
-
-The iPad stays paired across restarts. To get a new code, choose **New pairing code…** in the tray menu and confirm. This unpairs all devices.
-
-After 5 wrong codes, pairing is locked for 60 seconds. Each further lockout doubles the time, up to 1 hour.
-
-If the PC goes away, the iPad shows "PC offline – reconnecting…" and reconnects by itself.
-
-## Devices
-
-In the editor (see below), the **Devices** button lists every paired device: its name, when it was paired, and whether it is online now or when it was last seen. A new device is named after its kind, for example "iPad", "iPhone" or "Computer". Devices paired before v0.8 are called "Device".
-
-- **Rename** a device to tell them apart. Names are 1 to 32 characters.
-- **Unpair** removes a single device. It must enter the pairing code again, and an open deck on it drops to the code entry at once.
-
-Renaming and unpairing take effect at once, without saving. They are not part of `tapamori.toml`. **New pairing code…** in the tray menu still unpairs all devices.
-
-## Home Screen
-
-In Safari on the iPad, tap Share, then **Add to Home Screen**. Tapamori then opens full screen, without Safari's bars.
-
-iPadOS gives the Home Screen app its own storage, so it asks for the pairing code once more and shows up in the Devices list as a separate device, "iPad (Home Screen)".
-
-While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari and as a Home Screen app. Safari does not allow this over plain HTTP in a reliable way, so it may not work on every iPad. If your iPad still goes to sleep, set Auto-Lock to Never in the iPad settings. Either way, keep the iPad on power: a screen that stays on drains the battery.
-
-## Updates
-
-Choose **Check for updates…** in the tray menu. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, it offers to open the download page in your browser. Tapamori never downloads or installs anything itself, and it never checks on its own: only when you click.
-
-The check is one HTTPS request to `api.github.com`. GitHub sees your IP address and the Tapamori version, as with any web request. Release candidates are not offered; the check only looks at full releases.
+Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start. When it reaches 1 MB, Tapamori renames it to `tapamori.log.old`, replacing an older one, and starts a new `tapamori.log`. So the log never takes more than about 2 MB. Open it from the tray menu with **Open log**.
 
 ## Editing buttons
 
-Choose **Edit buttons** in the tray menu. The editor opens in the PC's browser and works only on the PC. The link carries a one-time secret in its address (after the `#`), so opening `/edit` by hand only shows a hint to use the tray menu. The iPad and other devices cannot reach the editor.
+Choose **Edit buttons** in the tray menu. The editor opens in the PC's browser and works only on the PC. The link carries a secret in its address (after the `#`) that changes at every start, so opening `/edit` by hand only shows a hint to use the tray menu. The iPad and other devices cannot reach the editor.
 
 Pages are on the left, the buttons of the chosen page in the middle, and the form for the chosen button on the right. Drag a button to reorder it, or onto a page in the list to move it there. Shortcuts:
 
@@ -89,90 +75,91 @@ Pages are on the left, the buttons of the chosen page in the middle, and the for
 
 A `multi` button shows a step list under the action: each step has an action (or Wait), its fields, and buttons to move or remove it, with a counter for steps and waiting time.
 
-Nothing changes on disk until you save. After saving, reload the page on the iPad.
+Nothing changes on disk until you save. After saving, reload the page on the iPad. A changed `port` needs a restart of Tapamori; the editor says so until you reload it.
 
-Saving rewrites `tapamori.toml` **without its comments** and keeps the previous file as `tapamori.toml.bak`. If Windows cannot replace `.bak` (for example because it is open in another program), the previous file is kept as `tapamori.toml.bak.new` instead and the editor shows a warning. If the file changed on disk after the editor loaded it, for example by a hand edit, the editor refuses to save until you reload. Reloading drops your unsaved edits.
+Saving rewrites `tapamori.toml` **without its comments** and keeps the previous file as `tapamori.toml.bak`. If Windows cannot replace `.bak` (for example because it is open in another program), the previous file is kept as `tapamori.toml.bak.new` instead and the editor shows a warning. If the file changed on disk after the editor loaded it, for example by a hand edit, the editor refuses to save until you reload. Reloading drops your unsaved edits. A configuration can be at most 1 MB.
 
 ### Images
 
-A button can show a picture instead of its icon. In the form, choose **Upload…** or pick one that is already there. Uploads must be PNG, JPEG or WebP, up to 1 MiB. They are stored in the `images\` folder next to the EXE. The image picker also has **Delete image**, which works only for images no button uses.
+A button can show a picture instead of its icon. In the form, choose **Upload…** or pick one that is already there. Uploads must be PNG, JPEG or WebP, up to 1 MB. They are stored in the `images\` folder next to the EXE. The image picker also has **Delete image**, which works only for images no button uses.
 
-You can also place files in `images\` by hand and set `image = "name.png"` in the TOML. Files placed by hand are served up to 8 MiB, but keep them small: they load on the iPad over Wi-Fi.
+You can also place files in `images\` by hand and set `image = "name.png"` in the TOML. Files placed by hand are served up to 8 MB, but keep them small: they load on the iPad over Wi-Fi.
 
-## Your own buttons
+### Editing tapamori.toml by hand
 
-Buttons live in `tapamori.toml` next to the EXE. Edit it with the button editor (see above), or choose **Edit tapamori.toml** in the tray menu to use any text editor. Then reload the page on the iPad. You don't need to restart. Only a change of `port` needs a restart.
+Buttons live in `tapamori.toml` next to the EXE. Choose **Edit tapamori.toml** in the tray menu to use any text editor. Then reload the page on the iPad. You don't need to restart. Only a change of `port` needs a restart.
 
-If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. If the file is already invalid at first start, Tapamori still starts, with an empty deck, and the error bar names the error. Unknown fields are rejected, so a typo is reported instead of ignored.
+If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. If the file is already invalid at first start, Tapamori still starts, with an empty deck, and the error bar names the error. Unknown fields are rejected, so a typo is reported instead of ignored. Tapamori never changes your file by itself; only saving in the editor rewrites it.
 
-### Top-level fields
-
-| Field | Meaning | Default |
+| Top-level field | Meaning | Default |
 |---|---|---|
 | `port` | TCP port the server listens on | `7878` |
 | `columns` | Default buttons per row for all pages, 1 to 12 | `5` |
 
-### Button fields
+Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button, shown in file order.
 
-Each `[[button]]` (or `[[page.button]]`, see below) is one button, shown in file order.
-
-| Field | Meaning |
+| Button field | Meaning |
 |---|---|
 | `label` | Text under the icon. Required. |
 | `icon` | An emoji or short text. Optional. |
-| `image` | File name of a picture in the `images\` folder, shown instead of the icon. Optional. See above. |
+| `image` | File name of a picture in the `images\` folder, shown instead of the icon. Optional. See Images. |
 | `color` | Accent color as `#rgb` or `#rrggbb`. Optional. |
-| `action` | What the button does. Required. See below. |
-| `target` | For `launch`: program, file, folder or URL. For `url`: the link. For `page`: the page name. Required. |
-| `args` | For `launch`: command-line arguments. Optional. |
-| `keys` | For `hotkey`: the key combination. Required. |
-| `text` | For `text`: the text to type. Required. |
-| `steps` | For `multi`: the list of steps. Required. |
-| `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Not allowed on `volume`, `text`, `url`, `multi`, `now_playing` or `stat`. |
-
-### Actions
-
-- `launch`: open a program, file, folder or URL. Needs `target`.
-- `hotkey`: press a key combination. Needs `keys`.
-- `text`: type a fixed text into the focused window. Needs `text`.
-- `url`: open a link in the default browser. Needs `target`.
-- `multi`: run a list of steps in order (a macro). Needs `steps`.
-- `volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`: media keys.
-- `lock`: lock the PC.
-- `page`: switch to another page by name. Needs `target`, takes no `repeat`.
-- `volume`: a full-width slider that sets the system volume directly. Takes no `repeat`.
-- `obs_scene`: switch OBS to the scene named in `target`.
-- `obs_record`, `obs_stream`: toggle recording or streaming in OBS.
-- `obs_mute`: mute or unmute the OBS audio source named in `target`.
-- `adguard_protection`: toggle AdGuard Home protection.
-- `now_playing`: shows the title and artist of the current media session. Tapping it works like `play_pause` on the session Windows reports as current. No album art is shown. Takes no `repeat`.
-- `stat`: a display tile that shows `cpu`, `ram` or `clock`. Needs `stat`. Takes no `repeat`. Tapping it does nothing. The clock shows the PC's time in the iPad's time format.
+| `action` | What the button does. Required. See Actions. |
+| `target`, `args`, `keys`, `text`, `stat`, `steps` | Depend on the action. See Actions. |
+| `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Only the actions marked in the Actions table take it. |
 
 ```toml
-[[page.button]]
-label = "Music"
-action = "now_playing"
+port = 7878
+columns = 5
 
-[[page.button]]
-label = "CPU"
-action = "stat"
-stat = "cpu"
+[[button]]
+label = "Task Manager"
+icon = "📊"
+action = "hotkey"
+keys = "ctrl+shift+esc"
 
-[[page.button]]
-label = "Time"
-action = "stat"
-stat = "clock"
+[[button]]
+label = "Docs"
+action = "launch"
+target = "https://github.com"
+color = "#4ade80"
+
+[[button]]
+label = "Volume"
+icon = "🔊"
+action = "volume"
 ```
 
-`now_playing` and `stat` are not allowed as `multi` macro steps. Use `play_pause` in a macro. The PC reads media titles on a separate background thread about once per second, so a media app that hangs cannot freeze volume or live updates.
+## Actions
 
-`text`, `url` and `multi` take no `repeat`. The integration actions take no `repeat` either, and each needs its `[obs]` or `[adguard]` section (see Integrations).
+| Action | What it does | Fields | `repeat` |
+|---|---|---|---|
+| `launch` | Open a program, file, folder or URL. | `target` (required), `args` (command-line arguments, optional) | yes |
+| `hotkey` | Press a key combination. See Key names. | `keys` (required) | yes |
+| `text` | Type a fixed text into the focused window. | `text` (required) | no |
+| `url` | Open a link in the default browser. | `target` (required) | no |
+| `multi` | Run a list of steps in order (a macro). | `steps` (required) | no |
+| `volume_up`, `volume_down` | Media keys. They show the current volume. | | yes, on by default |
+| `mute`, `play_pause` | Media keys. They light up while muted or playing. | | yes |
+| `next`, `previous` | Media keys. | | yes |
+| `volume` | A full-width slider that sets the system volume directly. | | no |
+| `lock` | Lock the PC. | | yes |
+| `page` | Switch to another page. | `target` (page name, required) | no |
+| `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
+| `obs_record`, `obs_stream` | Toggle recording or streaming in OBS. | | no |
+| `obs_mute` | Mute or unmute an OBS audio source. | `target` (source name, required) | no |
+| `adguard_protection` | Toggle AdGuard Home protection. | | no |
+| `now_playing` | Show the current media title. See Live tiles. | | no |
+| `stat` | Show CPU, RAM or the clock. See Live tiles. | `stat` (`cpu`, `ram` or `clock`, required) | no |
 
-`mute`, `play_pause`, `volume_up` and `volume_down` show live state: mute and play/pause light up while on, and the volume keys show the current level.
+The OBS and AdGuard actions each need their `[obs]` or `[adguard]` section. See Integrations.
 
 ### Text, links and macros
 
 ```toml
+[obs]
+url = "ws://127.0.0.1:4455"
+
 [[button]]
 label = "Mail"
 icon = "✉️"
@@ -217,44 +204,36 @@ text = "We are live!\n"
 **`multi`**
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
-- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS and AdGuard actions. `lock` may only be the last step. `multi`, `page` and `volume` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `image` or `color`. A `volume_up` step fires once.
+- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS and AdGuard actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
 Notes:
 - Text, like hotkeys, does not reach windows that run as administrator.
 - Some games and remote-desktop windows ignore Unicode input, so typed text may not arrive there.
-- Only one macro runs at a time. A second press, from any device, is rejected with "A macro is still running". On the iPad, while a macro press is still waiting or running, every macro key ignores taps, and the pressed key's edge pulses. If `[obs]` or `[adguard]` change while a macro runs, its next OBS or AdGuard step stops it with "The configuration changed; the macro stopped".
+- Only one macro runs at a time. A second press, from any device, is rejected with "A macro is still running". On the iPad, while a macro press is still waiting or running, every macro key ignores taps, and the pressed key shows a dashed edge. If `[obs]` or `[adguard]` change while a macro runs, its next OBS or AdGuard step stops it with "The configuration changed; the macro stopped".
 - A macro has 20 seconds in total. Each step runs within the time that is left. A step still running at 20 seconds is cut off, and the macro ends with "The macro took too long" and frees the lock. A blocking step, such as a slow program launch, may still finish in the background afterwards.
 - Closing or reloading the iPad page does not stop a running macro.
 
-### Example
+### Key names
 
-```toml
-port = 7878
-columns = 5
+`keys` joins key names with `+`. Names are not case sensitive and spaces around `+` are fine. Each key can appear once per combination.
 
-[[button]]
-label = "Task Manager"
-icon = "📊"
-action = "hotkey"
-keys = "ctrl+shift+esc"
+| Keys | Names |
+|---|---|
+| Modifiers | `ctrl` (or `control`), `shift`, `alt`, `win` (or `super`) |
+| Letters and digits | `a` to `z`, `0` to `9` |
+| Function keys | `f1` to `f24` |
+| Arrows | `up`, `down`, `left`, `right` |
+| Editing | `enter` (or `return`), `esc` (or `escape`), `tab`, `space`, `backspace`, `delete` (or `del`), `insert` |
+| Navigation | `home`, `end`, `pageup`, `pagedown` |
+| Other | `printscreen` |
 
-[[button]]
-label = "Docs"
-action = "launch"
-target = "https://github.com"
-color = "#4ade80"
-
-[[button]]
-label = "Volume"
-icon = "🔊"
-action = "volume"
-```
+Examples: `win+d`, `ctrl+shift+esc`, `alt+f4`.
 
 ## Pages and profiles
 
-A deck can have several pages, for example Main, Media and OBS. Each `[[page]]` has a `name` (1 to 24 characters, unique ignoring case) and its buttons as `[[page.button]]`. Up to 20 pages are allowed. A deck without `[[page]]` works as before: the top-level `[[button]]` entries form one page called Main. You cannot mix both styles.
+A deck can have several pages, for example Main, Media and OBS. Each `[[page]]` has a `name` (1 to 24 characters, unique ignoring case) and its buttons as `[[page.button]]`. Up to 20 pages are allowed. A deck without `[[page]]` works as one page called Main, made of the top-level `[[button]]` entries. You cannot mix both styles.
 
 | Page field | Meaning |
 |---|---|
@@ -264,7 +243,7 @@ A deck can have several pages, for example Main, Media and OBS. Each `[[page]]` 
 
 With two or more pages, a bar at the bottom shows one tab per page. You can also swipe sideways over the grid to flip pages. A button with `action = "page"` and a `target` jumps straight to that page.
 
-Automatic switching only reacts when the foreground program changes. If you flip pages by hand while an automatic page is showing, the iPad stays where you are. When the program goes away, the iPad returns to the page you were on before, unless you flipped by hand. The iPad remembers its current page across reloads.
+Automatic switching only reacts when the foreground program changes, or when a saved deck gives the program in front a page. If you flip pages by hand while an automatic page is showing, the iPad stays where you are. When the program goes away, the iPad returns to the page you were on before, unless you flipped by hand. The iPad remembers its current page across reloads.
 
 ```toml
 columns = 5
@@ -301,26 +280,6 @@ action = "page"
 target = "Main"
 ```
 
-### Upgrading
-
-An existing `tapamori.toml` is never changed. You add new buttons (such as the volume slider from v0.2) and pages yourself. For an example, see the file Tapamori writes when it starts without a `tapamori.toml`.
-
-### Key names
-
-`keys` joins key names with `+`. Names are not case sensitive and spaces around `+` are fine. Each key can appear once per combination.
-
-| Keys | Names |
-|---|---|
-| Modifiers | `ctrl` (or `control`), `shift`, `alt`, `win` (or `super`) |
-| Letters and digits | `a` to `z`, `0` to `9` |
-| Function keys | `f1` to `f24` |
-| Arrows | `up`, `down`, `left`, `right` |
-| Editing | `enter` (or `return`), `esc` (or `escape`), `tab`, `space`, `backspace`, `delete` (or `del`), `insert` |
-| Navigation | `home`, `end`, `pageup`, `pagedown` |
-| Other | `printscreen` |
-
-Examples: `win+d`, `ctrl+shift+esc`, `alt+f4`.
-
 ## Integrations
 
 Tapamori can control OBS and AdGuard Home. Both sections are optional; without one, its integration does not run.
@@ -335,49 +294,132 @@ url = "http://192.168.1.2:3000"
 username = "admin"
 password = "..."
 
+[[page]]
+name = "Stream"
+
 [[page.button]]
 label = "Scene Game"
 action = "obs_scene"
 target = "Game"
+
+[[page.button]]
+label = "Mic"
+action = "obs_mute"
+target = "Mic/Aux"
+
+[[page.button]]
+label = "Ad block"
+action = "adguard_protection"
 ```
 
 **OBS** (version 28 or newer): in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
 
-**AdGuard Home**: set `url`, `username` and `password`. Only `http://` is supported; a path such as `http://host/adguard` works, a query or `#` does not. The password is stored in plain text in `tapamori.toml`.
+**AdGuard Home**: set `url`, `username` and `password`. Only `http://` is supported; a path such as `http://host/adguard` works, a query or `#` does not. The password is stored in plain text in `tapamori.toml`. See Security before you use AdGuard Home on another machine.
 
-The five actions are `obs_scene` (needs `target`), `obs_record`, `obs_stream`, `obs_mute` (needs `target`) and `adguard_protection`. Buttons light up for the active scene, for recording, streaming or mute while on, and for AdGuard protection while on. When OBS or AdGuard cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback.
+Buttons light up for the active scene, for recording, streaming or mute while on, and for AdGuard protection while on. When OBS or AdGuard cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
 
-Changes to these sections apply without restarting Tapamori. In the editor, stored passwords are never shown: the password fields stay empty, and leaving one empty keeps the old password.
+Changes to these sections apply without restarting Tapamori. In the editor, open **Integrations** to set them. Stored passwords are never shown: the password fields stay empty, and leaving one empty keeps the old password.
 
-## Log
+## Live tiles
 
-Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start and capped at 1 MB. When it is full, it stops writing until the next start. Open it from the tray menu with **Open log**.
+`now_playing` shows the title and artist of the current media session. Tapping it works like `play_pause` on the session Windows reports as current. No album art is shown.
+
+`stat` is a display tile that shows `cpu`, `ram` or `clock`. Tapping it does nothing. The clock shows the PC's time in the iPad's time format.
+
+```toml
+[[page]]
+name = "Status"
+
+[[page.button]]
+label = "Music"
+action = "now_playing"
+
+[[page.button]]
+label = "CPU"
+action = "stat"
+stat = "cpu"
+
+[[page.button]]
+label = "Time"
+action = "stat"
+stat = "clock"
+```
+
+`now_playing` and `stat` are not allowed as `multi` macro steps. Use `play_pause` in a macro. The PC reads media titles on a separate background thread about once per second, so a media app that hangs cannot freeze volume or live updates. Titles and stats are read only while a deck shows such a tile.
+
+## Devices
+
+In the editor, the **Devices** button lists every paired device: its name, when it was paired, and whether it is online now or when it was last seen. A new device is named after its kind, for example "iPad", "iPhone" or "Computer".
+
+- **Rename** a device to tell them apart. Names are 1 to 32 characters.
+- **Unpair** removes a single device. It must enter the pairing code again, and an open deck on it drops to the code entry at once.
+
+Renaming and unpairing take effect at once, without saving. They are not part of `tapamori.toml`. **New pairing code…** in the tray menu still unpairs all devices.
+
+## Home Screen
+
+In Safari on the iPad, tap Share, then **Add to Home Screen**. Tapamori then opens full screen, without Safari's bars.
+
+iPadOS gives the Home Screen app its own storage, so it asks for the pairing code once more and shows up in the Devices list as a separate device, "iPad (Home Screen)".
+
+While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari and as a Home Screen app. Safari does not allow this over plain HTTP in a reliable way, so it may not work on every iPad. If your iPad still goes to sleep, set Auto-Lock to Never in the iPad settings. Either way, keep the iPad on power: a screen that stays on drains the battery.
+
+## Updates
+
+Choose **Check for updates…** in the tray menu. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, it offers to open the download page in your browser. Tapamori never downloads or installs anything itself, and it never checks on its own: only when you click.
+
+The check is one HTTPS request to `api.github.com`. Release candidates are not offered; the check only looks at full releases. See Privacy.
 
 ## Limits
 
-- The connection is plain HTTP and not encrypted. Use it only on a network you trust, such as your home network.
-- Hotkeys do not reach windows that run as administrator, unless Tapamori runs as administrator too.
+- The connection is plain HTTP and not encrypted. See Security.
+- Hotkeys and typed text do not reach windows that run as administrator, unless Tapamori runs as administrator too.
 - The volume slider does not show the Windows volume overlay.
 - Live values (volume, mute, play/pause) cover only the default output device.
+- The CPU tile counts only the first processor group, that is at most 64 logical CPUs. On a PC with more, the other CPUs are not counted.
+- Each device has at most 4 live connections, for example 4 open tabs. A fifth closes the oldest, and that tab shows no live values until it is reloaded or the deck changes.
 - Safari's Wake Lock needs HTTPS. Tapamori tries another way to keep the screen on while the deck is visible (see Home Screen), but if the iPad still goes to sleep, set Auto-Lock to Never and keep the iPad on power.
 - Safari on iPadOS is the supported client. Other browsers may work but are not supported.
+
+## Security
+
+- **Use a trusted network only.** The iPad talks to the PC over plain HTTP on your LAN. Anyone who can watch that traffic can take the pairing code or a device key and control the PC. Use Tapamori only on a network you trust, such as your home network.
+- **AdGuard Home credentials.** The status poll sends `username` and `password` with every request (HTTP Basic auth), and Tapamori supports only `http://` for AdGuard Home. Use them only with AdGuard Home on the same PC (`http://127.0.0.1:...`); over the network, anyone who can watch the traffic can read them.
+- **Keep Tapamori in your own folder.** Put the EXE in a folder that only you can write, for example under your user profile. Anyone who can write the folder can replace the EXE. From v0.9, Tapamori limits its data files (`tapamori.toml` and its backups, `tapamori-state.json`, `tapamori.log` and `tapamori.log.old`) to your account, SYSTEM and Administrators. It sets this when it writes a file and again at each start. The `images\` folder is not restricted. If a text editor saves `tapamori.toml` as a new file, the file takes the folder's permissions until Tapamori next starts. If other Windows users could read your Tapamori folder before v0.9, choose **New pairing code…** once after updating: it replaces device keys someone could have read, and you then pair your iPad again.
+- **Pairing lockout.** Wrong codes lock the device address they come from, and a device that keeps guessing only makes its own lock longer. Wrong codes from two or more addresses together, at most 5 counted per address, pause pairing for everyone and change the pairing code. So one device alone cannot lock you out; several working together can pause new pairings for a while. See Pairing.
+- **Live connections.** The deck's live connection accepts only Tapamori's own page: a request from another web page is refused. Each address may have at most 4 live connections that have not proven their pairing yet, and all addresses together 64.
 
 ## Privacy
 
 Tapamori reads the name of the foreground program on the PC to pick a page, but it sends only the name of the matching page to the iPad, never program or window names.
 
-The text of `text` buttons, the links of `url` buttons and the steps of macros never leave the PC. They are not sent to the iPad, and error messages and the log do not contain them. The log names only the button label. The `launch` error message no longer names its target either.
+The text of `text` buttons, the links of `url` buttons, `launch` targets and arguments, and the steps of macros never leave the PC. They are not sent to the iPad, and error messages and the log do not contain them. The log names the button label instead.
 
-With a `now_playing` button, every paired device sees the title and artist of whatever plays on the PC. Titles never appear in the log or in `/api/deck`, and without that button they are not read at all.
+The iPad gets what the deck shows: labels, icons, colors, images and page names. OBS scene and source names are the one exception to the rule above: the scene and source names of your own buttons go to the iPad, so it can light the right keys, and OBS's error explanations, which may name scenes or sources, go to the log. Other OBS names do not reach the iPad. The log also names the OBS address when it connects.
 
-OBS and AdGuard passwords never leave the PC. The scene and source names of your own buttons go to the iPad; other names do not.
+With a `now_playing` button, every paired device sees the title and artist of whatever plays on the PC. Titles never appear in the log or in the deck data, and without that button they are not read at all.
 
-Apart from the OBS and AdGuard addresses you set yourself, Tapamori's only outbound connection is the update request to `api.github.com`, and it is made only when you choose **Check for updates…**. While that check runs, Windows automatic proxy detection (WPAD) may look up a proxy on your local network, as it does for other Windows programs.
+OBS and AdGuard passwords never leave the PC, and the editor never shows them.
+
+Apart from the OBS and AdGuard addresses you set yourself, Tapamori's only outbound connection is the update request to `api.github.com`, and it is made only when you choose **Check for updates…**. GitHub sees your IP address and the Tapamori version, as with any web request. While that check runs, Windows automatic proxy detection (WPAD) may look up a proxy on your local network, as it does for other Windows programs.
 
 `tapamori.toml` holds no pairing secrets, but its `target`, `args` and `text` values may contain private paths or URLs, so check it before sharing. `tapamori-state.json` holds the pairing code and device keys. Never share it.
 
-## License
+## Accessibility
 
+What has been checked, in Chrome on a PC:
+
+- Lighthouse accessibility scores 100 on the pairing screen, the deck, the connect page and the editor.
+- Text has a contrast of at least 4.5:1, and states and focus rings at least 3:1, measured from the colors.
+- Every key, page tab and editor control is at least 44 px tall.
+- A state is never shown by color alone: mute, OBS and AdGuard keys have a dot, toggles report pressed or not to screen readers, offline keys say "offline" in their name, and errors come with a message.
+- Tiles are read as images with their value, for example "CPU 14 percent". Messages are announced politely; live values are not announced on every change.
+- With "Reduce motion" turned on, the deck and editor show no animations. Without it, no animation is longer than 180 ms.
+- The editor works with the keyboard alone, including the step list and the Devices dialog, with a visible focus ring. At 200 % zoom its columns stack, so nothing is cut off.
+
+Screen reader use on the iPad is not tested yet.
+
+## License
 
 Tapamori is **source-available, not open source.** You may use the unmodified software for free, including commercially (e.g. while streaming). You may **not** modify it, redistribute it, or reuse its code in other projects. See [LICENSE.md](LICENSE.md) (PolyForm Strict 1.0.0 + additional commercial-use permission).
 

@@ -78,11 +78,11 @@ function isStandalone() {
 }
 
 // Keeps the screen on while the deck is shown: Screen Wake Lock where there is one, else a muted looping video.
-var wake = null, wakeAsking = false, wakeVideo = null, wakeWanted = false, wakePlayed = false;
+var wake = null, wakeAsking = false, wakeVideo = null, wakeWanted = false, wakePlayed = false, wakeFailed = false;
 // `gesture` marks the call made from a deck gesture; the video never starts before one has played.
 function keepAwake(on, gesture) {
   wakeWanted = on;
-  if (navigator.wakeLock) {
+  if (navigator.wakeLock && !wakeFailed) {
     if (!on) {
       var l = wake;
       wake = null;
@@ -95,7 +95,7 @@ function keepAwake(on, gesture) {
         wake = l;
         // the system drops it (e.g. tab hidden): the next keepAwake(true) asks again
         l.addEventListener('release', function () { if (wake === l) wake = null; });
-      }, function () { wakeAsking = false; });
+      }, function () { wakeAsking = false; wakeFailed = true; }); // the video takes over from the next call
     }
     return;
   }
@@ -155,7 +155,7 @@ function liveConnect() {
     live = null;
     livePending = null; // a deck refresh during the outage must not apply a stale switch
     setLive(null);
-    if (e.code === 4001) unpair(); else liveRetry();
+    if (e.code === 4001) unpair(); else if (e.code !== 4002) liveRetry(); // 4002: over the socket cap, the next render() reconnects
   };
 }
 
@@ -206,8 +206,10 @@ function liveStats(o) {
   return { cpu: n(o.cpu, 100), ram: n(o.ram, 100), clock: n(o.clock, 1439) };
 }
 
+var clockFmt = {};
 function clockText(min, locale) {
-  return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(new Date(2000, 0, 1, Math.floor(min / 60), min % 60));
+  var f = clockFmt[locale] || (clockFmt[locale] = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }));
+  return f.format(new Date(2000, 0, 1, Math.floor(min / 60), min % 60));
 }
 
 // A malformed obs object counts as no connection; non-boolean mute entries are dropped.
@@ -328,7 +330,7 @@ function stopPoll() {
   clearTimeout(pollTimer);
   pollTimer = 0;
   offline.hidden = true;
-  keepAwake(!deck.hidden);
+  keepAwake(!deck.hidden && !document.hidden);
 }
 
 async function poll() {
@@ -615,7 +617,7 @@ function makeKey(b) {
   btn.keyId = b.id;
   btn.runKey = rev + ' ' + b.id;
   face(btn, b);
-  if (b.kind === 'multi' && pendingMacro === btn.runKey) btn.classList.add('is-running');
+  if (b.kind === 'multi' && pendingMacro === btn.runKey) running(btn, true);
   if (b.kind === 'mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
@@ -879,7 +881,7 @@ function press(btn, id, hold) {
     // The PC runs one macro at a time: any macro tap meanwhile would only earn a 429, or run twice once queued.
     if (pendingMacro) { toast('Macro is still running'); return Promise.resolve(null); }
     pendingMacro = tap.key;
-    btn.classList.add('is-running');
+    running(btn, true);
   }
   inflight++;
   var p = pressQueue.then(function () { return send(btn, id, tap); });
@@ -894,9 +896,15 @@ var pendingMacro = null;
 function endRunning(btn, key) {
   if (btn.kind !== 'multi') return;
   if (pendingMacro === key) pendingMacro = null;
-  btn.classList.remove('is-running');
+  running(btn, false);
   // The deck may have been redrawn since the tap: the key on screen is another element now.
-  Array.prototype.forEach.call(grid.children, function (el) { if (el.runKey === key) el.classList.remove('is-running'); });
+  Array.prototype.forEach.call(grid.children, function (el) { if (el.runKey === key) running(el, false); });
+}
+
+// A running macro key: dashed edge, and busy for assistive tech until its answer arrives.
+function running(el, on) {
+  el.classList.toggle('is-running', on);
+  if (on) el.setAttribute('aria-busy', 'true'); else el.removeAttribute('aria-busy');
 }
 
 async function send(btn, id, tap) {
@@ -923,6 +931,12 @@ async function send(btn, id, tap) {
 }
 
 function flash(btn, ok) {
+  // The deck may have been redrawn while the request ran: blink the same key on screen, else nothing.
+  if (!btn.isConnected) {
+    var k = btn.runKey;
+    btn = k === undefined ? null : Array.prototype.find.call(grid.children, function (el) { return el.runKey === k; });
+    if (!btn) return;
+  }
   btn.classList.remove('is-ok', 'is-err');
   btn.classList.add(ok ? 'is-ok' : 'is-err');
   clearTimeout(btn.flashTimer);
