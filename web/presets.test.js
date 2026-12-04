@@ -1,0 +1,114 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { GROUPS, byId, normKeys, match, apply, describe } = require('./presets.js');
+
+test('catalog matches spec', () => {
+  assert.deepEqual(GROUPS.map(({ name, presets }) => [name, presets.length]), [
+    ['Open', 9], ['Shortcut', 11], ['Media', 7], ['System', 1],
+  ]);
+  const presets = GROUPS.flatMap(group => group.presets);
+  assert.equal(presets.length, 28);
+  assert.equal(new Set(presets.map(preset => preset.id)).size, 28);
+  assert.equal(byId('screenshot').keys, 'win+shift+s');
+  assert.equal(byId('screenshot').symbol, 'screenshot');
+  assert.equal(byId('unknown'), null);
+});
+
+test('normKeys', () => {
+  assert.equal(normKeys('Win + Shift + S'), 'shift+win+s');
+  assert.equal(normKeys('shift+win+s'), 'shift+win+s');
+  assert.equal(normKeys('super+shift+s'), 'shift+win+s');
+  assert.equal(normKeys('super+alt+SHIFT+Control+return'), 'ctrl+shift+alt+win+enter');
+  assert.equal(normKeys('ctrl+control+escape'), 'ctrl+esc');
+  assert.equal(normKeys('del'), 'delete');
+  assert.equal(normKeys('ctrl+c+v'), null);
+  assert.equal(normKeys('ctrl+shift'), null);
+  assert.equal(normKeys('ctrl++c'), null);
+  assert.equal(normKeys(''), null);
+});
+
+test('match', () => {
+  assert.equal(match({ action: 'launch', target: 'CALC.EXE' }), 'calculator');
+  assert.equal(match({ action: 'launch', target: 'calc.exe', args: 'x' }), null);
+  assert.equal(match({ action: 'launch', target: 'calc.exe', args: ' ' }), null);
+  assert.equal(match({ action: 'launch', target: 'C:\\Windows\\System32\\calc.exe' }), null);
+  assert.equal(match({ action: 'launch', target: 'calc' }), null);
+  assert.equal(match({ action: 'launch', target: 'calc.exe', args: null }), 'calculator');
+  assert.equal(match({ action: 'launch', target: 'calc.exe', args: '', symbol: 'star' }), 'calculator');
+  assert.equal(match({ action: 'hotkey', keys: 'Win+Shift+S' }), 'screenshot');
+  assert.equal(match({ action: 'hotkey', keys: 'shift+win+s' }), 'screenshot');
+  assert.equal(match({ action: 'hotkey', keys: 'Win + Shift + S' }), 'screenshot');
+  assert.equal(match({ action: 'hotkey', keys: 'ctrl+c+v' }), null);
+  assert.equal(match({ action: 'mute' }), 'mute');
+  assert.equal(match({ action: 'volume', target: 'unused' }), 'volume-slider');
+  assert.equal(match({ action: 'lock', symbol: 'star' }), 'lock-pc');
+  assert.equal(match({ action: 'text', text: 'hi' }), null);
+});
+
+test('match does not mutate', () => {
+  const button = { action: 'hotkey', keys: ' Win + Shift + S ', label: 'My capture', symbol: 'star' };
+  const before = { ...button };
+  assert.equal(match(button), 'screenshot');
+  assert.deepEqual(button, before);
+});
+
+test('apply', () => {
+  const button = {};
+  apply(button, 'calculator');
+  assert.deepEqual(button, {
+    action: 'launch', target: 'calc.exe', args: null, keys: null, text: null,
+    stat: null, steps: null, repeat: null, symbol: 'calculator', label: 'Calculator',
+  });
+
+  const withIcon = { icon: '🧮' };
+  apply(withIcon, 'calculator');
+  assert.equal(withIcon.icon, '🧮');
+  assert.equal(withIcon.symbol, undefined);
+
+  const withImage = { image: 'image.png', symbol: null };
+  apply(withImage, 'calculator');
+  assert.equal(withImage.image, 'image.png');
+  assert.equal(withImage.symbol, null);
+
+  const withLabel = { label: 'Calc', symbol: 'star' };
+  apply(withLabel, 'calculator');
+  assert.equal(withLabel.label, 'Calc');
+  assert.equal(withLabel.symbol, 'star');
+
+  apply(button, 'screenshot', 'calculator');
+  assert.equal(button.action, 'hotkey');
+  assert.equal(button.keys, 'win+shift+s');
+  assert.equal(button.target, null);
+  assert.equal(button.label, 'Screenshot');
+
+  apply(button, 'play-pause', 'screenshot');
+  assert.equal(button.action, 'play_pause');
+  assert.equal(button.keys, null);
+});
+
+test('describe', () => {
+  assert.equal(describe({ action: 'launch', target: 'explorer.exe' }), 'Opens explorer.exe');
+  assert.equal(describe({ action: 'hotkey', keys: 'win+shift+s' }), 'Presses Win+Shift+S');
+  assert.equal(describe({ action: 'hotkey', keys: 'alt+f4' }), 'Presses Alt+F4');
+  assert.equal(describe({ action: 'hotkey', keys: ' ctrl + c ' }), 'Presses Ctrl+C');
+  assert.equal(describe({ action: 'play_pause' }), 'Plays or pauses media');
+  assert.equal(describe({ action: 'next' }), 'Skips to the next track');
+  assert.equal(describe({ action: 'previous' }), 'Goes to the previous track');
+  assert.equal(describe({ action: 'mute' }), 'Mutes or unmutes the PC');
+  assert.equal(describe({ action: 'volume_up' }), 'Turns the volume up');
+  assert.equal(describe({ action: 'volume_down' }), 'Turns the volume down');
+  assert.equal(describe({ action: 'volume' }), 'Shows a volume slider');
+  assert.equal(describe({ action: 'lock' }), 'Locks the PC');
+  assert.equal(describe({ action: 'text', text: 'hi' }), '');
+});
+
+test('apply ignores an unknown preset ID', () => {
+  const button = { action: 'hotkey', keys: 'ctrl+c', label: 'Copy' };
+  assert.equal(apply(button, 'unknown', 'copy'), undefined);
+  assert.deepEqual(button, { action: 'hotkey', keys: 'ctrl+c', label: 'Copy' });
+});
+
+test('describe omits empty action fields', () => {
+  assert.equal(describe({ action: 'launch', target: null }), '');
+  assert.equal(describe({ action: 'hotkey', keys: ' ' }), '');
+});
