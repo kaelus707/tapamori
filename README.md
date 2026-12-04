@@ -30,7 +30,7 @@ The connect page opens only from the tray menu. Its link carries a secret after 
 
 The iPad stays paired across restarts. To get a new code, choose **New pairing code…** in the tray menu and confirm. This unpairs all devices.
 
-After 5 wrong codes, pairing is locked for 60 seconds. Each further lockout doubles the time, up to 1 hour.
+After 5 wrong codes, pairing is locked for 60 seconds. Each further lockout doubles the time, up to 1 hour. Wrong codes count per device address, so another device's failed guesses do not lock yours out.
 
 If the PC goes away, the iPad shows "PC offline – reconnecting…" and reconnects by itself.
 
@@ -310,7 +310,7 @@ action = "adguard_protection"
 
 **OBS** (version 28 or newer): in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
 
-**AdGuard Home**: set `url`, `username` and `password`. Only `http://` is supported; a path such as `http://host/adguard` works, a query or `#` does not. The password is stored in plain text in `tapamori.toml`.
+**AdGuard Home**: set `url`, `username` and `password`. Only `http://` is supported; a path such as `http://host/adguard` works, a query or `#` does not. The password is stored in plain text in `tapamori.toml`. See Security before you use AdGuard Home on another machine.
 
 Buttons light up for the active scene, for recording, streaming or mute while on, and for AdGuard protection while on. When OBS or AdGuard cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
 
@@ -368,7 +368,7 @@ The check is one HTTPS request to `api.github.com`. Release candidates are not o
 
 ## Limits
 
-- The connection is plain HTTP and not encrypted. Use it only on a network you trust, such as your home network.
+- The connection is plain HTTP and not encrypted. See Security.
 - Hotkeys and typed text do not reach windows that run as administrator, unless Tapamori runs as administrator too.
 - The volume slider does not show the Windows volume overlay.
 - Live values (volume, mute, play/pause) cover only the default output device.
@@ -376,6 +376,13 @@ The check is one HTTPS request to `api.github.com`. Release candidates are not o
 - Each device has at most 4 live connections, for example 4 open tabs. A fifth closes the oldest, and that tab shows no live values until it is reloaded or the deck changes.
 - Safari's Wake Lock needs HTTPS. Tapamori tries another way to keep the screen on while the deck is visible (see Home Screen), but if the iPad still goes to sleep, set Auto-Lock to Never and keep the iPad on power.
 - Safari on iPadOS is the supported client. Other browsers may work but are not supported.
+
+## Security
+
+- **Use a trusted network only.** The iPad talks to the PC over plain HTTP on your LAN. Anyone who can watch that traffic can take the pairing code or a device key and control the PC. Use Tapamori only on a network you trust, such as your home network.
+- **AdGuard Home credentials.** The status poll sends `username` and `password` with every request (HTTP Basic auth), and Tapamori supports only `http://` for AdGuard Home. Use them only with AdGuard Home on the same PC (`http://127.0.0.1:...`); over the network, anyone who can watch the traffic can read them.
+- **Keep Tapamori in your own folder.** Put the EXE in a folder that only you can write, for example under your user profile. Anyone who can write the folder can replace the EXE. From v0.9, Tapamori limits its own files (`tapamori.toml` and its backups, `tapamori-state.json` and the logs) to your account, SYSTEM and Administrators.
+- **Pairing lockout.** Wrong codes count per device address, so another device's failed guesses do not lock yours out. See Pairing.
 
 ## Privacy
 

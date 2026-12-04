@@ -8,7 +8,8 @@ Only 0.1.0 is a final release. 0.2.0 to 0.9.0 are published as release candidate
 
 ### Planned after 1.0
 
-- **[Security audit placeholder]** Audit findings that move after 1.0, and the audit's P3 findings, go here once the audit is done.
+- Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
+- The deck and the live state name OBS keys by button id instead of by scene and source name.
 
 ## [0.9.0] - 2026-12-04
 
@@ -46,7 +47,13 @@ No new features: this version polishes, hardens and documents what is there. Eve
 - Device keys and the pairing code are compared in constant time. The editor API answers unknown methods with 404.
 - A wrongly typed `args` is reported as "`args` must be a string" instead of quoting the value.
 - Media titles lose bidirectional control characters, and the update check opens only real GitHub release pages.
-- **[Security audit placeholder]** Fixes from the security audit go here.
+- Tapamori's own files (`tapamori.toml` and its backups, `tapamori-state.json` and the logs) are limited to your account, SYSTEM and Administrators, so other Windows users on the PC cannot read them.
+- Connections that are not paired yet are limited: few pending live connections at a time, a deadline for the pairing request, and live connections only from Tapamori's own page.
+- The pairing lockout counts wrong codes per device address, so another device's failed guesses do not lock yours out.
+- The deck page cannot be shown inside another site's frame.
+- Deck and editor revisions are keyed per run, so they reveal nothing about the configuration.
+- A running macro stops before its next step when its device is unpaired.
+- The README has a Security section: a trusted network only, AdGuard Home credentials only on the same PC, and a folder that only you can write.
 
 ## [0.8.0] - 2026-12-04
 
