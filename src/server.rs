@@ -23,7 +23,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    net::SocketAddr,
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -530,8 +531,9 @@ async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Inte
     }
 }
 
-/// Upgrades still waiting for their token, across all clients; more get 503.
-const MAX_PENDING_LIVE: usize = 16;
+/// Upgrades still waiting for their token, across all clients and from one peer IP; more get 503.
+const MAX_PENDING_LIVE: usize = 64;
+const MAX_PENDING_LIVE_PER_IP: usize = 4;
 /// How long a live client has to send its token, and a pairing request its body.
 #[cfg(not(test))]
 const PRE_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -546,12 +548,51 @@ struct TokenMsg {
     token: String,
 }
 
-/// Refuses a foreign page's socket (403) and, over `MAX_PENDING_LIVE`, any socket not yet authenticated (503).
-async fn live(State(st): State<Shared>, Extension(pending): Extension<Arc<tokio::sync::Semaphore>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+/// Pending live upgrades per peer IP; only IPs with a pending upgrade are in it, so it stays small.
+type PendingLive = Arc<Mutex<HashMap<IpAddr, usize>>>;
+
+/// One pending live upgrade; dropping it gives the slot back.
+struct PendingSlot {
+    pending: PendingLive,
+    ip: IpAddr,
+}
+
+impl PendingSlot {
+    fn take(pending: &PendingLive, ip: IpAddr) -> Option<Self> {
+        let mut map = pending.lock().unwrap();
+        if map.values().sum::<usize>() >= MAX_PENDING_LIVE || map.get(&ip).is_some_and(|&n| n >= MAX_PENDING_LIVE_PER_IP) {
+            return None;
+        }
+        *map.entry(ip).or_default() += 1;
+        Some(PendingSlot { pending: pending.clone(), ip })
+    }
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.pending.lock() {
+            if let Some(n) = map.get_mut(&self.ip) {
+                *n -= 1;
+                if *n == 0 {
+                    map.remove(&self.ip);
+                }
+            }
+        }
+    }
+}
+
+/// Refuses a foreign page's socket (403) and a socket not yet authenticated over the pending caps (503).
+async fn live(
+    State(st): State<Shared>,
+    Extension(pending): Extension<PendingLive>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
     if !same_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Ok(slot) = pending.try_acquire_owned() else {
+    let Some(slot) = PendingSlot::take(&pending, addr.ip()) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     // The token message is ~80 bytes and nothing larger ever comes in; cap before auth.
@@ -561,7 +602,7 @@ async fn live(State(st): State<Shared>, Extension(pending): Extension<Arc<tokio:
 
 /// Live state push: first message is `{"token"}`, then the state now and on every change while the token stays valid.
 /// `slot` counts the socket as pending until its token message or the deadline.
-async fn live_socket(st: Shared, mut socket: WebSocket, slot: tokio::sync::OwnedSemaphorePermit) {
+async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
     let token = match tokio::time::timeout(PRE_AUTH_TIMEOUT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<TokenMsg>(&text).ok().map(|m| m.token),
         _ => None,
@@ -1009,7 +1050,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/press", post(press).layer(DefaultBodyLimit::max(4096)))
         .route("/api/image/{name}", get(get_image))
         .route("/connect", get(connect))
-        .route("/api/live", get(live).layer(Extension(Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_LIVE)))))
+        .route("/api/live", get(live).layer(Extension(PendingLive::default())))
         .with_state(state)
 }
 
@@ -2675,38 +2716,58 @@ mod tests {
         assert_not_paired(next_msg(&mut ws).await);
     }
 
-    /// The socket, or the HTTP status that refused the upgrade.
-    async fn live_upgrade(addr: SocketAddr, origin: Option<&str>) -> Result<Ws, StatusCode> {
+    /// The socket from source address `from`, or the HTTP status that refused the upgrade.
+    async fn live_upgrade(addr: SocketAddr, from: [u8; 4], origin: Option<&str>) -> Result<Ws, StatusCode> {
         use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
         let mut req = format!("ws://{addr}/api/live").into_client_request().unwrap();
         if let Some(origin) = origin {
             req.headers_mut().insert("origin", origin.parse().unwrap());
         }
-        match tokio_tungstenite::connect_async(req).await {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from((from, 0))).unwrap();
+        let stream = socket.connect(addr).await.unwrap();
+        match tokio_tungstenite::client_async(req, tokio_tungstenite::MaybeTlsStream::Plain(stream)).await {
             Ok((ws, _)) => Ok(ws),
             Err(Error::Http(res)) => Err(StatusCode::from_u16(res.status().as_u16()).unwrap()),
             Err(e) => panic!("{e}"),
         }
     }
 
+    async fn pending_from(addr: SocketAddr, from: [u8; 4], n: usize) -> Vec<Ws> {
+        let all = futures_util::future::join_all((0..n).map(|_| live_upgrade(addr, from, None))).await;
+        all.into_iter().map(|ws| ws.expect("a pending slot")).collect()
+    }
+
     #[tokio::test]
-    async fn live_caps_unauthenticated_upgrades() {
+    async fn live_caps_pending_upgrades_per_peer() {
         let f = fx();
         let t = pair(&f).await;
         let addr = live_server(&f).await;
         // An authenticated socket gives its slot back.
         let mut paired = live_connect(addr, Some(&t)).await;
         live_json(next_msg(&mut paired).await);
-        let pending = futures_util::future::join_all((0..MAX_PENDING_LIVE).map(|_| live_upgrade(addr, None))).await;
-        assert!(pending.iter().all(Result::is_ok));
-        assert_eq!(live_upgrade(addr, None).await.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
+        let pending = pending_from(addr, LOCAL, MAX_PENDING_LIVE_PER_IP).await;
+        assert_eq!(live_upgrade(addr, LOCAL, None).await.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
+        // One busy peer leaves the others room.
+        let mut other = live_upgrade(addr, [127, 0, 0, 2], None).await.expect("a second peer");
+        other.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
+        live_json(next_msg(&mut other).await);
         // The token deadline frees the slots.
-        for ws in pending {
-            assert_not_paired(next_msg(&mut ws.unwrap()).await);
+        for mut ws in pending {
+            assert_not_paired(next_msg(&mut ws).await);
         }
-        let mut ws = live_upgrade(addr, None).await.expect("a slot again");
+        let mut ws = live_upgrade(addr, LOCAL, None).await.expect("a slot again");
         ws.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
         live_json(next_msg(&mut ws).await);
+    }
+
+    #[tokio::test]
+    async fn live_caps_pending_upgrades_globally() {
+        let f = fx();
+        let addr = live_server(&f).await;
+        let peers = (0..MAX_PENDING_LIVE / MAX_PENDING_LIVE_PER_IP).map(|i| [127, 0, 1, i as u8 + 1]);
+        let _pending = futures_util::future::join_all(peers.map(|peer| pending_from(addr, peer, MAX_PENDING_LIVE_PER_IP))).await;
+        assert_eq!(live_upgrade(addr, [127, 0, 2, 1], None).await.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
     }
 
     #[tokio::test]
@@ -2715,9 +2776,9 @@ mod tests {
         let t = pair(&f).await;
         let addr = live_server(&f).await;
         for origin in ["http://evil.example", "null", &format!("https://{addr}")] {
-            assert_eq!(live_upgrade(addr, Some(origin)).await.err(), Some(StatusCode::FORBIDDEN), "{origin}");
+            assert_eq!(live_upgrade(addr, LOCAL, Some(origin)).await.err(), Some(StatusCode::FORBIDDEN), "{origin}");
         }
-        let mut ws = live_upgrade(addr, Some(&format!("http://{addr}"))).await.expect("own origin");
+        let mut ws = live_upgrade(addr, LOCAL, Some(&format!("http://{addr}"))).await.expect("own origin");
         ws.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
         live_json(next_msg(&mut ws).await);
     }
