@@ -18,18 +18,20 @@
   --offline: #e0a93b;
   --gap: 12px;
   --radius: 18px;
+  --target: 44px;
+  --dur: 180ms;
   color-scheme: dark;
 }
 body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { width: 100%; max-width: 360px; padding: 32px 16px; text-align: center; }
-h1 { margin: 0; font-size: 20px; font-weight: 600; }
+h1 { margin: 0; font-size: 16px; font-weight: 600; }
 .ver { color: var(--muted); font-size: 13px; }
-.qr { margin: 24px auto 16px; width: 240px; max-width: 100%; padding: 12px; background: #fff; border-radius: 14px; box-sizing: border-box; }
+.qr { margin: 24px auto 16px; width: 240px; max-width: 100%; padding: 12px; background: #fff; border-radius: var(--radius); box-sizing: border-box; }
 .qr img { display: block; width: 100%; height: auto; }
 ul { list-style: none; margin: 0 0 24px; padding: 0; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 ul li:first-child { color: var(--accent-default); }
 .label { color: var(--muted); font-size: 13px; margin: 0; }
-.code { margin: 4px 0 24px; font-size: 48px; font-weight: 600; letter-spacing: .2em; font-variant-numeric: tabular-nums; }
+.code { margin: 4px 0 24px; padding-left: .2em; font-size: 48px; font-weight: 600; letter-spacing: .2em; font-variant-numeric: tabular-nums; } /* padding: optical center despite the trailing tracking */
 ol { text-align: left; color: var(--muted); padding-left: 20px; margin: 0 0 24px; }
 .warn { color: var(--err); margin: 24px 0; }
 .hint { color: var(--muted); margin: 24px 0; }
@@ -38,7 +40,7 @@ ol { text-align: left; color: var(--muted); padding-left: 20px; margin: 0 0 24px
 <body>
 <main>
 <h1>Tapamori</h1>
-<div class="ver" id="ver"></div>
+<div class="ver" id="ver" hidden></div>
 <div id="info" hidden>
 <div id="address" hidden>
 <div class="qr"><img id="qr" alt=""></div>
@@ -56,7 +58,7 @@ ol { text-align: left; color: var(--muted); padding-left: 20px; margin: 0 0 24px
 const secret = /^#[0-9a-f]{64}$/.test(location.hash) ? location.hash.slice(1) : "";
 history.replaceState(null, "", "/connect");
 const $ = (id) => document.getElementById(id);
-const say = (text) => { $("info").hidden = true; $("msg").textContent = text; $("msg").hidden = false; };
+const say = (text) => { $("info").hidden = $("ver").hidden = true; $("msg").textContent = text; $("msg").hidden = false; };
 const fromTray = "Open this page from the Tapamori tray menu.";
 if (!secret) {
   say(fromTray);
@@ -64,6 +66,7 @@ if (!secret) {
   fetch("/api/editor/connect", { headers: { "X-Tapamori-Editor": secret } }).then(
     (res) => res.status !== 200 ? say(fromTray) : res.json().then((info) => {
       $("ver").textContent = "v" + info.version;
+      $("ver").hidden = false;
       $("code").textContent = info.code;
       if (info.urls.length && info.qr) {
         $("qr").src = info.qr;
@@ -78,9 +81,9 @@ if (!secret) {
         $("nonet").hidden = false;
       }
       $("info").hidden = false;
-    }, () => say(fromTray)),
+    }),
     () => say("Tapamori is not running. Start it, then open this page from the tray menu.")
-  );
+  ).catch(() => say(fromTray)); // a bad reply (not JSON, wrong shape) never leaves a blank page
 }
 </script>
 </body>
