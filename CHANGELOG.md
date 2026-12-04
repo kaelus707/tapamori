@@ -49,10 +49,11 @@ No new features: this version polishes, hardens and documents what is there. Eve
 - Media titles lose bidirectional control characters, and the update check opens only real GitHub release pages.
 - Tapamori's data files (`tapamori.toml` and its backups, `tapamori-state.json`, `tapamori.log` and `tapamori.log.old`) are limited to your account, SYSTEM and Administrators, when written and at each start, so other Windows users on the PC cannot read them. Images are not restricted.
 - Live connections from another web page get 403. Live connections that have not proven their pairing are capped at 4 per address and 64 in total (503 above that), and a pairing request that arrives too slowly gets 408.
-- The pairing lockout works per device address, and an IPv6 /64 counts as one address: 5 wrong codes lock that address for 60 s, doubling up to 1 hour. After 10 wrong codes in total, pairing pauses for everyone for 60 s, doubling up to 1 hour, and Tapamori picks a new pairing code by itself. Paired devices stay paired, and an open connect page needs a reload to show the new code. One device alone can no longer lock you out.
+- The pairing lockout works per device address: 5 wrong codes lock that address for 60 s, doubling up to 1 hour, so a device that keeps guessing only lengthens its own lock. Wrong codes from several addresses add up, at most 5 per address. At 10, pairing pauses for everyone for 60 s, doubling up to 1 hour with each further pause, and Tapamori picks a new pairing code by itself. The count starts again after each pause. Paired devices stay paired, and an open connect page needs a reload to show the new code. One device alone can no longer lock you out.
 - The deck page cannot be shown inside another site's frame.
 - Deck and editor revisions are keyed per run, so they reveal nothing about the configuration. After a restart, an open deck redraws once.
 - A running macro stops before its next action once its device is unpaired.
+- Upgrading: if other Windows users could read your Tapamori folder before 0.9, choose **New pairing code…** once after updating. This replaces device keys someone could have read; then pair your iPad again.
 - The README has a Security section: a trusted network only, AdGuard Home credentials only on the same PC, and a folder that only you can write.
 
 ## [0.8.0] - 2026-12-04
