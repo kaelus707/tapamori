@@ -106,7 +106,7 @@ struct Source {
     round: u32,
     locked_until: Option<Instant>,
     last_seen: Instant,
-    /// Misses counted toward the global backoff since its last reset, at most `MAX_FAILURES`.
+    /// Misses counted toward the current global round, at most `MAX_FAILURES`.
     global_contrib: u32,
 }
 
@@ -313,7 +313,7 @@ impl Pairing {
     /// A token is returned only after it has been saved.
     /// A persistence failure leaves the failed-code counters unchanged.
     /// Wrong codes lock out their own source. Every `GLOBAL_FAILURES` of them, with at most
-    /// `MAX_FAILURES` counted per source, lock out everyone and rotate the code.
+    /// `MAX_FAILURES` counted per source and round, lock out everyone and rotate the code.
     pub fn try_pair(&mut self, code: &str, ip: IpAddr, now: Instant, label: &str, unix: u64) -> PairResult {
         let key = source_key(ip);
         let own = self.sources.get(&key).and_then(|source| source.locked_until);
@@ -343,6 +343,10 @@ impl Pairing {
                 self.locked_until = Some(now + Duration::from_secs(secs));
                 self.round += 1;
                 self.misses = 0;
+                // Each round needs 10 fresh counted misses from at least two sources; per-source locks stay.
+                for source in self.sources.values_mut() {
+                    source.global_contrib = 0;
+                }
                 match self.rotate_code() {
                     Ok(()) => logln!("[pair] too many wrong codes; pairing paused for {secs} s and the code was changed"),
                     Err(error) => logln!("[pair] too many wrong codes; pairing paused for {secs} s, but the new code could not be saved: {error}"),
@@ -1143,6 +1147,34 @@ mod tests {
     }
 
     #[test]
+    fn capped_sources_count_again_in_the_next_global_round() {
+        let mut pairing = load(&tmp());
+        let now = Instant::now();
+        fail(&mut pairing, A, now, 5);
+        fail(&mut pairing, B, now, 5);
+        let later = now + Duration::from_secs(60);
+        fail(&mut pairing, A, later, 5);
+        fail(&mut pairing, B, later, 5);
+        assert_eq!(try_code(&mut pairing, ip(1), later), locked(120));
+    }
+
+    #[test]
+    fn one_source_alone_never_triggers_the_next_global_round() {
+        let mut pairing = load(&tmp());
+        let now = Instant::now();
+        fail(&mut pairing, A, now, 5);
+        fail(&mut pairing, B, now, 5);
+        let code = pairing.code().to_string();
+        // A's locks after the first global round: 120 s, then 240 s.
+        for at in [60, 180, 420] {
+            fail(&mut pairing, A, now + Duration::from_secs(at), 5);
+        }
+        assert_eq!(pairing.misses, 5);
+        assert_eq!(pairing.code(), code);
+        assert!(matches!(try_code(&mut pairing, ip(1), now + Duration::from_secs(420)), PairResult::Ok(_)));
+    }
+
+    #[test]
     fn source_lock_survives_a_rotation() {
         let mut pairing = load(&tmp());
         let now = Instant::now();
@@ -1152,7 +1184,7 @@ mod tests {
         assert_ne!(pairing.code(), old);
         assert_eq!(pairing.sources[&A].round, 1);
         assert_eq!(pairing.sources[&B].round, 1);
-        // A's second round is 120 s; its misses no longer count globally.
+        // A's second round is 120 s, and its 5 misses count toward the next global round.
         let later = now + Duration::from_secs(60);
         fail(&mut pairing, A, later, 5);
         assert_eq!(try_code(&mut pairing, A, later), locked(120));
