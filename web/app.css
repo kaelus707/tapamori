@@ -739,7 +739,11 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="ipad"] .key.own-dim .level-fill { background: var(--text); }
 :root[data-theme="ipad"] .slider .fill { border-right: 0; }
 /* own-dim and the default blue (no own color): the fill edge alone is under 3:1 on the key at rest or pressed (app.js checks own colors) */
-:root[data-theme="ipad"] .slider.own-dim .fill, :root[data-theme="ipad"] .slider:not(.ink-dark):not(.ink-light) .fill { border-right: 2px solid var(--text); }
+:root[data-theme="ipad"] .slider.own-dim .fill, :root[data-theme="ipad"] .slider:not(.ink-dark):not(.ink-light) .fill {
+  /* The white edge breaks off across the middle half, where the text row sits (at most 31% of the row), so no white glyph lies on it. */
+  border-right: 2px solid transparent;
+  background: linear-gradient(var(--text) 25%, transparent 25%, transparent 75%, var(--text) 75%) right top / 2px 100% no-repeat border-box;
+}
 :root[data-theme="ipad"] .slider .fill::before { opacity: var(--own-fill, var(--fill)); } /* app.js dims an own color until white reads 4.5:1 */
 :root[data-theme="ipad"] .slider .label { color: var(--text); } /* white on the solid fill */
 /* A light own color: the full-strength fill covers the white row, and a near-black copy inside it ends at the fill's edge. */
