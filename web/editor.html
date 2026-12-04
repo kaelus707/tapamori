@@ -17,6 +17,12 @@
   <p class="dirty" id="dirty" aria-live="polite"></p>
   <button class="btn" id="integrations-open" type="button" aria-haspopup="dialog">Integrations</button>
   <button class="btn" id="devices-open" type="button" aria-haspopup="dialog">Devices</button>
+  <label class="port">Design <select id="theme">
+    <option value="matte">Matte</option>
+    <option value="neon">Neon</option>
+    <option value="ipad">iPad</option>
+    <option value="control">Control Center</option>
+  </select></label>
   <label class="port">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric"></label>
   <button class="btn" id="discard" type="button">Discard</button>
   <button class="btn primary" id="save" type="button" disabled>Save</button>
@@ -53,6 +59,10 @@
     <p class="empty" id="form-empty">Select a button, or add one with + Button.</p>
     <div class="fields" id="form" hidden>
       <label class="field">Label <input id="f-label" type="text" autocomplete="off"></label>
+      <div class="field">
+        <span id="f-symbol-h" aria-hidden="true">Symbol</span>
+        <button class="btn sym-btn" id="f-symbol" type="button" aria-haspopup="dialog"><span class="sr-only">Symbol: </span><span id="f-symbol-name"></span><span class="sym-act">Choose…</span></button>
+      </div>
       <label class="field">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
       <fieldset class="field image">
         <legend>Image</legend>
@@ -175,6 +185,14 @@
   <p class="hint dev-hint">Renaming and unpairing take effect at once. They are not part of tapamori.toml.</p>
   <ul class="dev-list" id="dev-list"></ul>
   <p class="empty" id="dev-empty" hidden>No devices paired. Show the pairing code from the tray menu.</p>
+</dialog>
+
+<dialog class="pick symbols" id="symbols" aria-labelledby="sym-h">
+  <div class="pick-head">
+    <h2 id="sym-h">Symbol</h2>
+    <button class="btn" id="sym-close" type="button">Close</button>
+  </div>
+  <div class="sym-grid" id="sym-grid" role="group" aria-labelledby="sym-h"></div>
 </dialog>
 
 <dialog class="pick" id="pick" aria-labelledby="pick-h">

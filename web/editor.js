@@ -25,6 +25,13 @@ const TARGET_FIELD = {
   obs_mute: ["Audio source", "Audio source name in OBS"],
 };
 const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"];
+// ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
+const CAT = {
+  play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media",
+  launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
+};
+const catOf = (a) => CAT[a] || (a.startsWith("obs_") || a === "adguard_protection" ? "plugin" : "system");
+const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
 // Counts like the server: characters, with CRLF as one.
 const chars = (s) => [...s.replace(/\r\n/g, "\n")].length;
@@ -39,6 +46,7 @@ const OFFLINE = "Tapamori is not running. Start it, then reload this page.";
 const EXPIRED = "This editor session has ended. Open the editor from the Tapamori tray menu (Edit buttons).";
 
 let cfg = null;   // EditConfig from the server
+let symbols = []; // the symbol names the server allows, in catalog order
 let rev = "";
 let dirty = false;
 let sel = { p: 0, b: -1 }; // b === -1: no key chosen
@@ -176,6 +184,7 @@ async function load() {
   if (status === 200) {
     cfg = data.config;
     rev = data.rev;
+    symbols = Array.isArray(data.symbols) ? data.symbols : [];
     linkOf = new WeakMap();
     stash = {};
     // The server rejects duplicate page names, so each loaded target names exactly one page.
@@ -574,6 +583,16 @@ function renderTop() {
   $("port").disabled = !cfg || loading;
   $("integrations-open").disabled = !cfg || loading; // outside #editor, so the reload lock needs it too
   if (cfg) setVal($("port"), String(cfg.port));
+  $("theme").disabled = !cfg || loading;
+  if (cfg) {
+    // The page shows the draft's design, so a change previews before saving and Discard (a reload) undoes it.
+    const t = cfg.theme || "matte";
+    $("theme").value = t;
+    if (document.documentElement.dataset.theme !== t) {
+      document.documentElement.dataset.theme = t;
+      document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+    }
+  }
 }
 
 function renderPages() {
@@ -626,9 +645,17 @@ function renderGrid() {
     el.type = "button";
     el.className = "key" + (k.action === "volume" ? " slider" : "") + (i === sel.b ? " is-sel" : "");
     el.setAttribute("aria-pressed", String(i === sel.b));
-    if (k.color) el.style.setProperty("--accent", k.color);
+    el.dataset.cat = catOf(k.action);
+    if (k.color) {
+      el.style.setProperty("--own", k.color);
+      el.classList.add(darkInk(k.color) ? "ink-dark" : "ink-light");
+    }
+    // As on the deck: image before symbol before icon.
     let icon = null;
-    if (k.icon) {
+    if (k.symbol) {
+      icon = symEl(k.symbol, "icon sym");
+      el.append(icon);
+    } else if (k.icon) {
       icon = document.createElement("span");
       // Short text ("OBS", "F1") reads heavier than an emoji at the same size, as on the iPad.
       icon.className = /\p{Extended_Pictographic}/u.test(k.icon) ? "icon" : "icon is-text";
@@ -692,6 +719,30 @@ function fullHex(c) {
   return c.length === 4 ? "#" + c[1] + c[1] + c[2] + c[2] + c[3] + c[3] : c;
 }
 
+/** As darkInk in app.js: true when near-black at .85 reads better than white on `color` (#rgb/#rrggbb). */
+function darkInk(color) {
+  if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(color)) return false;
+  const h = fullHex(color);
+  const lum = (c) => {
+    const l = c.map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
+  };
+  const c = [1, 3, 5].map((i) => parseInt(h.substr(i, 2), 16));
+  const bg = lum(c), ink = lum(c.map((v) => v * 0.15));
+  return (bg + 0.05) / (ink + 0.05) > 1.05 / (bg + 0.05);
+}
+
+/** An Iconoir symbol from the sprite; its strokes take the text color. */
+function symEl(name, cls) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  if (cls) svg.setAttribute("class", cls);
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", "/icons.svg#" + name);
+  svg.append(use);
+  return svg;
+}
+
 function renderForm() {
   const k = button();
   $("form").hidden = !k;
@@ -699,6 +750,15 @@ function renderForm() {
   if (!k) return;
   setVal($("f-label"), k.label);
   setVal($("f-icon"), k.icon || "");
+  const symBtn = $("f-symbol");
+  if (symBtn.dataset.sym !== (k.symbol || "")) {
+    symBtn.dataset.sym = k.symbol || "";
+    const old = symBtn.querySelector("svg");
+    if (old) old.remove();
+    if (k.symbol) symBtn.prepend(symEl(k.symbol));
+    $("f-symbol-name").textContent = k.symbol || "None";
+    $("f-symbol-name").className = k.symbol ? "" : "none";
+  }
   // A fresh node: a late thumbnail for an earlier choice finds its node detached.
   const view = $("f-img-view").cloneNode(false);
   $("f-img-view").replaceWith(view);
@@ -706,8 +766,8 @@ function renderForm() {
   $("img-remove").disabled = !k.image;
   if (k.image) showImage(view, k.image, null);
   $("f-nocolor").checked = !k.color;
-  // Without a color the picker starts from the deck's default accent.
-  setVal($("f-color"), k.color ? fullHex(k.color.toLowerCase()) : "#7fb4ff");
+  // Without a color the picker starts from the design's default accent (a #rrggbb token in every design).
+  setVal($("f-color"), k.color ? fullHex(k.color.toLowerCase()) : fullHex(getComputedStyle(document.documentElement).getPropertyValue("--accent-default").trim().toLowerCase()));
   $("f-action").value = k.action;
   const fields = ACTIONS[k.action] || [];
   document.querySelectorAll("#form [data-field]").forEach((row) => { row.hidden = !fields.includes(row.dataset.field); });
@@ -978,6 +1038,53 @@ async function openPicker() {
   });
 }
 
+/** The symbol picker: "None" and every symbol, one button each; arrows move, Enter picks, Esc closes. */
+function openSymbols() {
+  const k = button(), dlg = $("symbols"), grid = $("sym-grid");
+  grid.textContent = "";
+  [null].concat(symbols).forEach((name) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = name ? "glyph" : "glyph none";
+    b.tabIndex = -1; // one tab stop for the grid: the arrows move inside it
+    b.setAttribute("aria-label", name || "None");
+    if ((k.symbol || null) === name) b.setAttribute("aria-current", "true");
+    b.append(name ? symEl(name) : document.createElement("i")); // None: an empty dashed slot (CSS)
+    const t = document.createElement("span");
+    t.textContent = name || "None";
+    b.append(t);
+    b.onclick = () => {
+      if (button() === k) { k.symbol = name; changed(); }
+      dlg.close();
+    };
+    grid.append(b);
+  });
+  const cur = grid.querySelector("[aria-current]") || grid.firstChild;
+  cur.tabIndex = 0;
+  dlg.showModal();
+  cur.focus();
+}
+
+function wireSymbols() {
+  const grid = $("sym-grid");
+  $("f-symbol").onclick = openSymbols;
+  $("f-symbol-h").onclick = () => $("f-symbol").focus(); // like a label: a button cannot take one without losing its name
+  $("sym-close").onclick = () => $("symbols").close();
+  $("symbols").addEventListener("close", () => { if (!$("form").hidden) $("f-symbol").focus(); });
+  grid.addEventListener("keydown", (e) => {
+    const items = [...grid.children], i = items.indexOf(document.activeElement);
+    if (i < 0) return;
+    const cols = items.filter((b) => b.offsetTop === items[0].offsetTop).length; // as laid out at this width
+    const to = { ArrowLeft: i - 1, ArrowRight: i + 1, ArrowUp: i - cols, ArrowDown: i + cols, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    if (to < 0 || to >= items.length) return;
+    items[i].tabIndex = -1;
+    items[to].tabIndex = 0;
+    items[to].focus();
+  });
+}
+
 /** Pointer drag of a preview key: reorder on the page, or drop on a page in the list to move it there. */
 function wireDrag() {
   const grid = $("grid");
@@ -1118,6 +1225,10 @@ function wire() {
     if (Number.isInteger(n) && n >= 0 && n <= 65535 && n !== cfg.port) { cfg.port = n; changed(); }
   });
   $("port").addEventListener("change", (e) => { e.target.value = String(cfg.port); });
+  $("theme").addEventListener("change", (e) => {
+    cfg.theme = e.target.value === "matte" ? null : e.target.value; // matte is the default, never written
+    changed();
+  });
 
   // Pages
   $("page-add").onclick = () => {
@@ -1240,6 +1351,7 @@ function wire() {
   $("pick-close").onclick = () => $("pick").close();
 
   wireDrag();
+  wireSymbols();
   wireIntegrations();
   wireDevices();
   document.addEventListener("keydown", shortcut);
