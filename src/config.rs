@@ -1,4 +1,5 @@
 use crate::keys::parse_keys;
+use crate::symbols::is_symbol;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -134,6 +135,7 @@ fn check_link(link: &str) -> Result<(), &'static str> {
 pub struct Button {
     pub label: String,
     pub icon: String,
+    pub symbol: Option<String>,
     pub image: Option<String>,
     pub color: Option<String>,
     pub action: Action,
@@ -185,9 +187,30 @@ impl fmt::Debug for AdguardConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Theme {
+    #[default]
+    Matte,
+    Neon,
+    Ipad,
+    Control,
+}
+
+impl Theme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Matte => "matte",
+            Self::Neon => "neon",
+            Self::Ipad => "ipad",
+            Self::Control => "control",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deck {
     pub port: u16,
+    pub theme: Theme,
     pub pages: Vec<Page>,
     pub obs: Option<ObsConfig>,
     pub adguard: Option<AdguardConfig>,
@@ -197,6 +220,7 @@ impl Deck {
     pub fn empty() -> Deck {
         Deck {
             port: 7878,
+            theme: Theme::default(),
             pages: vec![Page {
                 name: "Main".into(),
                 columns: 5,
@@ -276,6 +300,8 @@ impl Deck {
 pub struct EditConfig {
     pub port: u16,
     pub columns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
     pub pages: Vec<EditPage>,
     #[serde(default)]
     pub obs: Option<EditObs>,
@@ -392,6 +418,8 @@ pub struct EditButton {
     #[serde(default)]
     pub icon: Option<String>,
     #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
     pub image: Option<String>,
     #[serde(default)]
     pub color: Option<String>,
@@ -436,6 +464,7 @@ pub struct EditStep {
 struct RawDeck {
     port: Option<u16>,
     columns: Option<Spanned<u32>>,
+    theme: Option<Spanned<String>>,
     #[serde(default)]
     button: Vec<Spanned<RawButton>>,
     #[serde(default)]
@@ -500,6 +529,7 @@ struct RawPage {
 struct RawButton {
     label: Option<String>,
     icon: Option<String>,
+    symbol: Option<Spanned<String>>,
     image: Option<Spanned<String>>,
     color: Option<Spanned<String>>,
     action: Option<Spanned<String>>,
@@ -630,6 +660,20 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
 
     let mut deck = Deck::empty();
     deck.port = raw.port.unwrap_or(deck.port);
+    if let Some(theme) = &raw.theme {
+        deck.theme = match theme.get_ref().as_str() {
+            "matte" => Theme::Matte,
+            "neon" => Theme::Neon,
+            "ipad" => Theme::Ipad,
+            "control" => Theme::Control,
+            _ => {
+                return Err(err(
+                    theme.span(),
+                    "`theme` must be one of matte, neon, ipad, control".into(),
+                ));
+            }
+        };
+    }
     let mut edit_obs = None;
     if let Some(obs) = raw.obs {
         let obs = obs.into_inner();
@@ -684,6 +728,7 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     let mut edit = EditConfig {
         port: deck.port,
         columns,
+        theme: raw.theme.map(Spanned::into_inner),
         pages: Vec::new(),
         obs: edit_obs,
         adguard: edit_adguard,
@@ -914,6 +959,7 @@ fn parse_step(
     let forbidden = [
         ("label", s.label.is_some()),
         ("icon", s.icon.is_some()),
+        ("symbol", s.symbol.is_some()),
         ("image", s.image.is_some()),
         ("color", s.color.is_some()),
         ("repeat", s.repeat.is_some()),
@@ -1024,6 +1070,14 @@ fn parse_button(
         None => parse_action(src, span.clone(), &b, ctx, "")?,
     };
     let target = raw_string(src, &span, &b.target, "target", "")?;
+    if let Some(symbol) = &b.symbol {
+        if !is_symbol(symbol.get_ref()) {
+            return Err(err(
+                symbol.span(),
+                format!("unknown symbol `{}`", symbol.get_ref()),
+            ));
+        }
+    }
     if let Some(c) = &b.color {
         if !is_hex_color(c.get_ref()) {
             return Err(err(
@@ -1067,6 +1121,7 @@ fn parse_button(
     let edit = EditButton {
         label,
         icon: b.icon,
+        symbol: b.symbol.map(Spanned::into_inner),
         image: b.image.map(Spanned::into_inner),
         color: b.color.map(Spanned::into_inner),
         action: act.into_inner(),
@@ -1081,6 +1136,7 @@ fn parse_button(
     let button = Button {
         label: edit.label.clone(),
         icon: edit.icon.clone().unwrap_or_default(),
+        symbol: edit.symbol.clone(),
         image: edit.image.clone(),
         color: edit.color.clone(),
         action,
@@ -1099,6 +1155,8 @@ pub const EDITOR_HEADER: &str = "\
 struct TomlOut<'a> {
     port: u16,
     columns: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    theme: Option<&'a str>,
     obs: Option<TomlObs<'a>>,
     adguard: Option<TomlAdguard<'a>>,
     page: Vec<TomlPage<'a>>,
@@ -1132,6 +1190,7 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
     let out = TomlOut {
         port: c.port,
         columns: c.columns,
+        theme: c.theme.as_deref().filter(|theme| *theme != Theme::Matte.as_str()),
         obs: c.obs.as_ref().map(|o| TomlObs {
             url: o.url.as_deref(),
             password: o.password.as_deref(),
@@ -1207,6 +1266,75 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn theme_defaults_to_matte() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().theme, Theme::Matte); }
+    #[test] fn theme_parses_all_four() { for t in ["matte","neon","ipad","control"] { assert_eq!(parse(&format!("theme = '{t}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().theme.as_str(), t); } }
+    #[test] fn theme_unknown_has_line() { let e = parse("columns = 4\ntheme = 'pink'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `theme` must be one of matte, neon, ipad, control"); }
+    #[test] fn symbol_parses_and_unknown_has_line() {
+        assert_eq!(parse("[[button]]\nlabel='x'\nsymbol='folder'\naction='lock'\n").unwrap().pages[0].buttons[0].symbol.as_deref(), Some("folder"));
+        let e = parse("[[button]]\nlabel='x'\nsymbol='nope'\naction='lock'\n").unwrap_err();
+        assert!(e.starts_with("line 3:") && e.contains("unknown symbol `nope`"), "{e}");
+    }
+    #[test] fn symbol_not_allowed_on_steps() { assert!(parse("[[button]]\nlabel='m'\naction='multi'\n[[button.steps]]\naction='lock'\nsymbol='folder'\n").is_err()); }
+    #[test] fn to_toml_writes_theme_only_when_not_matte() {
+        let mut c = parse_edit("[[button]]\nlabel='x'\naction='lock'\n").unwrap();
+        assert!(!to_toml(&c).unwrap().contains("theme"));
+        c.theme = Some("matte".into()); assert!(!to_toml(&c).unwrap().contains("theme"));
+        c.theme = Some("ipad".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("theme = \"ipad\"")); assert_eq!(parse(&t).unwrap().theme, Theme::Ipad);
+    }
+    #[test] fn edit_round_trip_keeps_symbol() { let c = parse_edit("[[button]]\nlabel='x'\nsymbol='cpu'\naction='stat'\nstat='cpu'\n").unwrap(); assert_eq!(c.pages[0].buttons[0].symbol.as_deref(), Some("cpu")); assert!(to_toml(&c).unwrap().contains("symbol = \"cpu\"")); }
+
+    #[test]
+    fn v09_file_round_trips_byte_equal() {
+        let src = concat!(
+            "# Tapamori buttons, saved by the editor (tray menu: Edit buttons).\n",
+            "# You can still edit this file by hand. The editor rewrites it on save and\n",
+            "# does not keep comments; the previous file is kept as tapamori.toml.bak.\n",
+            "# Field reference: README, sections \"Editing tapamori.toml by hand\" and \"Actions\".\n\n",
+            r##"port = 7878
+columns = 4
+
+[obs]
+url = "ws://127.0.0.1:4455"
+
+[[page]]
+name = "Main"
+
+[[page.button]]
+label = "Calculator"
+icon = "🧮"
+image = "calculator.png"
+color = "#305080"
+action = "launch"
+target = "calc.exe"
+
+[[page.button]]
+label = "Screenshot"
+action = "hotkey"
+keys = "Win + Shift + S"
+
+[[page]]
+name = "Tools"
+
+[[page.button]]
+label = "Copy and wait"
+action = "multi"
+
+[[page.button.steps]]
+action = "hotkey"
+keys = "ctrl+c"
+
+[[page.button.steps]]
+wait = 100
+
+[[page.button]]
+label = "CPU"
+action = "stat"
+stat = "cpu"
+"##,
+        );
+        assert_eq!(to_toml(&parse_edit(src).unwrap()).unwrap(), src);
+    }
 
     #[test]
     fn bom_toml_loads() {
