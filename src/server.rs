@@ -173,14 +173,11 @@ async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAdd
     }
 }
 
-/// FNV-1a as 16 hex characters.
-fn fnv_hex(bytes: &[u8]) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+/// SipHash with a key new at every start, as 16 hex characters: hidden values in the hashed
+/// deck or TOML cannot be checked offline against it.
+fn rev_hex(bytes: &[u8]) -> String {
+    static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    format!("{:016x}", std::hash::BuildHasher::hash_one(KEY.get_or_init(Default::default), bytes))
 }
 
 /// `name?v=version` for an image file that exists; the version makes a replaced file load anew.
@@ -200,7 +197,7 @@ fn revision_with(deck: &Deck, refs: &[Option<String>]) -> String {
     for image in refs.iter().flatten() {
         text.push_str(image);
     }
-    fnv_hex(text.as_bytes())
+    rev_hex(text.as_bytes())
 }
 
 fn deck_revision(deck: &Deck, images_dir: &Path) -> String {
@@ -761,7 +758,7 @@ async fn editor_get_config(State(st): State<Shared>) -> Response {
     match parsed {
         Ok(mut config) => {
             config::redact_secrets(&mut config);
-            Json(json!({ "rev": fnv_hex(&bytes), "config": config })).into_response()
+            Json(json!({ "rev": rev_hex(&bytes), "config": config })).into_response()
         }
         Err(e) => err(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -806,7 +803,7 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
     };
-    if fnv_hex(&current) != req.rev {
+    if rev_hex(&current) != req.rev {
         return err(StatusCode::CONFLICT, "tapamori.toml changed on disk; reload the editor");
     }
     // The editor never sees passwords; a blank one means "keep what the file has".
@@ -818,7 +815,7 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
     };
     // Same rev as the read above, so the passwords kept from it are still the file's.
-    let warning = match config::save_with_backup(&st.config_path, &toml, |current| fnv_hex(current) == req.rev) {
+    let warning = match config::save_with_backup(&st.config_path, &toml, |current| rev_hex(current) == req.rev) {
         Ok(config::Saved::Done) => None,
         Ok(config::Saved::BackupAt(kept)) => {
             let kept = kept.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -836,7 +833,7 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
     replace_deck(&st, &mut deck, new);
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
-    Json(json!({ "rev": fnv_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
+    Json(json!({ "rev": rev_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
 }
 
 /// Image bytes typed from their first bytes, never by name, and never sniffed by the browser.
@@ -1391,7 +1388,7 @@ mod tests {
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(all_buttons(&v).len(), 0);
         assert!(v["error"].as_str().unwrap().starts_with("line "));
-        assert_eq!(v["rev"], "ab560432afb807c5");
+        assert_eq!(v["rev"], deck_revision(&Deck::empty(), &f.state.images_dir));
     }
 
     #[tokio::test]
@@ -1822,9 +1819,32 @@ mod tests {
     async fn editor_get_config_returns_rev_and_full_config() {
         let f = fx();
         let v = get_config(&f).await;
-        assert_eq!(v["rev"], fnv_hex(config::DEFAULT_TOML.as_bytes()));
+        assert_eq!(v["rev"], rev_hex(config::DEFAULT_TOML.as_bytes()));
         assert_eq!(v["config"]["port"], 7878);
         assert_eq!(v["config"]["pages"][0]["buttons"][0]["target"], "explorer.exe");
+    }
+
+    /// Unkeyed FNV-1a, as v0.8 sent it: anyone could check a guessed hidden value against it.
+    fn unkeyed_fnv(bytes: &[u8]) -> String {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    #[tokio::test]
+    async fn revisions_are_keyed_per_process() {
+        let f = fx();
+        let editor_rev = get_config(&f).await["rev"].clone();
+        assert_ne!(editor_rev, unkeyed_fnv(config::DEFAULT_TOML.as_bytes()));
+        let t = pair(&f).await;
+        let deck = f.state.deck.lock().unwrap().clone();
+        let images: String = image_refs(&deck, &f.state.images_dir).into_iter().flatten().collect();
+        assert_ne!(deck_rev(&f, &t).await, unkeyed_fnv(format!("{deck:?}{images}").as_bytes()));
+        // Stable within the process, so the stale-write checks still match.
+        assert_eq!(get_config(&f).await["rev"], editor_rev);
     }
 
     #[tokio::test]
@@ -1849,7 +1869,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         let saved = std::fs::read_to_string(&f.cfg).unwrap();
         assert_ne!(r["rev"], v["rev"]);
-        assert_eq!(r["rev"], fnv_hex(saved.as_bytes()));
+        assert_eq!(r["rev"], rev_hex(saved.as_bytes()));
         assert!(saved.starts_with(config::EDITOR_HEADER));
         assert_eq!(std::fs::read_to_string(bak(&f)).unwrap(), config::DEFAULT_TOML);
         assert_eq!(r["restart"], false);
