@@ -538,9 +538,27 @@ function faceOf(el, b) {
   el.face = span(el, 'face');
   el.kind = b.kind;
   el.label = b.label;
-  if (b.color) el.style.setProperty('--own', b.color); // the button's own color; CSS derives the accent from it
+  if (b.color) {
+    el.style.setProperty('--own', b.color); // the button's own color; CSS derives the accent from it
+    // ipad: the glyph on its square (or the text on the slider's .78 fill over the key) is white or near-black.
+    el.classList.add(darkInk(b.color, el.classList.contains('slider') ? .78 : 1) ? 'ink-dark' : 'ink-light');
+  }
   if (b.cat) el.setAttribute('data-cat', b.cat);
   return el.face;
+}
+
+// True when #000 at .85 reads better than white on `color` (#rgb/#rrggbb) laid at `alpha` over the ipad key #1c1c1e.
+function darkInk(color, alpha) {
+  var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
+  if (!m) return false;
+  var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
+  var lum = function (c) {
+    var l = c.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+    return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
+  };
+  var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16) * alpha + 28 * (1 - alpha); });
+  var bg = lum(c), ink = lum(c.map(function (v) { return v * 0.15; }));
+  return (bg + 0.05) / (ink + 0.05) > 1.05 / (bg + 0.05);
 }
 
 // Accent, icon and label, shared by keys and the slider. Image before symbol before icon.
@@ -776,6 +794,7 @@ function makeSlider(b) {
   el.face.insertBefore(sl.fill, el.face.firstChild); // under the icon and label
   sl.fill.setAttribute('aria-hidden', 'true');
   sl.pct = span(el.face, 'pct');
+  sl.label = el.face.querySelector('.label');
   sl.pct.setAttribute('aria-hidden', 'true');
 
   // Nothing is sent yet: the touch becomes a drag, a tap or a scroll (see the window listeners).
@@ -809,6 +828,12 @@ function paintSlider(sl) {
   sl.fill.hidden = v == null;
   sl.fill.style.width = v + '%';
   sl.pct.textContent = v == null ? '–' : v + '%';
+  if (sl.el.classList.contains('ink-dark')) {
+    // Dark text only where the light fill lies under it; beyond the fill the key stays dark.
+    var reach = sl.el.face.clientWidth * (v || 0) / 100;
+    sl.el.classList.toggle('lbl-filled', reach > sl.label.offsetLeft + sl.label.offsetWidth / 2);
+    sl.el.classList.toggle('pct-filled', reach > sl.pct.offsetLeft + sl.pct.offsetWidth / 2);
+  }
   if (v == null) sl.el.removeAttribute('aria-valuenow'); else sl.el.setAttribute('aria-valuenow', v);
   sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : v + '%');
 }
@@ -1012,6 +1037,7 @@ function layout() {
   grid.style.setProperty('--col', colW + 'px');
   grid.style.setProperty('--row', rowH + 'px');
   grid.style.setProperty('--icon', Math.round(Math.max(22, Math.min(72, Math.min(rowH * 0.34, colW * 0.42)))) + 'px');
+  Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) paintSlider(el.sl); }); // the fill's reach over the text moved
 }
 
 async function submitPair() {
