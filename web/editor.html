@@ -100,13 +100,13 @@
       <div class="field" data-field="text">
         <label for="f-text">Text</label>
         <textarea id="f-text" rows="4" autocomplete="off" spellcheck="false"></textarea>
-        <span class="count" id="f-text-count" aria-live="polite"></span>
+        <span class="chars" id="f-text-count" aria-live="polite"></span>
       </div>
       <div class="field" data-field="steps">
         <span id="f-steps-h">Steps</span>
         <ol class="steps" id="f-steps" aria-labelledby="f-steps-h"></ol>
         <button class="btn add" id="step-add" type="button">+ Step</button>
-        <p class="count" id="f-steps-sum"></p>
+        <p class="hint" id="f-steps-sum"></p>
       </div>
       <label class="field" data-field="stat">Shows <select id="f-stat">
         <option value="cpu">CPU</option>
@@ -162,7 +162,7 @@
         <label class="check" id="ag-clear-row"><input id="ag-clear" type="checkbox"> Clear password</label>
       </div>
     </fieldset>
-    <p class="hint">Only http://. The password is stored as plain text in tapamori.toml.</p>
+    <p class="hint">AdGuard Home takes only http://. Passwords are stored as plain text in tapamori.toml.</p>
   </div>
 </dialog>
 

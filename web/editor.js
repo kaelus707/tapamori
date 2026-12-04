@@ -31,6 +31,7 @@ const chars = (s) => [...s.replace(/\r\n/g, "\n")].length;
 const REPEAT_DEFAULT = ["volume_up", "volume_down"];
 const MAX_PAGES = 20;
 const MAX_IMAGE = 1048576;
+const IMAGE_TOO_BIG = "Use an image of at most 1 MB"; // the server's 413 text
 const DRAG_PX = 6;
 const SAVED_KEY = "tapamori.editor.saved";
 const NOTICE = "Saving rewrites tapamori.toml. Comments are not kept; the previous file is saved as tapamori.toml.bak.";
@@ -151,7 +152,7 @@ function showBar(msg, kind, action) {
 function errorBar(status, data, withReload) {
   if (status === 0) return showBar(OFFLINE, "error");
   if (status === 404) return showBar(EXPIRED, "error");
-  const msg = (data && data.error) || "Tapamori answered with an error (" + status + ").";
+  const msg = (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
   showBar(msg, "error", withReload ? { label: "Reload", run: load } : null);
 }
 
@@ -212,10 +213,10 @@ function actionProblem(k, c, names) {
   if (a === "launch" && !k.target) return "Launch needs a target: a program, file or URL.";
   if (a === "hotkey" && !k.keys) return "Hotkey needs keys, for example ctrl+shift+m.";
   if (a === "page" && !(k.target && names.some((n) => sameName(n, k.target)))) return "Choose the page this button opens.";
-  if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first";
-  if (a === "adguard_protection" && !c.adguard) return "Set up AdGuard Home under Integrations first";
-  if (a === "obs_scene" && !k.target) return "Enter a scene name";
-  if (a === "obs_mute" && !k.target) return "Enter an audio source name";
+  if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first.";
+  if (a === "adguard_protection" && !c.adguard) return "Set up AdGuard Home under Integrations first.";
+  if (a === "obs_scene" && !k.target) return "Enter a scene name.";
+  if (a === "obs_mute" && !k.target) return "Enter an audio source name.";
   if (a === "text") {
     const t = (k.text || "").replace(/\r\n/g, "\n");
     if (!t) return "Enter the text to type.";
@@ -252,8 +253,8 @@ function stepsProblem(k, c, names) {
 
 function check(c) {
   // URL findings open the Integrations dialog instead of choosing a key.
-  if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://", dialog: true };
-  if (c.adguard && !(c.adguard.url || "").startsWith("http://")) return { p: -1, b: -1, msg: "AdGuard URL must start with http://", dialog: true };
+  if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://.", dialog: true };
+  if (c.adguard && !(c.adguard.url || "").startsWith("http://")) return { p: -1, b: -1, msg: "AdGuard URL must start with http://.", dialog: true };
   const names = [];
   for (let p = 0; p < c.pages.length; p++) {
     const pg = c.pages[p];
@@ -446,13 +447,13 @@ function seenText(d, nowSec) {
 /** Result of a device call. Shown in the dialog (the page bar sits behind its backdrop). A 404 with a message means the device is gone, so refresh; a bare 404 is the guard (expired session). */
 function devFail(status, data) {
   if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
-  $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 ? EXPIRED : (data && data.error) || "Tapamori answered with an error (" + status + ").";
+  $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
 }
 
 async function loadDevices(keepMsg, after) {
   const { status, data } = await api("GET", "/api/editor/devices");
   if (status !== 200 || !Array.isArray(data)) {
-    $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (" + status + ").";
+    $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
     return;
   }
   if (keepMsg !== true) $("dev-msg").textContent = "";
@@ -567,7 +568,8 @@ function wireDevices() {
 
 function renderTop() {
   $("save").disabled = !dirty || broken || saving || loading;
-  $("dirty").textContent = dirty ? "Unsaved changes" : "";
+  const note = dirty ? "Unsaved changes" : "";
+  if ($("dirty").textContent !== note) $("dirty").textContent = note; // a live region: rewriting the same text would announce it on every keystroke
   $("port").disabled = !cfg || loading;
   $("integrations-open").disabled = !cfg || loading; // outside #editor, so the reload lock needs it too
   if (cfg) setVal($("port"), String(cfg.port));
@@ -780,7 +782,9 @@ function stepRow(k, s, i) {
     stepFocus = [i, "sel"];
     changed();
   };
-  head.append(sel);
+  const tools = document.createElement("span");
+  tools.className = "step-tools"; // wraps below the action as one group
+  head.append(sel, tools);
   const tool = (cls, glyph, label, off, run) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -790,7 +794,7 @@ function stepRow(k, s, i) {
     b.setAttribute("aria-label", label + " (step " + n + ")");
     b.disabled = off;
     b.onclick = run;
-    head.append(b);
+    tools.append(b);
   };
   const move = (d, cls) => () => {
     k.steps.splice(i + d, 0, k.steps.splice(i, 1)[0]);
@@ -853,7 +857,7 @@ function stepRow(k, s, i) {
     ta.spellcheck = false;
     ta.value = s.text || "";
     const count = document.createElement("span");
-    count.className = "count";
+    count.className = "chars";
     count.setAttribute("aria-live", "polite");
     showCount(count, ta.value);
     ta.oninput = () => {
@@ -901,11 +905,11 @@ async function deleteButton() {
 }
 
 async function uploadImage(file) {
-  if (file.size > MAX_IMAGE) return showBar("Images can be at most 1 MiB", "error");
+  if (file.size > MAX_IMAGE) return showBar(IMAGE_TOO_BIG, "error");
   const k = button();
   const name = file.name.normalize("NFKD").replace(/[^\x20-\x7e]/g, "");
   const { status, data } = await api("POST", "/api/editor/image", null, file, { "X-File-Name": name });
-  if (status === 413) return showBar("Images can be at most 1 MiB", "error");
+  if (status === 413) return showBar((data && data.error) || IMAGE_TOO_BIG, "error");
   if (status !== 200 || !data || typeof data.name !== "string") return errorBar(status, data, false);
   showBar("");
   // The button that started the upload, even if another one is selected now, while it is still in the draft.
@@ -922,7 +926,7 @@ async function openPicker() {
   dlg.showModal();
   const { status, data } = await api("GET", "/api/editor/images");
   if (status !== 200 || !data || !Array.isArray(data.images)) {
-    $("pick-msg").textContent = status === 0 ? OFFLINE : "Could not list the images (" + status + ").";
+    $("pick-msg").textContent = status === 0 ? OFFLINE : "Could not list the images (HTTP " + status + ").";
     return;
   }
   const k = button();
@@ -939,6 +943,7 @@ async function openPicker() {
     const label = document.createElement("span");
     label.className = "tile-name";
     label.textContent = name;
+    use.title = name; // the tile cuts long names short
     use.append(view, label);
     use.onclick = () => {
       if (button() === k && k) { k.image = name; changed(); }
@@ -949,6 +954,7 @@ async function openPicker() {
     del.type = "button";
     del.className = "btn danger tile-del";
     del.textContent = "Delete image";
+    del.setAttribute("aria-label", "Delete image " + name);
     if (imageUsed(name)) {
       del.disabled = true;
       del.title = "This image is used by a button";
@@ -962,7 +968,7 @@ async function openPicker() {
         $("tiles-empty").hidden = tiles.children.length > 0;
         return;
       }
-      const msg = (r.data && r.data.error) || (r.status === 0 ? OFFLINE : "Could not delete the image (" + r.status + ").");
+      const msg = (r.data && r.data.error) || (r.status === 0 ? OFFLINE : "Could not delete the image (HTTP " + r.status + ").");
       $("pick-msg").textContent = msg; // the bar sits behind the open dialog
       showBar(msg, "error");
     };
