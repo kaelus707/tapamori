@@ -322,20 +322,21 @@ impl Pairing {
             return PairResult::Locked { retry_after_secs: wait };
         }
         if !same_secret(code.as_bytes(), self.state.code.as_bytes()) {
-            // A source with no entry (the table is full of locked ones) always counts.
-            let mut counts = true;
-            if let Some(source) = self.source(key, now) {
-                source.last_seen = now;
-                source.failures += 1;
-                counts = source.global_contrib < MAX_FAILURES;
-                source.global_contrib += u32::from(counts);
-                if source.failures >= MAX_FAILURES {
-                    let secs = lock_secs(source.round);
-                    source.locked_until = Some(now + Duration::from_secs(secs));
-                    source.round += 1;
-                    source.failures = 0;
-                    logln!("[pair] {ip} is locked out for {secs} s after {MAX_FAILURES} wrong codes");
-                }
+            let Some(source) = self.source(key, now) else {
+                // The table is full of locked sources: an untracked miss would escape the per-source cap.
+                let shortest = self.sources.values().filter_map(|s| s.locked_until).map(|until| secs_left(until, now)).min();
+                return PairResult::Locked { retry_after_secs: shortest.filter(|&secs| secs > 0).unwrap_or(60) };
+            };
+            source.last_seen = now;
+            source.failures += 1;
+            let counts = source.global_contrib < MAX_FAILURES;
+            source.global_contrib += u32::from(counts);
+            if source.failures >= MAX_FAILURES {
+                let secs = lock_secs(source.round);
+                source.locked_until = Some(now + Duration::from_secs(secs));
+                source.round += 1;
+                source.failures = 0;
+                logln!("[pair] {ip} is locked out for {secs} s after {MAX_FAILURES} wrong codes");
             }
             self.misses += u32::from(counts);
             if self.misses >= GLOBAL_FAILURES {
@@ -1071,15 +1072,19 @@ mod tests {
         assert!(!pairing.sources.contains_key(&ip(2)));
         assert!(pairing.sources.contains_key(&ip(1001)));
 
-        // All locked: a new source counts only against the aggregate budget.
+        // All locked: a new source cannot be tracked, so it waits for the shortest lock and never counts globally.
         for source in pairing.sources.values_mut() {
             source.locked_until = Some(later + Duration::from_secs(60));
         }
-        let misses = pairing.misses;
-        fail(&mut pairing, ip(1002), later, 1);
+        pairing.sources.get_mut(&ip(1001)).unwrap().locked_until = Some(later + Duration::from_secs(30));
+        let (misses, code) = (pairing.misses, pairing.code().to_string());
+        for _ in 0..2 * GLOBAL_FAILURES {
+            assert_eq!(pairing.try_pair("xxxxxx", ip(1002), later, "Device", 1_000), locked(30));
+        }
         assert_eq!(pairing.sources.len(), MAX_SOURCES);
         assert!(!pairing.sources.contains_key(&ip(1002)));
-        assert_eq!(pairing.misses, misses + 1);
+        assert_eq!((pairing.misses, pairing.code()), (misses, code.as_str()));
+        assert!(pairing.locked_until.is_none());
     }
 
     fn locked(retry_after_secs: u64) -> PairResult {
