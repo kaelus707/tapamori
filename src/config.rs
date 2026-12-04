@@ -1093,7 +1093,7 @@ pub const EDITOR_HEADER: &str = "\
 # Tapamori buttons, saved by the editor (tray menu: Edit buttons).\n\
 # You can still edit this file by hand. The editor rewrites it on save and\n\
 # does not keep comments; the previous file is kept as tapamori.toml.bak.\n\
-# Field reference: README, section \"Your own buttons\".\n\n";
+# Field reference: README, sections \"Editing tapamori.toml by hand\" and \"Actions\".\n\n";
 
 #[derive(Serialize)]
 struct TomlOut<'a> {
@@ -2330,10 +2330,22 @@ action='lock'
     }
 
     #[test]
+    fn readme_examples_parse() {
+        let readme = include_str!("../README.md").replace("\r\n", "\n");
+        let blocks: Vec<&str> = readme.split("```toml\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
+        assert!(blocks.len() >= 4, "only {} TOML blocks in the README", blocks.len());
+        for (i, block) in blocks.iter().enumerate() {
+            if let Err(e) = parse(block) {
+                panic!("README TOML block {} does not parse: {e}\n{block}", i + 1);
+            }
+        }
+    }
+
+    #[test]
     fn readme_macro_example_parses() {
         let readme = include_str!("../README.md").replace("\r\n", "\n");
         let block = readme.split("### Text, links and macros\n\n```toml\n").nth(1).expect("README example");
-        let d = parse(&format!("[obs]\n{}", block.split("```").next().unwrap())).unwrap();
+        let d = parse(block.split("```").next().unwrap()).unwrap();
         let Action::Multi { steps } = &d.button(2).unwrap().action else { panic!("Go live is a macro") };
         assert_eq!(steps.last(), Some(&Step::Run(Action::Text { text: "We are live!\n".into() })));
     }
