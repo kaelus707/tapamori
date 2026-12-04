@@ -36,9 +36,19 @@ pub fn create_unlogged(path: &Path) -> io::Result<(File, io::Result<()>)> {
 
 /// Restricts a file that already exists; a missing file is fine.
 pub fn restrict_existing(path: &Path) {
+    if let Err(error) = restrict_if_present(path) {
+        warn(path, &error);
+    }
+}
+
+fn restrict_if_present(path: &Path) -> io::Result<()> {
+    // SetFileSecurityW fails through windows::core::Error, so the code is an HRESULT (0x80070002), not Win32 2.
+    const MISSING: [i32; 4] = [2, 3, 0x8007_0002_u32 as i32, 0x8007_0003_u32 as i32];
     match restrict(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => warn(path, &error),
-        _ => {}
+        Err(error) if error.kind() != io::ErrorKind::NotFound && !error.raw_os_error().is_some_and(|c| MISSING.contains(&c)) => {
+            Err(error)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -200,6 +210,13 @@ mod tests {
         fs::write(&path, "x").unwrap();
         restrict(&path).unwrap();
         assert_private(&path);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_file_is_skipped_not_an_error() {
+        let dir = temp_dir();
+        restrict_if_present(&dir.join("tapamori.toml.tmp")).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
