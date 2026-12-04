@@ -220,6 +220,18 @@ fn replace_deck(st: &AppState, deck: &mut Deck, new: Deck) {
     }
 }
 
+/// Colour family of a button's action (the `ipad` theme tints by it); no `_` arm, so a new action must pick one.
+fn category(a: &Action) -> &'static str {
+    match a {
+        Action::PlayPause | Action::Next | Action::Previous | Action::Mute | Action::VolumeUp | Action::VolumeDown | Action::Volume { .. } | Action::NowPlaying => "media",
+        Action::Launch { .. } | Action::Url { .. } => "app",
+        Action::Hotkey { .. } | Action::Text { .. } | Action::Multi { .. } => "key",
+        Action::Lock | Action::Page { .. } => "system",
+        Action::Stat { .. } => "tile",
+        Action::ObsScene { .. } | Action::ObsRecord | Action::ObsStream | Action::ObsMute { .. } | Action::AdguardProtection => "plugin",
+    }
+}
+
 async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
     if !authorized(&st, &headers) {
         return err(StatusCode::UNAUTHORIZED, "Not paired");
@@ -272,7 +284,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Stat { .. } => Some("stat"),
                         _ => None,
                     };
-                    let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
+                    let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
                     match &b.action {
                         Action::Page { page } => button["page"] = json!(page),
                         Action::Stat { stat } => button["stat"] = json!(stat.as_str()),
@@ -289,6 +301,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         })
         .collect();
     Json(json!({
+        "theme": deck.theme.as_str(),
         "pages": pages,
         "error": error,
         "rev": revision_with(&deck, &refs),
@@ -824,7 +837,7 @@ async fn editor_get_config(State(st): State<Shared>) -> Response {
     match parsed {
         Ok(mut config) => {
             config::redact_secrets(&mut config);
-            Json(json!({ "rev": rev_hex(&bytes), "config": config })).into_response()
+            Json(json!({ "rev": rev_hex(&bytes), "config": config, "symbols": crate::symbols::SYMBOLS })).into_response()
         }
         Err(e) => err(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1039,6 +1052,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", include_bytes!("../web/manifest.webmanifest")) }))
         .route("/icon-192.png", get(|| async { asset("image/png", include_bytes!("../web/icon-192.png")) }))
         .route("/icon-512.png", get(|| async { asset("image/png", include_bytes!("../web/icon-512.png")) }))
+        .route("/icons.svg", get(|| async { asset("image/svg+xml", include_bytes!("../web/icons.svg")) }))
+        .route("/presets.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/presets.js")) }))
         .route("/keepawake.mp4", get(keepawake))
         .route("/editor.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/editor.css")) }))
         .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
@@ -1921,6 +1936,77 @@ mod tests {
         assert_ne!(deck_rev(&f, &t).await, unkeyed_fnv(format!("{deck:?}{images}").as_bytes()));
         // Stable within the process, so the stale-write checks still match.
         assert_eq!(get_config(&f).await["rev"], editor_rev);
+    }
+
+    const CAT_TOML: &str = "theme='ipad'\n[[button]]\nlabel='a'\naction='play_pause'\nsymbol='folder'\n[[button]]\nlabel='b'\naction='launch'\ntarget='x.exe'\n[[button]]\nlabel='c'\naction='text'\ntext='hi'\n[[button]]\nlabel='d'\naction='lock'\n[[button]]\nlabel='e'\naction='stat'\nstat='cpu'\n[obs]\nurl='ws://127.0.0.1:4455'\n[[button]]\nlabel='f'\naction='obs_record'\n";
+
+    #[tokio::test]
+    async fn deck_json_has_theme_symbol_and_cat() {
+        let f = fx_tiles(CAT_TOML);
+        let t = pair(&f).await;
+        let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["theme"], "ipad");
+        let b = &v["pages"][0]["buttons"];
+        let cats: Vec<_> = (0..6).map(|i| b[i]["cat"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(cats, ["media", "app", "key", "system", "tile", "plugin"]);
+        assert_eq!(b[0]["symbol"], "folder");
+        assert!(b[1]["symbol"].is_null());
+    }
+
+    #[tokio::test]
+    async fn theme_change_changes_rev() {
+        let a = fx_tiles(CAT_TOML);
+        let b = fx_tiles(&CAT_TOML.replace("theme='ipad'", "theme='neon'"));
+        let ra = a.state.deck.lock().unwrap().clone();
+        let rb = b.state.deck.lock().unwrap().clone();
+        assert_ne!(revision_with(&ra, &[]), revision_with(&rb, &[]));
+    }
+
+    #[tokio::test]
+    async fn icons_svg_and_presets_js_are_served() {
+        let f = fx();
+        let (s, h, body) = send_raw(&f, LOCAL, Request::builder().uri("/icons.svg").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "image/svg+xml");
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache");
+        assert!(String::from_utf8(body).unwrap().contains("<symbol id=\"folder\""));
+        let (s, h, _) = send_raw(&f, LOCAL, Request::builder().uri("/presets.js").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+    }
+
+    #[tokio::test]
+    async fn editor_config_lists_symbols() {
+        let f = fx();
+        assert_eq!(get_config(&f).await["symbols"], json!(crate::symbols::SYMBOLS));
+    }
+
+    #[tokio::test]
+    async fn editor_put_rejects_unknown_symbol() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["symbol"] = json!("nope");
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(r["error"].as_str().unwrap().contains("unknown symbol"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn editor_put_saves_an_empty_symbol_as_none() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["symbol"] = json!("");
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        assert!(!std::fs::read_to_string(&f.cfg).unwrap().contains("symbol"));
+    }
+
+    #[test]
+    fn category_covers_every_action() {
+        assert_eq!(category(&Action::Lock), "system");
     }
 
     #[tokio::test]

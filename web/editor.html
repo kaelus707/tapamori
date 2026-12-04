@@ -17,6 +17,12 @@
   <p class="dirty" id="dirty" aria-live="polite"></p>
   <button class="btn" id="integrations-open" type="button" aria-haspopup="dialog">Integrations</button>
   <button class="btn" id="devices-open" type="button" aria-haspopup="dialog">Devices</button>
+  <label class="port">Design <select id="theme">
+    <option value="matte">Matte</option>
+    <option value="neon">Neon</option>
+    <option value="ipad">iPad</option>
+    <option value="control">Control Center</option>
+  </select></label>
   <label class="port">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric"></label>
   <button class="btn" id="discard" type="button">Discard</button>
   <button class="btn primary" id="save" type="button" disabled>Save</button>
@@ -53,6 +59,10 @@
     <p class="empty" id="form-empty">Select a button, or add one with + Button.</p>
     <div class="fields" id="form" hidden>
       <label class="field">Label <input id="f-label" type="text" autocomplete="off"></label>
+      <div class="field">
+        <span id="f-symbol-h" aria-hidden="true">Symbol</span>
+        <button class="btn sym-btn" id="f-symbol" type="button" aria-haspopup="dialog"><span class="sr-only">Symbol: </span><span id="f-symbol-name"></span><span class="sym-act">Choose…</span></button>
+      </div>
       <label class="field">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
       <fieldset class="field image">
         <legend>Image</legend>
@@ -70,9 +80,10 @@
         <label class="check"><input id="f-nocolor" type="checkbox"> None</label>
       </fieldset>
       <label class="field">Action
-        <select id="f-action">
-          <option value="launch">Launch a program, file or URL</option>
-          <option value="hotkey">Hotkey</option>
+        <select id="f-action" aria-describedby="f-does">
+          <optgroup label="Custom" id="f-custom">
+          <option value="launch">Own program, file or link…</option>
+          <option value="hotkey">Own key combination…</option>
           <option value="text">Type text</option>
           <option value="url">Open a link</option>
           <option value="multi">Macro: several steps</option>
@@ -92,8 +103,10 @@
           <option value="obs_stream">OBS: start or stop streaming</option>
           <option value="obs_mute">OBS: mute or unmute a source</option>
           <option value="adguard_protection">AdGuard Home: protection on or off</option>
+          </optgroup>
         </select>
       </label>
+      <p class="hint" id="f-does" aria-live="polite"></p>
       <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
       <label class="field" data-field="args">Arguments <input id="f-args" type="text" autocomplete="off" spellcheck="false"></label>
       <label class="field" data-field="keys">Keys <input id="f-keys" type="text" autocomplete="off" spellcheck="false" placeholder="ctrl+shift+m"></label>
@@ -177,6 +190,14 @@
   <p class="empty" id="dev-empty" hidden>No devices paired. Show the pairing code from the tray menu.</p>
 </dialog>
 
+<dialog class="pick symbols" id="symbols" aria-labelledby="sym-h">
+  <div class="pick-head">
+    <h2 id="sym-h">Symbol</h2>
+    <button class="btn" id="sym-close" type="button">Close</button>
+  </div>
+  <div class="sym-grid" id="sym-grid" role="group" aria-labelledby="sym-h"></div>
+</dialog>
+
 <dialog class="pick" id="pick" aria-labelledby="pick-h">
   <div class="pick-head">
     <h2 id="pick-h">Images</h2>
@@ -187,6 +208,7 @@
   <p class="empty" id="tiles-empty" hidden>No images yet. Add one with Upload… in the form.</p>
 </dialog>
 
+<script src="/presets.js"></script>
 <script src="/editor.js"></script>
 </body>
 </html>

@@ -1,35 +1,79 @@
 /*
   Tapamori editor
 
-  Same world as the iPad deck (see app.css): near-black field, keys a shade
-  lifted, hairline edges, one pale ice accent that lights an edge only when
-  something is chosen. This page is a desk tool for mouse and keyboard at
-  1024px and up, so it stays quiet: three columns (pages, preview, form),
-  plain labels over fields, no cards around cards. The preview keys are the
-  deck's own keys; the chosen one is lit like a latched key. Unsaved state
-  is a small accent LED, like mute on the deck.
+  Same world as the iPad deck (see app.css), in the same four designs: the
+  config's `theme` sets data-theme on <html> (none is matte), and changing
+  it in the top bar previews it here at once, before saving. Each design is
+  a token block below plus a few rules of its own (marked "Design: …").
+
+  This page is a desk tool for mouse and keyboard at 1024px and up, so it
+  stays quiet: three columns (pages, preview, form), plain labels over
+  fields, no cards around cards. The preview keys are the deck's own keys;
+  the chosen one is lit like a latched key. Unsaved state is a small accent
+  LED, like mute on the deck.
+
+  matte   as before: near-black field, hairline columns, pale ice accent.
+  neon    the side columns become glass panels over the night-blue field;
+          buttons are dark glass, the chosen key and the Save button glow
+          at the edge only.
+  ipad    iPad Settings: black field, fields in grouped #1c1c1e lists,
+          green switches, capsule buttons, a blue Save capsule.
+  control a glass sheet over the still lila / petrol / berry field; the
+          chosen key turns white, Save is a white capsule.
 */
 
+/* Design: matte (also the default without data-theme) */
 :root {
   --bg: #0b0c0e;
+  --ground: var(--bg);           /* page background; may be a gradient */
   --key-top: #16181c;
   --key-bottom: #111316;
+  --face: linear-gradient(var(--key-top), var(--key-bottom));
+  --face-shadow: 0 0 0 transparent;
+  --face-sel: var(--face);       /* the chosen key */
+  --sel-ink: var(--text);
+  --raise: var(--key-top);       /* hover fill of buttons and rows */
+  --well: var(--key-bottom);     /* macro step, kbd */
+  --panel: transparent;          /* side columns */
+  --panel-shadow: none;
+  --panel-r: 0px;
+  --col-line: var(--line);       /* hairline between the columns */
+  --layout-pad: 0px;
+  --group: transparent;          /* grouped field lists (ipad) */
+  --group-pad: 0px;
+  --sheet: var(--bg);            /* dialogs */
+  --ask: var(--face);
+  --scrim: rgba(11, 12, 14, .8);
   --line: #2a2e35;
+  --line-hover: #3d434c;
   --text: #e8eaed;
   --muted: #9aa0a8;
+  --label: var(--muted);         /* key label */
+  --placeholder: #80868f;
   --accent-default: #7fb4ff;
+  --accent-wash: color-mix(in srgb, var(--accent-default) 12%, transparent);
+  --focus: var(--accent-default);
+  --ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus);
+  --btn-bg: transparent;
+  --btn-line: var(--line);
+  --btn-r: 10px;
+  --primary-bg: transparent;
+  --primary-ink: var(--accent-default);
+  --primary-line: var(--accent-default);
+  --primary-hover: var(--accent-wash);
+  --cur-bg: var(--face);         /* the shown page in the list */
+  --cur-ink: var(--text);
+  --cur-line: var(--accent-default);
+  --field: #0f1013;
+  --field-line: #636a74;         /* 3.4:1 on the field and the page */
+  --field-r: 10px;
+  --edge-rest: .5;               /* a key's accent edge */
+  --edge-hover: .8;
+  --sel-w: 1px;
+  --wash-sel: .12;
   --ok: #3ddc84;
   --err: #ff5d5d;
   --offline: #e0a93b;
-  --gap: 12px;
-  --radius: 18px;
-  --target: 44px;
-  --dur: 180ms;
-  /* Editor only */
-  --field: #0f1013;
-  --accent-wash: color-mix(in srgb, var(--accent-default) 12%, transparent);
-  --line-hover: #3d434c;
-  --placeholder: #80868f;
   --err-text: #ff8a8a;
   --err-line: #5c2328;
   --err-bg: #2a1214;
@@ -37,17 +81,153 @@
   --info-line: #23395c;
   --info-bg: #0f1a2b;
   --info-bar-text: #d6e6ff;
+  --gap: 12px;
+  --radius: 18px;
+  --target: 44px;
+  --dur: 180ms;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   color-scheme: dark;
+}
+
+/* Design: neon. Values as in app.css; the glass after uiverse.io/zanina-yassine/perfect-penguin-77, MIT */
+:root[data-theme="neon"] {
+  --bg: #070a10;
+  --ground: radial-gradient(ellipse at top, #121a26, #070a10 70%);
+  --face: radial-gradient(ellipse at bottom, rgba(71, 81, 92, .55) 0%, rgba(11, 21, 30, .9) 60%);
+  --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .09);
+  --raise: rgba(255, 255, 255, .06);
+  --well: rgba(0, 0, 0, .3);
+  --panel: rgba(255, 255, 255, .04);
+  --panel-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08);
+  --panel-r: 16px;
+  --col-line: transparent;
+  --layout-pad: 12px;
+  --sheet: #0d1620;
+  --ask: #0d1620;
+  --scrim: rgba(7, 10, 16, .86);
+  --line: #223041;
+  --line-hover: #7a90a8;
+  --text: #e6f6ff;
+  --muted: #8a97a6;
+  --label: #c3d0dc;
+  --placeholder: #7d8a99;
+  --accent-default: #6ee6ff;
+  --btn-bg: var(--face);
+  --btn-line: rgba(255, 255, 255, .12);
+  --primary-bg: var(--face);
+  --cur-bg: transparent;
+  --field: rgba(0, 0, 0, .35);
+  --field-line: #5f7389;          /* 3:1 on the panel */
+  --edge-rest: 0;
+  --edge-hover: .45;
+  --wash-sel: 0;
+  --radius: 16px;
+}
+
+/* Design: ipad (Apple, opaque): iPad Settings. Values as in app.css. */
+:root[data-theme="ipad"] {
+  --bg: #000;
+  --face: #1c1c1e;
+  --face-sel: #2c2c2e;
+  --raise: #2c2c2e;
+  --well: #2c2c2e;
+  --group: #1c1c1e;
+  --group-pad: 14px;
+  --sheet: #000;
+  --ask: #1c1c1e;
+  --scrim: rgba(0, 0, 0, .8);
+  --line: #38383a;
+  --line-hover: #8e8e93;
+  --text: #fff;
+  --muted: rgba(235, 235, 245, .6);
+  --label: rgba(235, 235, 245, .85);
+  --placeholder: rgba(235, 235, 245, .55); /* 4.6:1 on the #2c2c2e field */
+  --accent-default: #0a84ff;
+  --lit: #0a84ff;                /* the chosen edge is system blue whatever the button's color */
+  --btn-bg: rgba(118, 118, 128, .24);
+  --btn-line: transparent;
+  --btn-r: 999px;
+  --primary-bg: #0071e3;         /* system blue, one step darker: white text keeps 4.5:1 */
+  --primary-ink: #fff;
+  --primary-line: #0071e3;
+  --primary-hover: #0064d2;
+  --cur-bg: #0071e3;
+  --cur-ink: #fff;
+  --cur-line: transparent;
+  --field: #2c2c2e;
+  --field-line: #7c7c80;          /* 4:1 on the #1c1c1e group: the field's edge, not only its fill */
+  --edge-rest: 0;
+  --edge-hover: 0;
+  --sel-w: 2px;
+  --wash-sel: 0;
+  --err: #ff453a;
+  --err-text: #ff6961;
+  --radius: 22px;
+  --cat-media: #ff453a;
+  --cat-app: #0a84ff;
+  --cat-key: #ff9f0a;
+  --cat-system: #48484a;
+  --cat-tile: #30d158;
+  --cat-plugin: #bf5af2;
+  --ink-dark: rgba(0, 0, 0, .85);
+}
+
+/* Design: control (Apple Control Center, glass). Values as in app.css. */
+:root[data-theme="control"] {
+  --bg: #0b0b12;
+  --ground: radial-gradient(120% 90% at 10% 0%, #3b2a6b 0%, transparent 55%), radial-gradient(90% 80% at 100% 100%, #0f4c5c 0%, transparent 60%), radial-gradient(70% 60% at 70% 20%, #6b2a4a 0%, transparent 60%), #0b0b12;
+  --face: rgba(255, 255, 255, .12);
+  --face-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+  --face-sel: rgba(255, 255, 255, .92);
+  --sel-ink: #111;
+  --raise: rgba(255, 255, 255, .16);
+  --well: rgba(255, 255, 255, .06);
+  --panel: rgba(22, 20, 30, .72);  /* dark enough that red text keeps 4.5:1 over the berry glow */
+  --panel-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .2);
+  --panel-r: 26px;
+  --col-line: transparent;
+  --layout-pad: 12px;
+  --sheet: #24222f;
+  --ask: #24222f;
+  --scrim: rgba(11, 11, 18, .8);
+  --line: rgba(255, 255, 255, .22);
+  --line-hover: rgba(255, 255, 255, .65);
+  --text: #fff;
+  --muted: rgba(255, 255, 255, .7);
+  --label: rgba(255, 255, 255, .85);
+  --placeholder: rgba(255, 255, 255, .6);
+  --accent-default: #fff;
+  --btn-bg: rgba(255, 255, 255, .12);
+  --btn-line: transparent;
+  --btn-r: 999px;
+  --primary-bg: rgba(255, 255, 255, .92);
+  --primary-ink: #111;
+  --primary-line: transparent;
+  --primary-hover: #fff;
+  --cur-bg: rgba(255, 255, 255, .92);
+  --cur-ink: #111;
+  --cur-line: transparent;
+  --field: rgba(255, 255, 255, .1);
+  --field-line: rgba(255, 255, 255, .45); /* 3:1 on the glass panel and on the field fill */
+  --field-r: 12px;
+  --edge-rest: 0;
+  --edge-hover: .5;
+  --sel-w: 0px;
+  --wash-sel: 0;
+  --err: #ff8f8f;
+  --err-text: #ff8f8f;
+  --radius: 26px;
 }
 
 * { box-sizing: border-box; }
 
 html, body { height: 100%; margin: 0; }
+html { -webkit-text-size-adjust: 100%; }
 body {
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--ground);
+  background-color: var(--bg);
   color: var(--text);
   font: 14px/1.4 var(--font);
   -webkit-font-smoothing: antialiased;
@@ -56,8 +236,10 @@ body {
 }
 
 [hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 ::selection { background: var(--accent-default); color: var(--bg); }
-:focus-visible { outline: 2px solid var(--accent-default); outline-offset: 2px; }
+/* A ring that follows the radius; the transparent outline still shows in forced colors. */
+:focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: var(--ring); }
 
 h1, h2 { margin: 0; font-weight: 600; }
 h1 { font-size: 15px; }
@@ -69,20 +251,17 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
 .btn {
   min-height: var(--target);
   padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: transparent;
+  border: 1px solid var(--btn-line);
+  border-radius: var(--btn-r);
+  background: var(--btn-bg);
   color: var(--text);
   font: 600 13px/1 var(--font);
   cursor: pointer;
-  transition: border-color var(--dur) ease-out, background-color var(--dur) ease-out;
+  transition: border-color var(--dur) ease-out, background-color var(--dur) ease-out, box-shadow var(--dur) ease-out;
 }
-.btn:hover:not(:disabled) { border-color: var(--line-hover); background: var(--key-top); }
 .btn:disabled { opacity: .4; cursor: default; }
-.btn.primary { border-color: var(--accent-default); color: var(--accent-default); }
-.btn.primary:hover:not(:disabled) { background: var(--accent-wash); border-color: var(--accent-default); }
+.btn.primary { border-color: var(--primary-line); background: var(--primary-bg); color: var(--primary-ink); }
 .btn.danger { color: var(--err-text); }
-.btn.danger:hover:not(:disabled) { border-color: var(--err-line); background: var(--err-bg); }
 
 /* Top bar */
 .top {
@@ -98,8 +277,9 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
 .mark { border-radius: 6px; }
 .dirty { display: flex; align-items: center; gap: 8px; margin: 0 auto 0 12px; color: var(--muted); font-size: 13px; }
 .dirty:not(:empty)::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-default); }
-.port { display: flex; align-items: center; gap: 8px; margin-right: 8px; color: var(--muted); font-size: 13px; }
-.port input { width: 84px; font-variant-numeric: tabular-nums; }
+.port { display: flex; align-items: center; gap: 8px; margin-right: 8px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.port input { width: 92px; font-variant-numeric: tabular-nums; }
+.port select { width: auto; }
 
 /* Message bar */
 .bar {
@@ -116,8 +296,7 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
 }
 .bar.info { border-color: var(--info-line); background: var(--info-bg); color: var(--info-bar-text); }
 .bar > span { flex: 1; min-width: 0; }
-.bar .btn { flex: none; border-color: currentColor; color: inherit; }
-.bar .btn:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.bar .btn { flex: none; border-color: currentColor; background: transparent; color: inherit; }
 
 /* Three columns */
 .layout {
@@ -126,10 +305,13 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
   display: grid;
   /* The form column grows on wide screens so a macro step's action and its tools share a row. */
   grid-template-columns: 248px minmax(0, 1fr) clamp(320px, 28vw, 440px);
+  gap: var(--layout-pad);
+  padding: var(--layout-pad);
 }
 .col { min-width: 0; overflow-y: auto; padding: 20px; }
-.pages-col { border-right: 1px solid var(--line); }
-.form-col { border-left: 1px solid var(--line); }
+.pages-col, .form-col { border-radius: var(--panel-r); background: var(--panel); box-shadow: var(--panel-shadow); }
+.pages-col { border-right: 1px solid var(--col-line); }
+.form-col { border-left: 1px solid var(--col-line); }
 .preview-col { padding: 20px 28px; }
 .preview-col h2 { color: var(--text); font-size: 15px; overflow-wrap: anywhere; }
 /* Centered like the deck on the iPad; keys stop growing at about 130px. */
@@ -154,41 +336,41 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
   text-align: left;
   cursor: pointer;
 }
-.page-list button:hover { color: var(--text); background: var(--key-bottom); }
-.page-list button[aria-current] { background: linear-gradient(var(--key-top), var(--key-bottom)); color: var(--text); }
+.page-list button[aria-current] { background: var(--cur-bg); color: var(--cur-ink); }
 .page-list button[aria-current]::before {
   content: "";
   position: absolute;
   top: 0; right: 0; bottom: 0; left: 0;
-  border: 1px solid var(--accent-default);
+  border: 1px solid var(--cur-line);
   border-radius: inherit;
   pointer-events: none;
 }
 .page-list .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-list .count { color: var(--muted); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
-.btn.add { width: 100%; border-style: dashed; color: var(--muted); }
-.btn.add:hover:not(:disabled) { color: var(--text); }
+.page-list button[aria-current] .count { color: inherit; }
+.btn.add { width: 100%; border: 1px dashed var(--line); background: transparent; color: var(--muted); }
 .pages-col .fields { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
 
 /* Fields */
 .fields { display: flex; flex-direction: column; gap: 14px; }
 .field { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
 .field > legend { padding: 0; margin-bottom: 6px; }
+label.field, #f-symbol-h { cursor: pointer; } /* the label focuses its field */
+/* 16px: iOS does not zoom into a field this size. */
 input[type="text"], input[type="number"], input[type="password"], select, textarea {
   width: 100%;
   height: var(--target);
   padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--field-r);
   background: var(--field);
   color: var(--text);
   caret-color: var(--accent-default);
-  font: 400 14px/1 var(--font);
+  font: 400 16px/1 var(--font);
 }
 input[type="text"]::placeholder, input[type="number"]::placeholder, input[type="password"]::placeholder, textarea::placeholder { color: var(--placeholder); }
-input[type="text"]:hover, input[type="number"]:hover, input[type="password"]:hover, select:hover, textarea:hover { border-color: var(--line-hover); }
 /* Border plus a 1px shadow: a 2px accent ring hugging the field. */
-input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent-default); box-shadow: 0 0 0 1px var(--accent-default); }
+input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus, select:focus, textarea:focus { outline: 2px solid transparent; border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
 input:disabled { opacity: .4; }
 textarea { height: auto; padding: 8px 10px; line-height: 1.4; resize: vertical; }
 /* Character counter under a text field. */
@@ -196,21 +378,21 @@ textarea { height: auto; padding: 8px 10px; line-height: 1.4; resize: vertical; 
 .chars.over { color: var(--err); }
 .steps { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .steps:empty { display: none; }
-.step { display: flex; flex-direction: column; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--key-bottom); counter-increment: step; }
+.step { display: flex; flex-direction: column; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--well); counter-increment: step; }
 .step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .step-head::before { content: counter(step); flex: none; width: 18px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
 .step-head select { flex: 1 1 10rem; min-width: 0; } /* the tools wrap below it only in a narrow column */
 .step-tools { display: flex; gap: 6px; margin-left: auto; }
 .step-btn { flex: none; width: var(--target); padding: 0; font-size: 16px; }
 select { cursor: pointer; }
-select option { background: var(--key-top); color: var(--text); }
+select option { background: var(--sheet); color: var(--text); }
 .color { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 14px; }
 .color > legend { width: 100%; }
-input[type="color"] { width: 56px; height: var(--target); padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); cursor: pointer; }
+input[type="color"] { width: 56px; height: var(--target); padding: 3px; border: 1px solid var(--field-line); border-radius: var(--field-r); background: var(--field); cursor: pointer; }
 input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .check { display: flex; align-items: center; gap: 8px; min-height: var(--target); color: var(--text); font-size: 14px; font-weight: 400; cursor: pointer; }
-.check input { width: 16px; height: 16px; margin: 0; }
+.check input { flex: none; width: 16px; height: 16px; margin: 0; }
 .hint { margin: -6px 0 0; color: var(--muted); font-size: 12px; }
 .row { display: flex; gap: 8px; }
 .row > .btn { flex: 1; }
@@ -218,6 +400,13 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .row.end > .btn { flex: none; min-width: 88px; }
 .form-col .row { margin-top: 6px; }
 .empty { margin: 0; color: var(--muted); }
+
+/* Symbol: a button that reads like a field and opens the picker. */
+.sym-btn { display: flex; align-items: center; width: 100%; padding: 0 12px; border-color: var(--field-line); border-radius: var(--field-r); background: var(--field); font: 400 16px/1 var(--font); text-align: left; }
+.sym-btn > svg { flex: none; width: 22px; height: 22px; margin-right: 10px; } /* margins, not flex gap: iPadOS 13 floor */
+.sym-btn > #f-symbol-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sym-btn > #f-symbol-name.none { color: var(--placeholder); }
+.sym-btn > .sym-act { flex: none; margin-left: 10px; color: var(--muted); font-size: 13px; font-weight: 600; } /* says it opens a picker, not a text field */
 
 /* Preview: the deck's own keys */
 .grid {
@@ -228,7 +417,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   gap: var(--gap);
 }
 .key {
-  --accent: var(--accent-default);
+  --accent: var(--own, var(--accent-default));
   position: relative;
   display: flex;
   flex-direction: column;
@@ -239,13 +428,17 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   padding: 8px 6px;
   border: 0;
   border-radius: var(--radius);
-  background: linear-gradient(var(--key-top), var(--key-bottom));
+  background: var(--face);
+  box-shadow: var(--face-shadow);
   color: var(--text);
   font: inherit;
   cursor: pointer;
   container-type: inline-size;
   isolation: isolate;
+  -webkit-user-select: none;
+  user-select: none;
 }
+.key:focus-visible { box-shadow: var(--face-shadow), var(--ring); }
 .key::before, .key::after {
   content: "";
   position: absolute;
@@ -255,12 +448,12 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   transition: opacity var(--dur) ease-out;
 }
 .key > * { position: relative; z-index: 1; }
-.key::before { border: 1px solid var(--accent); opacity: .5; }
+.key::before { border: 1px solid var(--accent); opacity: var(--edge-rest); }
 .key::after { background: var(--accent); opacity: 0; }
-.key:hover::before { opacity: .8; }
-.key.is-sel::before { opacity: 1; }
-.key.is-sel::after { opacity: .12; }
-.key.is-sel .label { color: var(--text); }
+.key.is-sel { background: var(--face-sel); color: var(--sel-ink); }
+.key.is-sel::before { border-width: var(--sel-w); border-color: var(--lit, var(--accent)); opacity: 1; }
+.key.is-sel::after { opacity: var(--wash-sel); }
+.key.is-sel .label { color: var(--sel-ink); }
 .icon {
   max-width: 100%;
   font-size: clamp(18px, 34cqi, 46px);
@@ -270,13 +463,15 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* An Iconoir symbol from the sprite, drawn in the text color (its strokes are currentColor). */
+.icon.sym { flex: none; width: clamp(20px, 30cqi, 40px); height: clamp(20px, 30cqi, 40px); }
 .icon-img { display: block; flex: none; width: clamp(22px, 34cqi, 48px); height: clamp(22px, 34cqi, 48px); object-fit: contain; }
-.key.slider .icon-img { width: 28px; height: 28px; }
+.key.slider .icon-img, .key.slider .icon.sym { width: 28px; height: 28px; }
 .icon.is-text { font-size: clamp(13px, 20cqi, 28px); letter-spacing: -.01em; }
 .label {
   max-width: 100%;
   margin-top: 4px;
-  color: var(--muted);
+  color: var(--label);
   font-size: clamp(11px, 11cqi, 14px);
   font-weight: 600;
   text-align: center;
@@ -289,14 +484,14 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 /* Placeholder face of now_playing and stat keys: never a real title or reading. */
 .ph { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: clamp(13px, 17cqi, 22px); font-weight: 600; font-variant-numeric: tabular-nums; }
 .ph-sub { font-size: clamp(10px, 10cqi, 12px); font-weight: 500; color: var(--muted); }
+.key.is-sel .ph-sub { color: var(--sel-ink); }
 /* The volume slider is a full-row key on the deck too. */
 .key.slider { grid-column: 1 / -1; aspect-ratio: auto; min-height: 64px; flex-direction: row; justify-content: flex-start; padding: 0 20px; }
 .key.slider .icon { font-size: 26px; }
 .key.slider .label { margin: 0 0 0 12px; font-size: 14px; -webkit-line-clamp: 1; }
-.key.add-key { background: transparent; color: var(--muted); font-weight: 600; }
+.key.add-key { background: transparent; box-shadow: none; color: var(--muted); font-weight: 600; }
+.key.add-key:focus-visible { box-shadow: var(--ring); }
 .key.add-key::before { border: 1px dashed var(--line); opacity: 1; }
-.key.add-key:hover { color: var(--text); }
-.key.add-key:hover::before { border-color: var(--accent-default); }
 
 /* Image in the form */
 .img-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; min-width: 0; }
@@ -307,8 +502,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   justify-content: center;
   width: 48px;
   height: 48px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--field-r);
   background: var(--field);
 }
 .img-view .icon-img { width: 36px; height: 36px; }
@@ -320,13 +515,13 @@ kbd {
   padding: 0 5px;
   border: 1px solid var(--line);
   border-radius: 5px;
-  background: var(--key-top);
+  background: var(--well);
   color: var(--text);
   font: 600 11px/18px var(--font);
   text-align: center;
 }
 
-/* Drag: the key lifts out of the grid, a ghost follows the pointer, an ice line marks the slot. */
+/* Drag: the key lifts out of the grid, a ghost follows the pointer, an accent line marks the slot. */
 .key { touch-action: none; }
 .key.is-lifted { opacity: .35; }
 .ghost {
@@ -362,18 +557,22 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   pointer-events: none;
 }
 
-/* Image picker */
+/* Dialogs grow in from .96 with a fade, within --dur. */
+@keyframes sheet-in { from { opacity: 0; transform: scale(.96); } }
+dialog[open] { animation: sheet-in var(--dur) ease-out; }
+
+/* Image and symbol pickers, Integrations, Devices */
 .pick {
   width: min(720px, calc(100% - 32px));
   max-height: min(640px, calc(100% - 64px));
   padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--sheet);
   color: var(--text);
 }
 .pick[open] { display: flex; flex-direction: column; }
-.pick::backdrop { background: rgba(11, 12, 14, .8); }
+.pick::backdrop { background: var(--scrim); }
 .pick-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--line); }
 .pick-head h2 { margin: 0; color: var(--text); font-size: 15px; }
 .pick-msg { margin: 0; padding: 0 20px; color: var(--err-text); font-size: 13px; }
@@ -397,18 +596,52 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   padding: 14px 8px 10px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: linear-gradient(var(--key-top), var(--key-bottom));
+  background: var(--face);
   color: var(--muted);
   font: 400 12px/1.2 var(--font);
   cursor: pointer;
 }
-.tile-use:hover { border-color: var(--line-hover); color: var(--text); }
-.tile-use[aria-current] { border-color: var(--accent-default); color: var(--text); }
+.tile-use[aria-current] { border-color: var(--lit, var(--accent-default)); color: var(--text); }
 .tile-view { display: flex; align-items: center; justify-content: center; width: 72px; height: 72px; }
 .tile-view .icon-img { width: 72px; height: 72px; }
 .tile-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile-del { font-size: 12px; }
 .pick > .empty { padding: 20px; }
+
+/* Symbol picker: one button per symbol, arrows move between them (editor.js). */
+.symbols { width: min(760px, calc(100% - 32px)); }
+.sym-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+}
+.glyph {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 80px;
+  padding: 12px 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: var(--face);
+  box-shadow: var(--face-shadow);
+  color: var(--text);
+  font: 400 12px/1.2 var(--font);
+  cursor: pointer;
+}
+.glyph > svg { flex: none; width: 28px; height: 28px; margin-bottom: 6px; }
+.glyph > span { max-width: 100%; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.glyph.none > i { width: 24px; height: 24px; margin: 2px 2px 8px; border: 1.5px dashed var(--muted); border-radius: 7px; } /* an empty slot, not a glyph */
+/* The current symbol is lit like the chosen key (white in control). */
+.glyph[aria-current] { border-color: var(--lit, var(--accent-default)); background: var(--face-sel); box-shadow: inset 0 0 0 1px var(--lit, var(--accent-default)); color: var(--sel-ink); }
+.glyph[aria-current] > span { color: var(--sel-ink); }
+.glyph:focus-visible { box-shadow: var(--face-shadow), var(--ring); }
+.glyph[aria-current]:focus-visible { box-shadow: inset 0 0 0 1px var(--lit, var(--accent-default)), var(--ring); }
 
 /* Integrations: two settings groups side by side, the plain-text warning under both. */
 .integrations { width: min(640px, calc(100% - 32px)); }
@@ -430,9 +663,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 .dev-list li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .dev-list li:last-child { border-bottom: 0; }
 .dev-main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
-.dev-name, .dev-main input[type="text"] { width: 100%; min-height: var(--target); font: 600 15px/1.2 var(--font); }
+.dev-name, .dev-main input[type="text"] { width: 100%; min-height: var(--target); font: 600 16px/1.2 var(--font); }
 .dev-name { padding: 0 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text); text-align: left; cursor: text; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dev-name:hover { border-color: var(--line); }
 .dev-meta { padding: 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .dev-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--ok); }
 .dev-list .btn { flex: none; }
@@ -442,21 +674,126 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   padding: 22px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: linear-gradient(var(--key-top), var(--key-bottom));
+  background: var(--ask);
   color: var(--text);
 }
-.ask::backdrop { background: rgba(11, 12, 14, .8); }
+.ask::backdrop { background: var(--scrim); }
 .ask p { margin: 0 0 20px; font-size: 15px; line-height: 1.5; }
+
+/* Hover only where a pointer hovers; touch would leave it stuck. */
+@media (hover: hover) {
+  .btn:hover:not(:disabled) { border-color: var(--line-hover); background: var(--raise); }
+  .btn.primary:hover:not(:disabled) { border-color: var(--primary-line); background: var(--primary-hover); }
+  .btn.danger:hover:not(:disabled) { border-color: var(--err-line); background: var(--err-bg); }
+  .bar .btn:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+  .page-list button:not([aria-current]):hover { color: var(--text); background: var(--raise); }
+  .btn.add:hover:not(:disabled) { color: var(--text); background: transparent; }
+  input[type="text"]:hover, input[type="number"]:hover, input[type="password"]:hover, select:hover, textarea:hover, .sym-btn:hover:not(:disabled) { border-color: var(--line-hover); }
+  .key:hover::before { opacity: var(--edge-hover); }
+  .key.is-sel:hover::before { opacity: 1; }
+  .key.add-key:hover { color: var(--text); }
+  .key.add-key:hover::before { border-color: var(--accent-default); }
+  .tile-use:hover, .glyph:hover { border-color: var(--line-hover); color: var(--text); }
+  .glyph[aria-current]:hover { border-color: var(--lit, var(--accent-default)); color: var(--sel-ink); }
+  .dev-name:hover { border-color: var(--line); }
+}
+
+/* Design: neon, own rules. Glow on the edge only, never a haze behind a surface:
+   after uiverse.io/AyuuLima/modern-wasp-21, MIT */
+:root[data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 18px -3px var(--accent); }
+/* Light edge along the foot: after uiverse.io/zanina-yassine/perfect-penguin-77, MIT */
+:root[data-theme="neon"] .key:not(.add-key)::after {
+  top: auto;
+  left: 15%;
+  right: 15%;
+  height: 1px;
+  border-radius: 0;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: .35;
+}
+:root[data-theme="neon"] .key.is-sel::after { opacity: 1; }
+:root[data-theme="neon"] .page-list button { border-radius: 999px; }
+:root[data-theme="neon"] .page-list button[aria-current]::before { border-color: var(--accent-default); box-shadow: 0 0 12px -2px var(--accent-default); }
+
+/* Design: ipad, own rules. Settings-style groups; each key's icon on a square in its category color
+   or the button's own, the glyph white or near-black, whichever reads better (editor.js sets ink-dark). */
+:root[data-theme="ipad"] .col > .fields, :root[data-theme="ipad"] .int .fields {
+  padding: var(--group-pad);
+  border-radius: 12px;
+  background: var(--group);
+}
+:root[data-theme="ipad"] .pages-col .fields { margin-top: 20px; border-top: 0; }
+:root[data-theme="ipad"] .step { border-color: transparent; }
+:root[data-theme="ipad"] .key[data-cat="media"] { --cat: var(--cat-media); --glyph-text: var(--ink-dark); }
+:root[data-theme="ipad"] .key[data-cat="app"] { --cat: var(--cat-app); --glyph-text: var(--ink-dark); }
+:root[data-theme="ipad"] .key[data-cat="key"] { --cat: var(--cat-key); --glyph: var(--ink-dark); }
+:root[data-theme="ipad"] .key[data-cat="system"] { --cat: var(--cat-system); }
+:root[data-theme="ipad"] .key[data-cat="tile"] { --cat: var(--cat-tile); --glyph: var(--ink-dark); }
+:root[data-theme="ipad"] .key[data-cat="plugin"] { --cat: var(--cat-plugin); --glyph-text: var(--ink-dark); }
+:root[data-theme="ipad"] .key.ink-light { --glyph: #fff; --glyph-text: #fff; }
+:root[data-theme="ipad"] .key.ink-dark { --glyph: var(--ink-dark); --glyph-text: var(--ink-dark); }
+:root[data-theme="ipad"] .key:not(.slider) > .icon:not(.icon-img) {
+  --sq: clamp(30px, 38cqi, 52px);
+  flex: none;
+  min-width: var(--sq);
+  height: var(--sq);
+  padding: 0 calc(var(--sq) * .14);
+  border-radius: calc(var(--sq) * .26);
+  background: var(--own-square, var(--own, var(--cat, var(--cat-system))));
+  color: var(--glyph, #fff);
+  font-size: calc(var(--sq) * .58);
+  line-height: var(--sq);
+  text-align: center;
+}
+:root[data-theme="ipad"] .key:not(.slider) > .icon.is-text { font-size: calc(var(--sq) * .4); color: var(--glyph-text, var(--glyph, #fff)); } /* small text needs 4.5:1: dark on red, blue, purple too (as app.css) */
+:root[data-theme="ipad"] .key:not(.slider) > .icon.sym { width: var(--sq); padding: calc(var(--sq) * .2); }
+:root[data-theme="ipad"] .key.add-key::before { border-color: var(--line-hover); }
+
+/* Design: control, own rules. The button's color shows on its icon; chosen, the key turns white. */
+:root[data-theme="control"] .key > .icon:not(.icon-img) { color: var(--own, var(--text)); }
+:root[data-theme="control"] .key.is-sel > .icon:not(.icon-img) { color: var(--sel-ink); }
+
+/* Design: ipad and control share Apple's green switch for every checkbox. */
+:root[data-theme="ipad"] .check input[type="checkbox"], :root[data-theme="control"] .check input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 51px;
+  height: 31px;
+  border-radius: 999px;
+  /* The knob is a gradient layer, so no pseudo-element on an input is needed. */
+  background: radial-gradient(circle 13.5px at 15.5px 15.5px, #fff 92%, transparent 100%) no-repeat 0 0, rgba(120, 120, 128, .32);
+  cursor: pointer;
+  transition: background-color var(--dur) ease-out, background-position var(--dur) ease-out;
+}
+:root[data-theme="control"] .check input[type="checkbox"] { background-color: rgba(255, 255, 255, .2); }
+:root[data-theme="ipad"] .check input[type="checkbox"]:checked, :root[data-theme="control"] .check input[type="checkbox"]:checked { background-color: #30d158; background-position: 20px 0, 0 0; }
 
 /* Narrow window or 200 % zoom: one column that scrolls as a whole. */
 @media (max-width: 860px) {
   .layout { display: block; overflow-y: auto; }
   .col { overflow: visible; }
-  .pages-col { border-right: 0; border-bottom: 1px solid var(--line); }
-  .form-col { border-left: 0; border-top: 1px solid var(--line); }
+  .col + .col { margin-top: var(--layout-pad); }
+  .pages-col { border-right: 0; border-bottom: 1px solid var(--col-line); }
+  .form-col { border-left: 0; border-top: 1px solid var(--col-line); }
   .int-body { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* Stronger edges: hairlines and muted text step up, every key gets its outline. */
+@media (prefers-contrast: more) {
+  :root, :root[data-theme] { --muted: var(--text); --label: var(--text); --edge-rest: 1; }
+  :root { --line: #5a606a; --field-line: #8e959f; }
+  :root[data-theme="neon"] { --line: #4a6580; --field-line: #8aa2bb; --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45); }
+  :root[data-theme="ipad"] { --line: #8e8e93; --field-line: #aeaeb2; --face-shadow: inset 0 0 0 1px #8e8e93; --edge-rest: 0; }
+  :root[data-theme="control"] { --line: rgba(255, 255, 255, .6); --field-line: rgba(255, 255, 255, .7); --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .6); --edge-rest: 0; }
+}
+
+/* Glass turns solid. */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #2b333b 0%, #0b151e 60%); --panel: #0b1119; --field: #05070b; }
+  :root[data-theme="ipad"] { --btn-bg: #2c2c2e; }
+  :root[data-theme="control"] { --face: #2a2833; --btn-bg: #2a2833; --panel: #16141e; --field: #2a2833; --ground: #0b0b12; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { transition: none !important; }
+  *, ::before, ::after { transition: none !important; animation: none !important; }
 }

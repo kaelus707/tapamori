@@ -1,0 +1,153 @@
+var TapamoriPresets = (function () {
+  'use strict';
+
+  var GROUPS = [
+    { name: 'Open', presets: [
+      { id: 'file-explorer', name: 'File Explorer', action: 'launch', target: 'explorer.exe', symbol: 'folder' },
+      { id: 'calculator', name: 'Calculator', action: 'launch', target: 'calc.exe', symbol: 'calculator' },
+      { id: 'notepad', name: 'Notepad', action: 'launch', target: 'notepad.exe', symbol: 'page-edit' },
+      { id: 'paint', name: 'Paint', action: 'launch', target: 'mspaint.exe', symbol: 'design-pencil' },
+      { id: 'task-manager', name: 'Task Manager', action: 'launch', target: 'taskmgr.exe', symbol: 'activity' },
+      { id: 'windows-settings', name: 'Windows Settings', action: 'launch', target: 'ms-settings:', symbol: 'settings' },
+      { id: 'control-panel', name: 'Control Panel', action: 'launch', target: 'control.exe', symbol: 'app-window' },
+      { id: 'command-prompt', name: 'Command Prompt', action: 'launch', target: 'cmd.exe', symbol: 'terminal' },
+      { id: 'windows-terminal', name: 'Windows Terminal', action: 'launch', target: 'wt.exe', symbol: 'terminal-tag' }
+    ] },
+    { name: 'Shortcut', presets: [
+      { id: 'screenshot', name: 'Screenshot', action: 'hotkey', keys: 'win+shift+s', symbol: 'screenshot' },
+      { id: 'copy', name: 'Copy', action: 'hotkey', keys: 'ctrl+c', symbol: 'copy' },
+      { id: 'paste', name: 'Paste', action: 'hotkey', keys: 'ctrl+v', symbol: 'paste-clipboard' },
+      { id: 'cut', name: 'Cut', action: 'hotkey', keys: 'ctrl+x', symbol: 'scissor' },
+      { id: 'undo', name: 'Undo', action: 'hotkey', keys: 'ctrl+z', symbol: 'undo' },
+      { id: 'redo', name: 'Redo', action: 'hotkey', keys: 'ctrl+y', symbol: 'redo' },
+      { id: 'select-all', name: 'Select all', action: 'hotkey', keys: 'ctrl+a', symbol: 'select-window' },
+      { id: 'show-desktop', name: 'Show desktop', action: 'hotkey', keys: 'win+d', symbol: 'computer' },
+      { id: 'task-view', name: 'Task view', action: 'hotkey', keys: 'win+tab', symbol: 'multi-window' },
+      { id: 'clipboard-history', name: 'Clipboard history', action: 'hotkey', keys: 'win+v', symbol: 'clipboard-check' },
+      { id: 'close-window', name: 'Close window', action: 'hotkey', keys: 'alt+f4', symbol: 'xmark-square' }
+    ] },
+    { name: 'Media', presets: [
+      { id: 'play-pause', name: 'Play / Pause', action: 'play_pause', symbol: 'play' },
+      { id: 'next-track', name: 'Next track', action: 'next', symbol: 'skip-next' },
+      { id: 'previous-track', name: 'Previous track', action: 'previous', symbol: 'skip-prev' },
+      { id: 'mute', name: 'Mute', action: 'mute', symbol: 'sound-off' },
+      { id: 'volume-up', name: 'Volume up', action: 'volume_up', symbol: 'sound-high' },
+      { id: 'volume-down', name: 'Volume down', action: 'volume_down', symbol: 'sound-low' },
+      { id: 'volume-slider', name: 'Volume slider', action: 'volume', symbol: 'sound-min' }
+    ] },
+    { name: 'System', presets: [
+      { id: 'lock-pc', name: 'Lock PC', action: 'lock', symbol: 'lock' }
+    ] }
+  ];
+
+  var presets = GROUPS.reduce(function (all, group) {
+    return all.concat(group.presets);
+  }, []);
+  var modifiers = ['ctrl', 'shift', 'alt', 'win'];
+  var aliases = { super: 'win', control: 'ctrl', 'return': 'enter', escape: 'esc', del: 'delete' };
+
+  function byId(id) {
+    for (var i = 0; i < presets.length; i++) {
+      if (presets[i].id === id) return presets[i];
+    }
+    return null;
+  }
+
+  // The server (keys.rs, actions.rs) presses keys in written order and rejects a key named twice. Modifiers are all
+  // held before the main key either way, so their order among themselves is free; a modifier after the main key
+  // (c+ctrl) or a repeated one (ctrl+control+c) is no preset.
+  function normKeys(keys) {
+    if (typeof keys !== 'string') return null;
+
+    var parts = keys.split('+');
+    var held = [];
+    var main = null;
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i].trim().toLowerCase();
+      if (!part) return null;
+      if (Object.prototype.hasOwnProperty.call(aliases, part)) part = aliases[part];
+      if (modifiers.indexOf(part) !== -1) {
+        if (main !== null || held.indexOf(part) !== -1) return null;
+        held.push(part);
+      } else {
+        if (main !== null) return null;
+        main = part;
+      }
+    }
+    if (main === null) return null;
+
+    var ordered = modifiers.filter(function (modifier) {
+      return held.indexOf(modifier) !== -1;
+    });
+    ordered.push(main);
+    return ordered.join('+');
+  }
+
+  function match(button) {
+    var target;
+    var keys;
+    if (button.action === 'launch') {
+      if (typeof button.target !== 'string' || (button.args != null && button.args !== '')) return null;
+      target = button.target.toLowerCase();
+    } else if (button.action === 'hotkey') {
+      keys = normKeys(button.keys);
+      if (keys === null) return null;
+    }
+
+    for (var i = 0; i < presets.length; i++) {
+      var preset = presets[i];
+      if (preset.action !== button.action) continue;
+      if (preset.action === 'launch' && preset.target.toLowerCase() !== target) continue;
+      if (preset.action === 'hotkey' && normKeys(preset.keys) !== keys) continue;
+      return preset.id;
+    }
+    return null;
+  }
+
+  function apply(button, id, previousId) {
+    var preset = byId(id);
+    if (!preset) return;
+
+    button.action = preset.action;
+    button.target = preset.target || null;
+    button.args = null;
+    button.keys = preset.keys || null;
+    button.text = null;
+    button.stat = null;
+    button.steps = null;
+    button.repeat = null;
+
+    var previous = byId(previousId);
+    if ((!button.symbol && !button.icon && !button.image) || (previous && button.symbol === previous.symbol)) {
+      button.symbol = preset.symbol;
+    }
+    if (!button.label || (previous && button.label === previous.name)) button.label = preset.name;
+  }
+
+  function describe(button) {
+    switch (button.action) {
+      case 'launch':
+        return button.target && button.target.trim() ? 'Opens ' + button.target : '';
+      case 'hotkey':
+        if (!button.keys || !button.keys.trim()) return '';
+        var keys = button.keys.split('+').map(function (part) {
+          var key = part.trim();
+          return key.charAt(0).toUpperCase() + key.slice(1);
+        });
+        return 'Presses ' + keys.join('+');
+      case 'play_pause': return 'Plays or pauses media';
+      case 'next': return 'Skips to the next track';
+      case 'previous': return 'Goes to the previous track';
+      case 'mute': return 'Mutes or unmutes the PC';
+      case 'volume_up': return 'Turns the volume up';
+      case 'volume_down': return 'Turns the volume down';
+      case 'volume': return 'Shows a volume slider';
+      case 'lock': return 'Locks the PC';
+      default: return '';
+    }
+  }
+
+  return { GROUPS: GROUPS, byId: byId, normKeys: normKeys, match: match, apply: apply, describe: describe };
+}());
+
+if (typeof module !== 'undefined') module.exports = TapamoriPresets;

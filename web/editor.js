@@ -24,7 +24,16 @@ const TARGET_FIELD = {
   obs_scene: ["Scene", "Scene name in OBS"],
   obs_mute: ["Audio source", "Audio source name in OBS"],
 };
+// Steps have no presets, so "Own …" would read oddly there.
+const STEP_NAMES = { launch: "Launch a program, file or URL", hotkey: "Hotkey" };
 const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"];
+// ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
+const CAT = {
+  play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media",
+  launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
+};
+const catOf = (a) => CAT[a] || (a.startsWith("obs_") || a === "adguard_protection" ? "plugin" : "system");
+const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
 // Counts like the server: characters, with CRLF as one.
 const chars = (s) => [...s.replace(/\r\n/g, "\n")].length;
@@ -39,6 +48,7 @@ const OFFLINE = "Tapamori is not running. Start it, then reload this page.";
 const EXPIRED = "This editor session has ended. Open the editor from the Tapamori tray menu (Edit buttons).";
 
 let cfg = null;   // EditConfig from the server
+let symbols = []; // the symbol names the server allows, in catalog order
 let rev = "";
 let dirty = false;
 let sel = { p: 0, b: -1 }; // b === -1: no key chosen
@@ -49,6 +59,12 @@ let loading = false; // a reload is pending; the editor is inert so no edit can 
 // Page key -> the page object it opens. Renames follow this binding, never the name, so a
 // name that collides with another page for a moment cannot capture that page's links.
 let linkOf = new WeakMap();
+// Keys added with "+ Button" whose default label is still untouched and unsaved; kept off the key so it never
+// reaches the file. A key leaves it for good on its first label edit or preset pick, once saved, or on reload.
+let freshLabel = new WeakSet();
+// The key the form shows and the preset chosen for it when it was opened or picked in the menu.
+// Matching only then, not per keystroke, keeps "Own …" open while its field is being typed into.
+let formOf = null, formPreset = null;
 // An integration section switched off in the dialog, so switching it back on restores it.
 let stash = {};
 let edits = 0; // counts changes, so an edit made while a save is in flight stays unsaved
@@ -176,7 +192,9 @@ async function load() {
   if (status === 200) {
     cfg = data.config;
     rev = data.rev;
+    symbols = Array.isArray(data.symbols) ? data.symbols : [];
     linkOf = new WeakMap();
+    freshLabel = new WeakSet();
     stash = {};
     // The server rejects duplicate page names, so each loaded target names exactly one page.
     cfg.pages.forEach((pg) => pg.buttons.forEach((k) => {
@@ -304,10 +322,12 @@ async function save() {
   }
   const sent = edits;
   const secrets = sentSecrets();
+  const sentKeys = cfg.pages.flatMap((pg) => pg.buttons); // the keys this PUT carries
   const { status, data } = await api("PUT", "/api/editor/config", { rev, config: cfg });
   saving = false;
   if (status === 200) {
     rev = data.rev;
+    sentKeys.forEach((k) => freshLabel.delete(k)); // a saved "New button" is the user's label now
     dirty = edits !== sent;
     settleSecrets(secrets);
     // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
@@ -574,6 +594,16 @@ function renderTop() {
   $("port").disabled = !cfg || loading;
   $("integrations-open").disabled = !cfg || loading; // outside #editor, so the reload lock needs it too
   if (cfg) setVal($("port"), String(cfg.port));
+  $("theme").disabled = !cfg || loading;
+  if (cfg) {
+    // The page shows the draft's design, so a change previews before saving and Discard (a reload) undoes it.
+    const t = cfg.theme || "matte";
+    $("theme").value = t;
+    if (document.documentElement.dataset.theme !== t) {
+      document.documentElement.dataset.theme = t;
+      document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+    }
+  }
 }
 
 function renderPages() {
@@ -626,9 +656,20 @@ function renderGrid() {
     el.type = "button";
     el.className = "key" + (k.action === "volume" ? " slider" : "") + (i === sel.b ? " is-sel" : "");
     el.setAttribute("aria-pressed", String(i === sel.b));
-    if (k.color) el.style.setProperty("--accent", k.color);
+    el.dataset.cat = catOf(k.action);
+    if (k.color) {
+      el.style.setProperty("--own", k.color);
+      ownInk(el, k.color);
+    }
+    // As on the deck: image before symbol before icon; a stat tile shows none of them.
     let icon = null;
-    if (k.icon) {
+    const tile = k.action === "stat";
+    if (tile) {
+      // the reading takes the icon's place, as in makeTile
+    } else if (k.symbol) {
+      icon = symEl(k.symbol, "icon sym");
+      el.append(icon);
+    } else if (k.icon) {
       icon = document.createElement("span");
       // Short text ("OBS", "F1") reads heavier than an emoji at the same size, as on the iPad.
       icon.className = /\p{Extended_Pictographic}/u.test(k.icon) ? "icon" : "icon is-text";
@@ -649,7 +690,7 @@ function renderGrid() {
       el.append(d);
     });
     el.append(label);
-    if (k.image) showImage(el, k.image, icon);
+    if (k.image && !tile) showImage(el, k.image, icon);
     grid.append(el);
   });
   const add = document.createElement("button");
@@ -657,7 +698,9 @@ function renderGrid() {
   add.className = "key add-key";
   add.textContent = "+ Button";
   add.onclick = () => {
-    pg.buttons.push({ label: "New button", action: "launch" });
+    const k = { label: "New button", action: "launch" };
+    freshLabel.add(k);
+    pg.buttons.push(k);
     sel.b = pg.buttons.length - 1;
     changed();
     $("f-label").focus();
@@ -692,13 +735,86 @@ function fullHex(c) {
   return c.length === 4 ? "#" + c[1] + c[1] + c[2] + c[2] + c[3] + c[3] : c;
 }
 
+// Copied verbatim from ownInk in web/app.js: editor preview and deck must agree.
+// ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
+// Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key; on a key, --own-square when a
+// mid tone has to move until an ink reads 4.5:1; on the slider, --own-fill (dark text: full strength, white text: dimmed
+// until it reads), checked on the face at rest and pressed, through the .16 ok/error wash fading in and out (app.css holds its
+// color meanwhile). Self-contained, so the editor can port it as is.
+function ownInk(el, color) {
+  var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
+  if (!m) return;
+  var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
+  var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
+  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255], WASH = [[255, 69, 58], [48, 209, 88]]; // ipad --face, --face-down, --err, --ok
+  var lum = function (x) {
+    var l = x.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+    return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
+  };
+  var ratio = function (a, b) { var x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  var lay = function (x, a, under) { return x.map(function (v, i) { return v * a + under[i] * (1 - a); }); }; // x at alpha a
+  var onWhite = function (bg) { return ratio(WHITE, bg); };
+  var onDark = function (bg) { return ratio(lay([0, 0, 0], 0.85, bg), bg); };
+  var flashed = function (read, c, a) { // the worst on the fill over the key at rest and pressed, in every 10% frame of the ok/error wash
+    var r = Infinity;
+    [KEY, DOWN].forEach(function (f) {
+      var bg = lay(c, a, f);
+      WASH.forEach(function (w) { for (var k = 0; k <= 10; k++) r = Math.min(r, read(lay(w, k * 0.016, bg))); });
+    });
+    return r;
+  };
+  var slider = el.classList.contains('slider'), a = 1, dark, n;
+  if (slider) {
+    dark = flashed(onDark, c, 1) >= 4.5;
+    for (n = 39; !dark && n > 5 && flashed(onWhite, c, n / 50) < 4.5; n--); // from .78 down
+    if (!dark) a = n / 50;
+    el.style.setProperty('--own-fill', a.toFixed(2));
+  } else {
+    dark = onDark(c) > onWhite(c);
+    if (Math.max(onDark(c), onWhite(c)) < 4.5) {
+      // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
+      var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
+      var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
+      var d = 0, u = 0;
+      while (onWhite(down(d / 50)) < 4.5) d++;
+      while (onDark(up(u / 50)) < 4.5) u++;
+      dark = u < d;
+      el.style.setProperty('--own-square', 'rgb(' + (dark ? up(u / 50) : down(d / 50)).join(',') + ')');
+    }
+  }
+  var edge = function (f) { return ratio(lay(c, a, f), f); };
+  if (slider ? Math.min(edge(KEY), edge(DOWN)) < 3 : edge(KEY) < 4.5) el.classList.add('own-dim'); // the slider's fill edge, pressed too
+  el.classList.add(dark ? 'ink-dark' : 'ink-light');
+}
+
+/** An Iconoir symbol from the sprite; its strokes take the text color. */
+function symEl(name, cls) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  if (cls) svg.setAttribute("class", cls);
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", "/icons.svg#" + name);
+  svg.append(use);
+  return svg;
+}
+
 function renderForm() {
   const k = button();
   $("form").hidden = !k;
   $("form-empty").hidden = !!k || !cfg;
+  if (k !== formOf) { formOf = k; formPreset = k && TapamoriPresets.match(k); }
   if (!k) return;
   setVal($("f-label"), k.label);
   setVal($("f-icon"), k.icon || "");
+  const symBtn = $("f-symbol");
+  if (symBtn.dataset.sym !== (k.symbol || "")) {
+    symBtn.dataset.sym = k.symbol || "";
+    const old = symBtn.querySelector("svg");
+    if (old) old.remove();
+    if (k.symbol) symBtn.prepend(symEl(k.symbol));
+    $("f-symbol-name").textContent = k.symbol || "None";
+    $("f-symbol-name").className = k.symbol ? "" : "none";
+  }
   // A fresh node: a late thumbnail for an earlier choice finds its node detached.
   const view = $("f-img-view").cloneNode(false);
   $("f-img-view").replaceWith(view);
@@ -706,10 +822,14 @@ function renderForm() {
   $("img-remove").disabled = !k.image;
   if (k.image) showImage(view, k.image, null);
   $("f-nocolor").checked = !k.color;
-  // Without a color the picker starts from the deck's default accent.
-  setVal($("f-color"), k.color ? fullHex(k.color.toLowerCase()) : "#7fb4ff");
-  $("f-action").value = k.action;
-  const fields = ACTIONS[k.action] || [];
+  // Without a color the picker starts from the design's default accent (a #rrggbb token in every design).
+  setVal($("f-color"), k.color ? fullHex(k.color.toLowerCase()) : fullHex(getComputedStyle(document.documentElement).getPropertyValue("--accent-default").trim().toLowerCase()));
+  // A matching preset shows by name; the stored keys or target are never rewritten by the match.
+  const preset = formPreset;
+  $("f-action").value = preset ? "preset:" + preset : k.action;
+  $("f-does").textContent = TapamoriPresets.describe(k);
+  // A preset hides what it fills in; "Own …" shows the fields as before.
+  const fields = preset ? [] : ACTIONS[k.action] || [];
   document.querySelectorAll("#form [data-field]").forEach((row) => { row.hidden = !fields.includes(row.dataset.field); });
   const [targetName, targetHint] = TARGET_FIELD[k.action] || TARGET_FIELD.launch;
   $("f-target-name").textContent = targetName;
@@ -774,7 +894,7 @@ function stepRow(k, s, i) {
   for (const a of STEP_ACTIONS.concat("wait")) {
     const o = document.createElement("option");
     o.value = a;
-    o.textContent = a === "wait" ? "Wait" : labels[a];
+    o.textContent = a === "wait" ? "Wait" : STEP_NAMES[a] || labels[a];
     sel.append(o);
   }
   sel.value = s.wait !== undefined ? "wait" : s.action;
@@ -978,6 +1098,53 @@ async function openPicker() {
   });
 }
 
+/** The symbol picker: "None" and every symbol, one button each; arrows move, Enter picks, Esc closes. */
+function openSymbols() {
+  const k = button(), dlg = $("symbols"), grid = $("sym-grid");
+  grid.textContent = "";
+  [null].concat(symbols).forEach((name) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = name ? "glyph" : "glyph none";
+    b.tabIndex = -1; // one tab stop for the grid: the arrows move inside it
+    b.setAttribute("aria-label", name || "None");
+    if ((k.symbol || null) === name) b.setAttribute("aria-current", "true");
+    b.append(name ? symEl(name) : document.createElement("i")); // None: an empty dashed slot (CSS)
+    const t = document.createElement("span");
+    t.textContent = name || "None";
+    b.append(t);
+    b.onclick = () => {
+      if (button() === k) { k.symbol = name; changed(); }
+      dlg.close();
+    };
+    grid.append(b);
+  });
+  const cur = grid.querySelector("[aria-current]") || grid.firstChild;
+  cur.tabIndex = 0;
+  dlg.showModal();
+  cur.focus();
+}
+
+function wireSymbols() {
+  const grid = $("sym-grid");
+  $("f-symbol").onclick = openSymbols;
+  $("f-symbol-h").onclick = () => $("f-symbol").focus(); // like a label: a button cannot take one without losing its name
+  $("sym-close").onclick = () => $("symbols").close();
+  $("symbols").addEventListener("close", () => { if (!$("form").hidden) $("f-symbol").focus(); });
+  grid.addEventListener("keydown", (e) => {
+    const items = [...grid.children], i = items.indexOf(document.activeElement);
+    if (i < 0) return;
+    const cols = items.filter((b) => b.offsetTop === items[0].offsetTop).length; // as laid out at this width
+    const to = { ArrowLeft: i - 1, ArrowRight: i + 1, ArrowUp: i - cols, ArrowDown: i + cols, Home: 0, End: items.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    if (to < 0 || to >= items.length) return;
+    items[i].tabIndex = -1;
+    items[to].tabIndex = 0;
+    items[to].focus();
+  });
+}
+
 /** Pointer drag of a preview key: reorder on the page, or drop on a page in the list to move it there. */
 function wireDrag() {
   const grid = $("grid");
@@ -1118,6 +1285,10 @@ function wire() {
     if (Number.isInteger(n) && n >= 0 && n <= 65535 && n !== cfg.port) { cfg.port = n; changed(); }
   });
   $("port").addEventListener("change", (e) => { e.target.value = String(cfg.port); });
+  $("theme").addEventListener("change", (e) => {
+    cfg.theme = e.target.value === "matte" ? null : e.target.value; // matte is the default, never written
+    changed();
+  });
 
   // Pages
   $("page-add").onclick = () => {
@@ -1172,6 +1343,7 @@ function wire() {
 
   // Button form: an empty text field is null, except the required label.
   const text = (id, field) => $(id).addEventListener("input", (e) => {
+    if (field === "label") freshLabel.delete(button());
     button()[field] = field === "label" || e.target.value !== "" ? e.target.value : null;
     changed();
   });
@@ -1195,6 +1367,13 @@ function wire() {
     button().color = e.target.checked ? null : $("f-color").value;
     changed();
   });
+  // Presets first, one group each, above the "Custom" actions from the page.
+  for (const g of TapamoriPresets.GROUPS) {
+    const og = document.createElement("optgroup");
+    og.label = g.name;
+    for (const p of g.presets) og.append(new Option(p.name, "preset:" + p.id));
+    $("f-action").insertBefore(og, $("f-custom"));
+  }
   $("f-action").addEventListener("change", async (e) => {
     const k = button(), next = e.target.value;
     const n = k.steps ? k.steps.length : 0;
@@ -1202,8 +1381,22 @@ function wire() {
       e.target.value = "multi";
       return;
     }
-    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null });
+    // "Own …" for the action the preset already uses: show the fields, keep them.
+    if (next === k.action) {
+      formPreset = null;
+      changed();
+      return;
+    }
     linkOf.delete(k);
+    if (next.startsWith("preset:")) {
+      if (freshLabel.delete(k)) k.label = ""; // the untouched default counts as empty, once, so the preset names the key
+      TapamoriPresets.apply(k, next.slice(7), formPreset);
+      formPreset = next.slice(7);
+      changed();
+      return;
+    }
+    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null });
+    formPreset = null;
     changed();
   });
   $("f-stat").addEventListener("change", (e) => { button().stat = e.target.value; changed(); });
@@ -1240,6 +1433,7 @@ function wire() {
   $("pick-close").onclick = () => $("pick").close();
 
   wireDrag();
+  wireSymbols();
   wireIntegrations();
   wireDevices();
   document.addEventListener("keydown", shortcut);

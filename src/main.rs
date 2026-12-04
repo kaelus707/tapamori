@@ -14,6 +14,7 @@ mod lan;
 mod obs;
 mod pairing;
 mod server;
+mod symbols;
 mod tray;
 mod update;
 

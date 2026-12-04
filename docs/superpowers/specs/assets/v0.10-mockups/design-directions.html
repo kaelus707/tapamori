@@ -1,0 +1,215 @@
+<h2>Tapamori: which direction?</h2>
+<p class="subtitle">Three directions, each with the deck (iPad) and the editor. Press the keys, open the "Action" menu. Click a card to pick it.</p>
+
+<style>
+.mk{border-radius:16px;padding:18px;display:grid;grid-template-columns:1.6fr 1fr;gap:18px;font:15px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;color:#e8eaed}
+@media (max-width:900px){.mk{grid-template-columns:1fr}}
+.mk *{box-sizing:border-box}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.key{position:relative;aspect-ratio:1/1;border:0;padding:0;color:inherit;font:inherit;cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.face{position:absolute;left:0;right:0;top:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;transition:transform 120ms,background 120ms,box-shadow 120ms}
+.ico{font-size:28px;line-height:1}
+.lbl{font-size:12px;font-weight:600}
+.num{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.vol{grid-column:span 5;aspect-ratio:auto;height:56px}
+.vol .face{flex-direction:row;justify-content:space-between;padding:0 18px}
+.pages{display:flex;gap:6px;margin-top:12px}
+.pg{flex:1;text-align:center;padding:10px 0;font-size:12px;font-weight:600}
+.ed{display:flex;flex-direction:column;gap:12px}
+.ed h4{margin:0 0 2px;font-size:12px;font-weight:600;opacity:.6}
+.fld{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:600}
+.fld select,.fld input{font:inherit;font-size:16px;font-weight:400;height:44px;padding:0 12px;width:100%;appearance:none;-webkit-appearance:none;color:inherit}
+.row{display:flex;align-items:center;justify-content:space-between;font-size:13px;min-height:44px}
+.sw{position:relative;width:52px;height:30px;flex:none}
+.sw input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:2}
+.sw span{position:absolute;left:0;right:0;top:0;bottom:0;transition:background 150ms,box-shadow 150ms}
+.sw span::before{content:"";position:absolute;top:4px;left:4px;width:22px;height:22px;transition:transform 150ms}
+.sw input:checked+span::before{transform:translateX(22px)}
+.hint{font-size:12px;opacity:.55;font-weight:400}
+.btn{height:44px;font:inherit;font-weight:600;cursor:pointer;color:inherit}
+
+/* ---------- A: Studio hardware (keycaps + LEDs) ---------- */
+.dA{background:#141414}
+.dA .key{border-radius:14px;background:linear-gradient(180deg,#282828,#1d1d1d);box-shadow:inset -6px 0 6px rgba(0,0,0,.15),inset 0 -8px 8px rgba(0,0,0,.3),0 0 0 2px rgba(0,0,0,.75),6px 12px 18px rgba(0,0,0,.45)}
+.dA .face{left:3px;right:9px;top:3px;bottom:11px;border-radius:11px;background:linear-gradient(100deg,#232323,#3a3a3a);box-shadow:-6px -6px 10px rgba(255,255,255,.08),6px 4px 10px rgba(0,0,0,.25);border-top:1px solid rgba(0,0,0,.6)}
+.dA .key:active .face{transform:translate(2px,4px);box-shadow:-2px -2px 6px rgba(255,255,255,.06)}
+.dA .led{position:absolute;z-index:2;top:10px;right:16px;width:8px;height:8px;border-radius:50%;background:radial-gradient(circle at 40% 40%,#666,#2a2a2a);border:1px solid #111}
+.dA .on .led{background:radial-gradient(circle at 40% 40%,#ffd2c2,#ff5a3c);box-shadow:0 0 8px rgba(255,90,60,.8)}
+.dA .on .lbl{color:#ff8a70}
+.dA .vol .face{background:linear-gradient(90deg,#3d332e 0%,#3d332e 62%,#2b2b2b 62%)}
+.dA .pg{border-radius:10px;background:#1e1e1e;box-shadow:inset 0 2px 6px rgba(0,0,0,.6);color:#9a9a9a}
+.dA .pg.cur{background:linear-gradient(180deg,#2c2c2c,#222);box-shadow:0 0 0 1px #000,0 3px 6px rgba(0,0,0,.5);color:#fff}
+.dA .ed{background:#1b1b1b;border-radius:14px;padding:16px;box-shadow:0 0 0 1px #000}
+.dA .fld select,.dA .fld input{border:0;border-radius:12px;background:#151515;box-shadow:inset 2px 4px 8px rgb(0,0,0)}
+.dA .sw span{border-radius:30px;background:linear-gradient(#2b2b2b,#1f1f1f);box-shadow:inset 0 2px 6px rgba(0,0,0,.7)}
+.dA .sw span::before{border-radius:50%;background:linear-gradient(#5a5a5a,#2e2e2e);box-shadow:0 2px 4px rgba(0,0,0,.6)}
+.dA .sw input:checked+span{box-shadow:inset 0 2px 6px rgba(0,0,0,.7),0 0 0 1px rgba(255,90,60,.5)}
+.dA .sw input:checked+span::before{background:radial-gradient(circle at 40% 40%,#ffb4a2,#ff5a3c)}
+.dA .btn{border:0;border-radius:12px;background:linear-gradient(180deg,#303030,#232323);box-shadow:0 0 0 1px #000,0 4px 8px rgba(0,0,0,.5)}
+
+/* ---------- B: Neon glass (glow edges) ---------- */
+.dB{background:radial-gradient(ellipse at top,#121a26,#070a10 70%)}
+.dB .key{border-radius:16px;background:radial-gradient(ellipse at bottom,rgba(71,81,92,.55) 0%,rgba(11,21,30,.9) 60%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.09)}
+.dB .key::after{content:"";position:absolute;bottom:0;left:15%;width:70%;height:1px;background:linear-gradient(90deg,transparent,rgba(120,220,255,.9),transparent);opacity:.25;transition:opacity 150ms;pointer-events:none}
+.dB .key:active .face{transform:scale(.96)}
+.dB .key:active::after,.dB .on::after{opacity:1}
+.dB .on{box-shadow:inset 0 0 0 1px rgba(110,230,255,.7),0 0 18px rgba(60,200,255,.35)}
+.dB .on .lbl{color:#8fe6ff}
+.dB .vol{background:linear-gradient(90deg,rgba(60,200,255,.28) 0%,rgba(60,200,255,.12) 62%,rgba(11,21,30,.9) 62%)}
+.dB .pg{border-radius:999px;color:#8a97a6;box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}
+.dB .pg.cur{color:#e6faff;box-shadow:inset 0 0 0 1px rgba(110,230,255,.6),0 0 12px rgba(60,200,255,.25)}
+.dB .ed{background:rgba(255,255,255,.04);border-radius:16px;padding:16px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.dB .fld select,.dB .fld input{border:0;border-radius:10px;background:rgba(0,0,0,.35);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
+.dB .fld select:focus,.dB .fld input:focus{outline:0;box-shadow:inset 0 0 0 1px rgba(110,230,255,.8),0 0 0 3px rgba(60,200,255,.2)}
+.dB .sw span{border-radius:30px;background:#1a2330;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+.dB .sw span::before{border-radius:50%;background:#cfd8e3}
+.dB .sw input:checked+span{background:#0e3a4a;box-shadow:inset 0 0 0 1px rgba(110,230,255,.8),0 0 14px rgba(60,200,255,.45)}
+.dB .sw input:checked+span::before{background:#e6faff}
+.dB .btn{border:0;border-radius:10px;background:radial-gradient(ellipse at bottom,rgba(71,81,92,1) 0%,rgba(11,21,30,1) 60%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+
+/* ---------- C: Matte (today, refined) ---------- */
+.dC{background:#0b0c0e}
+.dC .key{border-radius:18px;background:linear-gradient(#16181c,#111316);box-shadow:inset 0 0 0 1px #2a2e35}
+.dC .key:active .face{transform:scale(.96)}
+.dC .key:active{background:linear-gradient(#1c2129,#161a20);box-shadow:inset 0 0 0 1px #a9c7ff}
+.dC .on{box-shadow:inset 0 0 0 2px #a9c7ff;background:linear-gradient(#18202b,#131820)}
+.dC .on::before{content:"";position:absolute;top:10px;right:10px;width:6px;height:6px;border-radius:50%;background:#a9c7ff}
+.dC .vol{background:linear-gradient(90deg,#1b2633 0%,#1b2633 62%,#121418 62%)}
+.dC .pg{border-radius:12px;color:#8b9099}
+.dC .pg.cur{color:#e8eaed;box-shadow:inset 0 0 0 1px #a9c7ff;background:#151820}
+.dC .ed{background:#111316;border-radius:18px;padding:16px;box-shadow:inset 0 0 0 1px #2a2e35}
+.dC .fld select,.dC .fld input{border:0;border-radius:12px;background:#0b0c0e;box-shadow:inset 0 0 0 1px #2a2e35}
+.dC .fld select:focus,.dC .fld input:focus{outline:0;box-shadow:inset 0 0 0 1px #a9c7ff,0 0 0 3px rgba(169,199,255,.25)}
+.dC .sw span{border-radius:30px;background:#22262d}
+.dC .sw span::before{border-radius:50%;background:#8b9099}
+.dC .sw input:checked+span{background:#3a5680}
+.dC .sw input:checked+span::before{background:#e8eaed}
+.dC .btn{border:0;border-radius:12px;background:#1a1d22;box-shadow:inset 0 0 0 1px #2a2e35}
+</style>
+
+<div class="options">
+
+<div class="option" data-choice="a" onclick="toggleSelect(this)">
+<div class="letter">A</div>
+<div class="content">
+<h3>Studio hardware</h3>
+<p>Real keycaps that sink when pressed, small LEDs for "on" (Mute). Feels like a Stream Deck. Based on uiverse: sahilxkhadka (keyboard key), vikramsinghnegi (LED switch), garerim (inset input).</p>
+<div class="mk dA">
+ <div>
+  <div class="grid">
+   <button class="key on"><span class="led"></span><span class="face"><span class="ico">🔇</span><span class="lbl">Mute</span></span></button>
+   <button class="key"><span class="led"></span><span class="face"><span class="ico">⏯️</span><span class="lbl">Play</span></span></button>
+   <button class="key"><span class="face"><span class="ico">📁</span><span class="lbl">Explorer</span></span></button>
+   <button class="key"><span class="face"><span class="ico">🧮</span><span class="lbl">Calculator</span></span></button>
+   <button class="key"><span class="face"><span class="ico">📸</span><span class="lbl">Screenshot</span></span></button>
+   <button class="key"><span class="face"><span class="ico">⚙️</span><span class="lbl">Settings</span></span></button>
+   <button class="key"><span class="face"><span class="ico">🔒</span><span class="lbl">Lock</span></span></button>
+   <button class="key"><span class="face"><span class="num">23%</span><span class="lbl">CPU</span></span></button>
+   <button class="key"><span class="face"><span class="num">21:47</span><span class="lbl">Clock</span></span></button>
+   <button class="key"><span class="face"><span class="ico">🎬</span><span class="lbl">Scene</span></span></button>
+   <button class="key vol"><span class="face"><span class="lbl">Volume</span><span class="num">62%</span></span></button>
+  </div>
+  <div class="pages"><div class="pg cur">Main</div><div class="pg">Stream</div><div class="pg">Work</div></div>
+ </div>
+ <div class="ed">
+  <h4>Button: Screenshot</h4>
+  <label class="fld">Label<input value="Screenshot" spellcheck="false" autocomplete="off"></label>
+  <label class="fld">Action
+   <select>
+    <optgroup label="Open"><option>File Explorer</option><option>Calculator</option><option>Notepad</option><option>Task Manager</option><option>Windows Settings</option><option>Terminal</option></optgroup>
+    <optgroup label="Shortcut"><option selected>Screenshot (Win+Shift+S)</option><option>Copy</option><option>Paste</option><option>Undo</option><option>Show desktop</option></optgroup>
+    <optgroup label="Media"><option>Play / Pause</option><option>Mute</option><option>Volume</option></optgroup>
+    <optgroup label="Custom"><option>Own program or file…</option><option>Own key combination…</option></optgroup>
+   </select>
+   <span class="hint">Presses Win+Shift+S on the PC.</span>
+  </label>
+  <div class="row">Repeat while held<span class="sw"><input type="checkbox" checked><span></span></span></div>
+  <button class="btn">Save</button>
+ </div>
+</div>
+</div>
+</div>
+
+<div class="option" data-choice="b" onclick="toggleSelect(this)">
+<div class="letter">B</div>
+<div class="content">
+<h3>Neon glass</h3>
+<p>Dark blue glass, keys light up with a cyan glow when pressed or "on". The most futuristic, but louder. Based on uiverse: zanina-yassine (glow button), AyuuLima (glow edge), radwakhalil22 (glow switch).</p>
+<div class="mk dB">
+ <div>
+  <div class="grid">
+   <button class="key on"><span class="face"><span class="ico">🔇</span><span class="lbl">Mute</span></span></button>
+   <button class="key"><span class="face"><span class="ico">⏯️</span><span class="lbl">Play</span></span></button>
+   <button class="key"><span class="face"><span class="ico">📁</span><span class="lbl">Explorer</span></span></button>
+   <button class="key"><span class="face"><span class="ico">🧮</span><span class="lbl">Calculator</span></span></button>
+   <button class="key"><span class="face"><span class="ico">📸</span><span class="lbl">Screenshot</span></span></button>
+   <button class="key"><span class="face"><span class="ico">⚙️</span><span class="lbl">Settings</span></span></button>
+   <button class="key"><span class="face"><span class="ico">🔒</span><span class="lbl">Lock</span></span></button>
+   <button class="key"><span class="face"><span class="num">23%</span><span class="lbl">CPU</span></span></button>
+   <button class="key"><span class="face"><span class="num">21:47</span><span class="lbl">Clock</span></span></button>
+   <button class="key"><span class="face"><span class="ico">🎬</span><span class="lbl">Scene</span></span></button>
+   <button class="key vol"><span class="face"><span class="lbl">Volume</span><span class="num">62%</span></span></button>
+  </div>
+  <div class="pages"><div class="pg cur">Main</div><div class="pg">Stream</div><div class="pg">Work</div></div>
+ </div>
+ <div class="ed">
+  <h4>Button: Screenshot</h4>
+  <label class="fld">Label<input value="Screenshot" spellcheck="false" autocomplete="off"></label>
+  <label class="fld">Action
+   <select>
+    <optgroup label="Open"><option>File Explorer</option><option>Calculator</option><option>Notepad</option><option>Task Manager</option><option>Windows Settings</option><option>Terminal</option></optgroup>
+    <optgroup label="Shortcut"><option selected>Screenshot (Win+Shift+S)</option><option>Copy</option><option>Paste</option><option>Undo</option><option>Show desktop</option></optgroup>
+    <optgroup label="Media"><option>Play / Pause</option><option>Mute</option><option>Volume</option></optgroup>
+    <optgroup label="Custom"><option>Own program or file…</option><option>Own key combination…</option></optgroup>
+   </select>
+   <span class="hint">Presses Win+Shift+S on the PC.</span>
+  </label>
+  <div class="row">Repeat while held<span class="sw"><input type="checkbox" checked><span></span></span></div>
+  <button class="btn">Save</button>
+ </div>
+</div>
+</div>
+</div>
+
+<div class="option" data-choice="c" onclick="toggleSelect(this)">
+<div class="letter">C</div>
+<div class="content">
+<h3>Matte, refined</h3>
+<p>Today's calm look, polished: keys press in slightly, thin blue edge for "on", cleaner focus rings and switches. The least change, the quietest.</p>
+<div class="mk dC">
+ <div>
+  <div class="grid">
+   <button class="key on"><span class="face"><span class="ico">🔇</span><span class="lbl">Mute</span></span></button>
+   <button class="key"><span class="face"><span class="ico">⏯️</span><span class="lbl">Play</span></span></button>
+   <button class="key"><span class="face"><span class="ico">📁</span><span class="lbl">Explorer</span></span></button>
+   <button class="key"><span class="face"><span class="ico">🧮</span><span class="lbl">Calculator</span></span></button>
+   <button class="key"><span class="face"><span class="ico">📸</span><span class="lbl">Screenshot</span></span></button>
+   <button class="key"><span class="face"><span class="ico">⚙️</span><span class="lbl">Settings</span></span></button>
+   <button class="key"><span class="face"><span class="ico">🔒</span><span class="lbl">Lock</span></span></button>
+   <button class="key"><span class="face"><span class="num">23%</span><span class="lbl">CPU</span></span></button>
+   <button class="key"><span class="face"><span class="num">21:47</span><span class="lbl">Clock</span></span></button>
+   <button class="key"><span class="face"><span class="ico">🎬</span><span class="lbl">Scene</span></span></button>
+   <button class="key vol"><span class="face"><span class="lbl">Volume</span><span class="num">62%</span></span></button>
+  </div>
+  <div class="pages"><div class="pg cur">Main</div><div class="pg">Stream</div><div class="pg">Work</div></div>
+ </div>
+ <div class="ed">
+  <h4>Button: Screenshot</h4>
+  <label class="fld">Label<input value="Screenshot" spellcheck="false" autocomplete="off"></label>
+  <label class="fld">Action
+   <select>
+    <optgroup label="Open"><option>File Explorer</option><option>Calculator</option><option>Notepad</option><option>Task Manager</option><option>Windows Settings</option><option>Terminal</option></optgroup>
+    <optgroup label="Shortcut"><option selected>Screenshot (Win+Shift+S)</option><option>Copy</option><option>Paste</option><option>Undo</option><option>Show desktop</option></optgroup>
+    <optgroup label="Media"><option>Play / Pause</option><option>Mute</option><option>Volume</option></optgroup>
+    <optgroup label="Custom"><option>Own program or file…</option><option>Own key combination…</option></optgroup>
+   </select>
+   <span class="hint">Presses Win+Shift+S on the PC.</span>
+  </label>
+  <div class="row">Repeat while held<span class="sw"><input type="checkbox" checked><span></span></span></div>
+  <button class="btn">Save</button>
+ </div>
+</div>
+</div>
+</div>
+
+</div>
