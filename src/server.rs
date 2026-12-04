@@ -2255,9 +2255,13 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message as WsMsg;
 
     async fn live_server(f: &Fx) -> SocketAddr {
+        serve(router(f.state.clone())).await
+    }
+
+    async fn serve(app: Router) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = router(f.state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let app = app.into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     }
@@ -2763,9 +2767,12 @@ mod tests {
     #[tokio::test]
     async fn live_caps_pending_upgrades_globally() {
         let f = fx();
-        let addr = live_server(&f).await;
-        let peers = (0..MAX_PENDING_LIVE / MAX_PENDING_LIVE_PER_IP).map(|i| [127, 0, 1, i as u8 + 1]);
-        let _pending = futures_util::future::join_all(peers.map(|peer| pending_from(addr, peer, MAX_PENDING_LIVE_PER_IP))).await;
+        // The slots are held here, not by sockets that would race the token deadline on a slow runner.
+        let pending = PendingLive::default();
+        let _held: Vec<PendingSlot> = (0..MAX_PENDING_LIVE)
+            .map(|i| PendingSlot::take(&pending, IpAddr::from([127, 0, 1, (i / MAX_PENDING_LIVE_PER_IP) as u8 + 1])).expect("a free slot"))
+            .collect();
+        let addr = serve(Router::new().route("/api/live", get(live).layer(Extension(pending))).with_state(f.state.clone())).await;
         assert_eq!(live_upgrade(addr, [127, 0, 2, 1], None).await.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
     }
 
