@@ -15,6 +15,9 @@ var STEP = 5;        // slider: arrow key step
 var OPTIMISTIC_MS = 1000; // slider: a set value nobody confirmed gives way to the live one after this
 var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
 var PAGE_KEY = 'tapamori.page'; // the page shown last on this device, by name
+var THEME_KEY = 'tapamori.theme'; // the deck's last design, so pairing shows in it too
+var THEMES = ['matte', 'neon', 'ipad', 'control'];
+var SVG_NS = 'http://www.w3.org/2000/svg';
 var SWIPE_PX = 60;   // horizontal travel that flips the page
 
 var $ = function (id) { return document.getElementById(id); };
@@ -27,6 +30,17 @@ var offline = $('offline'), toastEl = $('toast');
 function remember(fn) {
   try { return fn(localStorage); } catch (e) { pairNote.hidden = false; return null; }
 }
+
+// Unknown or missing (an older PC) is matte; returns the value set.
+function setTheme(t) {
+  t = THEMES.indexOf(t) >= 0 ? t : 'matte';
+  document.documentElement.dataset.theme = t;
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+  return t;
+}
+// Before anything is drawn; not remember(): blocked storage only costs the remembered design.
+try { setTheme(localStorage.getItem(THEME_KEY)); } catch (e) { setTheme(null); }
 
 var token = remember(function (s) { return s.getItem(TOKEN_KEY); });
 var rev = '';         // revision of the rendered deck, sent with every press
@@ -372,7 +386,12 @@ async function heartbeat() {
 
 // Draws the deck if the reply is a valid one; otherwise toasts and leaves the current grid alone.
 function applyDeck(r) {
-  if (r.status === 200 && validDeck(r.data)) { render(r.data); return true; }
+  if (r.status === 200 && validDeck(r.data)) {
+    var t = setTheme(r.data.theme);
+    try { localStorage.setItem(THEME_KEY, t); } catch (e) { /* blocked storage: pairing falls back to matte */ }
+    render(r.data);
+    return true;
+  }
   toast(r.data.error || (r.status === 200 ? 'Unexpected reply from the PC' : 'Could not load the deck (HTTP ' + r.status + ')'));
   return false;
 }
@@ -380,12 +399,14 @@ function applyDeck(r) {
 function validDeck(d) {
   var str = function (v) { return typeof v === 'string'; };
   var obj = function (v) { return v !== null && typeof v === 'object'; };
-  return obj(d) && (d.error == null || str(d.error)) && str(d.rev) && Array.isArray(d.pages) && d.pages.length > 0 &&
+  // theme, symbol and cat may be missing (an older PC); an unknown theme draws as matte.
+  return obj(d) && (d.error == null || str(d.error)) && (d.theme === undefined || str(d.theme)) && str(d.rev) && Array.isArray(d.pages) && d.pages.length > 0 &&
     d.pages.every(function (p) {
       return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && Array.isArray(p.buttons) &&
         p.buttons.every(function (b) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
             typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
+            (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
             (b.kind === 'obs_scene' || b.kind === 'obs_mute' ? str(b.target) : b.target === undefined) &&
             (b.kind === 'stat' ? ['cpu', 'ram', 'clock'].indexOf(b.stat) >= 0 : b.stat === undefined) &&
             (b.kind !== 'page' || (Number.isInteger(b.page) && b.page >= 0 && b.page < d.pages.length));
@@ -512,15 +533,31 @@ function span(parent, cls, text) {
   return el;
 }
 
-// Accent, icon and label, shared by keys and the slider.
-function face(el, b) {
+// The drawn key inside the hit area: it may shrink when pressed while the key's own rect stays the hit area.
+function faceOf(el, b) {
+  el.face = span(el, 'face');
   el.kind = b.kind;
   el.label = b.label;
-  if (b.color) el.style.setProperty('--accent', b.color);
-  // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
+  if (b.color) el.style.setProperty('--own', b.color); // the button's own color; CSS derives the accent from it
+  if (b.cat) el.setAttribute('data-cat', b.cat);
+  return el.face;
+}
+
+// Accent, icon and label, shared by keys and the slider. Image before symbol before icon.
+function face(el, b) {
+  var f = faceOf(el, b);
   var ic = null;
-  if (b.icon) {
-    ic = span(el, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon);
+  if (b.symbol) {
+    ic = document.createElementNS(SVG_NS, 'svg');
+    ic.setAttribute('class', 'icon sym');
+    ic.setAttribute('aria-hidden', 'true');
+    var use = document.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', '/icons.svg#' + b.symbol);
+    ic.appendChild(use);
+    f.appendChild(ic);
+  } else if (b.icon) {
+    // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
+    ic = span(f, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon);
     ic.setAttribute('aria-hidden', 'true');
   }
   if (b.image) {
@@ -528,20 +565,20 @@ function face(el, b) {
     var cached = images[b.image];
     if (cached && cached.src) {
       var im = imgEl(cached.src);
-      if (ic) el.replaceChild(im, ic); else el.appendChild(im);
+      if (ic) f.replaceChild(im, ic); else f.appendChild(im);
     } else {
       attachImage(el, b.image, ic);
     }
   }
-  span(el, 'label', b.label);
+  span(f, 'label', b.label);
 }
 
-// The icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
+// The symbol or icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
 function attachImage(el, path, ic) {
   loadImage(path).then(function (src) {
     if (!src || !el.isConnected || el.querySelector('.icon-img')) return;
-    var im = imgEl(src);
-    if (ic && ic.parentNode === el) el.replaceChild(im, ic); else el.insertBefore(im, el.firstChild);
+    var im = imgEl(src), f = el.face;
+    if (ic && ic.parentNode === f) f.replaceChild(im, ic); else f.insertBefore(im, f.firstChild);
   });
 }
 
@@ -618,16 +655,16 @@ function makeKey(b) {
   btn.runKey = rev + ' ' + b.id;
   face(btn, b);
   if (b.kind === 'multi' && pendingMacro === btn.runKey) running(btn, true);
-  if (b.kind === 'mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn, 'dot').setAttribute('aria-hidden', 'true');
+  if (b.kind === 'mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn.face, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
-    btn.level = span(btn, 'level');
+    btn.level = span(btn.face, 'level');
     btn.level.setAttribute('aria-hidden', 'true');
     span(btn.level, 'level-fill');
   }
 
   if (b.kind === 'now_playing') {
-    var np = span(btn, 'np');
+    var np = span(btn.face, 'np');
     btn.np = { state: span(np, 'np-state'), title: span(np, 'np-title'), artist: span(np, 'np-artist'), none: span(np, 'np-none', 'Nothing playing') };
     btn.np.state.setAttribute('aria-hidden', 'true');
   }
@@ -665,15 +702,13 @@ function makeTile(b) {
   var el = document.createElement('div');
   el.className = 'key tile' + (b.stat === 'clock' ? ' is-clock' : '');
   el.setAttribute('role', 'img');
-  el.kind = b.kind;
   el.stat = b.stat;
-  el.label = b.label;
-  if (b.color) el.style.setProperty('--accent', b.color);
-  el.value = span(el, 'tile-value');
-  span(el, 'label', b.label);
+  var f = faceOf(el, b);
+  el.value = span(f, 'tile-value');
+  span(f, 'label', b.label);
   if (b.stat !== 'clock') {
     el.classList.add('has-level');
-    el.level = span(el, 'level');
+    el.level = span(f, 'level');
     el.level.setAttribute('aria-hidden', 'true');
     span(el.level, 'level-fill');
   }
@@ -736,10 +771,11 @@ function makeSlider(b) {
   el.setAttribute('aria-valuemin', '0');
   el.setAttribute('aria-valuemax', '100');
   var sl = el.sl = { el: el, id: b.id, value: null, release: false };
-  sl.fill = span(el, 'fill');
-  sl.fill.setAttribute('aria-hidden', 'true');
   face(el, b);
-  sl.pct = span(el, 'pct');
+  sl.fill = span(el.face, 'fill');
+  el.face.insertBefore(sl.fill, el.face.firstChild); // under the icon and label
+  sl.fill.setAttribute('aria-hidden', 'true');
+  sl.pct = span(el.face, 'pct');
   sl.pct.setAttribute('aria-hidden', 'true');
 
   // Nothing is sent yet: the touch becomes a drag, a tap or a scroll (see the window listeners).
