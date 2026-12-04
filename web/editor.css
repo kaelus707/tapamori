@@ -739,7 +739,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   height: var(--sq);
   padding: 0 calc(var(--sq) * .14);
   border-radius: calc(var(--sq) * .26);
-  background: var(--own, var(--cat, var(--cat-system)));
+  background: var(--own-square, var(--own, var(--cat, var(--cat-system))));
   color: var(--glyph, #fff);
   font-size: calc(var(--sq) * .58);
   line-height: var(--sq);

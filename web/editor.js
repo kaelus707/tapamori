@@ -648,7 +648,7 @@ function renderGrid() {
     el.dataset.cat = catOf(k.action);
     if (k.color) {
       el.style.setProperty("--own", k.color);
-      el.classList.add(darkInk(k.color) ? "ink-dark" : "ink-light");
+      ownInk(el, k.color);
     }
     // As on the deck: image before symbol before icon.
     let icon = null;
@@ -719,17 +719,24 @@ function fullHex(c) {
   return c.length === 4 ? "#" + c[1] + c[1] + c[2] + c[2] + c[3] + c[3] : c;
 }
 
-/** As darkInk in app.js: true when near-black at .85 reads better than white on `color` (#rgb/#rrggbb). */
-function darkInk(color) {
-  if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(color)) return false;
+/** As ownInk in app.js for a key face: ink-dark when near-black at .85 reads better than white on `color`
+ *  (#rgb/#rrggbb), else ink-light; a mid tone where neither reaches 4.5:1 (e.g. #777) darkens its square until white does. */
+function ownInk(el, color) {
+  if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(color)) return el.classList.add("ink-light");
   const h = fullHex(color);
   const lum = (c) => {
     const l = c.map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
   };
+  const onWhite = (c) => 1.05 / (lum(c) + 0.05);
   const c = [1, 3, 5].map((i) => parseInt(h.substr(i, 2), 16));
-  const bg = lum(c), ink = lum(c.map((v) => v * 0.15));
-  return (bg + 0.05) / (ink + 0.05) > 1.05 / (bg + 0.05);
+  const dark = (lum(c) + 0.05) / (lum(c.map((v) => v * 0.15)) + 0.05) > onWhite(c);
+  if (!dark && onWhite(c) < 4.5) {
+    let k = 1;
+    while (onWhite(c.map((v) => v * k)) < 4.5) k -= 0.02;
+    el.style.setProperty("--own-square", "rgb(" + c.map((v) => Math.floor(v * k)).join(",") + ")");
+  }
+  el.classList.add(dark ? "ink-dark" : "ink-light");
 }
 
 /** An Iconoir symbol from the sprite; its strokes take the text color. */
