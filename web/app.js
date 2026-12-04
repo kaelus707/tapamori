@@ -547,39 +547,46 @@ function faceOf(el, b) {
 }
 
 // ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
-var KEY_RGB = [28, 28, 30], WHITE = [255, 255, 255];
-function rgbOf(color) {
+// Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key; on a key, --own-square when a
+// mid tone has to move until an ink reads 4.5:1; on the slider, --own-fill (dark text: full strength, white text: dimmed
+// until it reads), checked at rest and under the .16 ok/error flash wash. Self-contained, so the editor can port it as is.
+function ownInk(el, color) {
   var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
-  if (!m) return null;
+  if (!m) return;
   var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
-  return [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
-}
-function contrast(a, b) {
-  var lum = function (c) {
-    var l = c.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
+  var KEY = [28, 28, 30], WHITE = [255, 255, 255], WASH = [[255, 69, 58], [48, 209, 88]]; // ipad key, --err, --ok
+  var lum = function (x) {
+    var l = x.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
   };
-  var x = lum(a), y = lum(b);
-  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
-}
-function over(c, a) { return c.map(function (v, i) { return v * a + KEY_RGB[i] * (1 - a); }); }
-function inkOn(c) { return c.map(function (v) { return v * 0.15; }); } // #000 at .85 laid on c
-
-// Marks ink-dark or ink-light (whichever reads better), and own-dim when the color nearly vanishes on the key.
-// The slider needs 4.5:1: dark text gets the fill at full strength, white text dims the fill until it reads.
-function ownInk(el, color) {
-  var c = rgbOf(color);
-  if (!c) return;
-  var slider = el.classList.contains('slider'), a = 1;
-  var dark = slider ? contrast(inkOn(c), c) >= 4.5 : contrast(inkOn(c), c) > contrast(WHITE, c);
-  if (slider && !dark) for (a = 0.78; a > 0.1 && contrast(WHITE, over(c, a)) < 4.5; a -= 0.02);
-  if (slider) el.style.setProperty('--own-fill', a.toFixed(2));
-  if (contrast(over(c, a), KEY_RGB) < (slider ? 3 : 4.5)) el.classList.add('own-dim');
-  if (!slider && !dark && contrast(WHITE, c) < 4.5) {
-    // A mid tone where neither ink reads 4.5:1 (e.g. #777): the square darkens until white does.
-    for (var k = 1; contrast(WHITE, c.map(function (v) { return v * k; })) < 4.5; k -= 0.02);
-    el.style.setProperty('--own-square', 'rgb(' + c.map(function (v) { return Math.floor(v * k); }).join(',') + ')');
+  var ratio = function (a, b) { var x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  var lay = function (x, a, under) { return x.map(function (v, i) { return v * a + under[i] * (1 - a); }); }; // x at alpha a
+  var onWhite = function (bg) { return ratio(WHITE, bg); };
+  var onDark = function (bg) { return ratio(lay([0, 0, 0], 0.85, bg), bg); };
+  var flashed = function (read, bg) { // the worst of rest, error and ok
+    return Math.min(read(bg), read(lay(WASH[0], 0.16, bg)), read(lay(WASH[1], 0.16, bg)));
+  };
+  var slider = el.classList.contains('slider'), a = 1, dark, n;
+  if (slider) {
+    dark = flashed(onDark, c) >= 4.5;
+    for (n = 39; !dark && n > 5 && flashed(onWhite, lay(c, n / 50, KEY)) < 4.5; n--); // from .78 down
+    if (!dark) a = n / 50;
+    el.style.setProperty('--own-fill', a.toFixed(2));
+  } else {
+    dark = onDark(c) > onWhite(c);
+    if (Math.max(onDark(c), onWhite(c)) < 4.5) {
+      // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
+      var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
+      var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
+      var d = 0, u = 0;
+      while (onWhite(down(d / 50)) < 4.5) d++;
+      while (onDark(up(u / 50)) < 4.5) u++;
+      dark = u < d;
+      el.style.setProperty('--own-square', 'rgb(' + (dark ? up(u / 50) : down(d / 50)).join(',') + ')');
+    }
   }
+  if (ratio(lay(c, a, KEY), KEY) < (slider ? 3 : 4.5)) el.classList.add('own-dim');
   el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 

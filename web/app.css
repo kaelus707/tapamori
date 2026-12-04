@@ -191,7 +191,7 @@
   --flash-w: 2px;
   --wash-on: 0;
   --wash-down: 0;
-  --fill: .78;                   /* white stays 4.5:1 on the system blue fill */
+  --fill: .76;                   /* white stays 4.5:1 on the system blue fill, also under the ok/error wash */
   --tile-edge: 0;
   --pill-bg: rgba(44, 44, 46, .6);
   --r: 22px;
@@ -743,8 +743,18 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="ipad"] .slider .label { color: var(--text); } /* white on the solid fill */
 /* A light own color: the full-strength fill covers the white row, and a near-black copy inside it ends at the fill's edge. */
 :root[data-theme="ipad"] .slider.ink-dark .fill { z-index: 2; overflow: hidden; }
-:root[data-theme="ipad"] .slider.ink-dark > .face::before, :root[data-theme="ipad"] .slider.ink-dark > .face::after { z-index: 3; } /* the ok/error flash shows over the fill */
-:root[data-theme="ipad"] .slider.ink-dark .ink { display: flex; position: absolute; top: 0; bottom: 0; left: 0; align-items: center; color: var(--ink-dark); }
+:root[data-theme="ipad"] .slider > .face::before { z-index: 3; } /* the ok/error edge shows over any fill */
+/* Under a light fill the wash lies inside it, below the dark copy, so the text keeps 4.5:1 (app.js checks the washed fill). */
+:root[data-theme="ipad"] .slider.ink-dark .fill::after {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  background: var(--state);
+  opacity: 0;
+  transition: opacity var(--dur) ease-out;
+}
+:root[data-theme="ipad"] .slider.ink-dark.is-ok .fill::after, :root[data-theme="ipad"] .slider.ink-dark.is-err .fill::after { opacity: var(--wash-flash); transition-duration: .1s; }
+:root[data-theme="ipad"] .slider.ink-dark .ink { display: flex; position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; align-items: center; color: var(--ink-dark); }
 :root[data-theme="ipad"] .slider .ink > * { color: inherit; }
 @media (hover: hover) { :root[data-theme="ipad"] .key:not(.tile):hover > .face { background: #242426; } }
 
