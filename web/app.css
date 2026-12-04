@@ -191,7 +191,7 @@
   --flash-w: 2px;
   --wash-on: 0;
   --wash-down: 0;
-  --fill: .76;                   /* white stays 4.5:1 on the system blue fill, also under the ok/error wash */
+  --fill: .74;                   /* white stays 4.5:1 on the system blue fill, also pressed and under the ok/error wash */
   --tile-edge: 0;
   --pill-bg: rgba(44, 44, 46, .6);
   --r: 22px;
@@ -738,7 +738,8 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="ipad"] .tile.own-dim .tile-value { color: var(--text); }
 :root[data-theme="ipad"] .key.own-dim .level-fill { background: var(--text); }
 :root[data-theme="ipad"] .slider .fill { border-right: 0; }
-:root[data-theme="ipad"] .slider.own-dim .fill { border-right: 2px solid var(--text); }
+/* own-dim and the default blue (no own color): the fill edge alone is under 3:1 on the key at rest or pressed (app.js checks own colors) */
+:root[data-theme="ipad"] .slider.own-dim .fill, :root[data-theme="ipad"] .slider:not(.ink-dark):not(.ink-light) .fill { border-right: 2px solid var(--text); }
 :root[data-theme="ipad"] .slider .fill::before { opacity: var(--own-fill, var(--fill)); } /* app.js dims an own color until white reads 4.5:1 */
 :root[data-theme="ipad"] .slider .label { color: var(--text); } /* white on the solid fill */
 /* A light own color: the full-strength fill covers the white row, and a near-black copy inside it ends at the fill's edge. */
@@ -751,9 +752,12 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   top: 0; right: 0; bottom: 0; left: 0;
   background: var(--state);
   opacity: 0;
-  transition: opacity var(--dur) ease-out;
+  transition: opacity var(--dur) ease-out, background-color 0s var(--dur);
 }
-:root[data-theme="ipad"] .slider.ink-dark.is-ok .fill::after, :root[data-theme="ipad"] .slider.ink-dark.is-err .fill::after { opacity: var(--wash-flash); transition-duration: .1s; }
+:root[data-theme="ipad"] .slider.ink-dark.is-ok .fill::after, :root[data-theme="ipad"] .slider.ink-dark.is-err .fill::after { opacity: var(--wash-flash); transition: opacity .1s ease-out; }
+/* ipad shows a wash only in a flash. It keeps the ok/error color until it has faded out, so every frame is one app.js checks. */
+:root[data-theme="ipad"] .face::after { transition: opacity var(--dur) ease-out, background-color 0s var(--dur); }
+:root[data-theme="ipad"] .key.is-ok > .face::after, :root[data-theme="ipad"] .key.is-err > .face::after { transition: opacity .1s ease-out; }
 :root[data-theme="ipad"] .slider.ink-dark .ink { display: flex; position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; align-items: center; color: var(--ink-dark); }
 :root[data-theme="ipad"] .slider .ink > * { color: inherit; }
 @media (hover: hover) { :root[data-theme="ipad"] .key:not(.tile):hover > .face { background: #242426; } }
