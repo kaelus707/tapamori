@@ -32,7 +32,7 @@ The iPad stays paired across restarts. To get a new code, choose **New pairing c
 
 Wrong codes are counted per device address. After 5 wrong codes, that address is locked for 60 seconds. Each further lock doubles the time, up to 1 hour. A single device that keeps guessing only makes its own lock longer.
 
-Wrong codes from different addresses also add up, but each address counts at most 5, so this takes at least two addresses. At 10, pairing pauses for everyone for 60 seconds and Tapamori changes the pairing code by itself. The count then starts again from zero, and each further pause doubles, up to 1 hour. A successful pairing resets the count and the pause time. Paired devices stay paired. A new device reads the new code from the connect page; reload a connect page that is already open.
+Wrong codes from different addresses also add up, but each address counts at most 5, so this takes at least two addresses. At 10, pairing pauses for everyone for 60 seconds and Tapamori changes the pairing code by itself. The count then starts again from zero, and each further pause doubles, up to 1 hour. A successful pairing resets the count and the pause time. Paired devices stay paired. A new device reads the new code from the connect page; to see the new code, open the connect page again from the tray (**Show address / QR code**), because reloading a page that is already open only shows the hint.
 
 So one misbehaving device alone cannot lock you out, but several devices on your network working together can still pause new pairings for a while. **New pairing code…** in the tray menu clears all locks, but it also unpairs every device.
 
