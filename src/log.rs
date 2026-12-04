@@ -1,6 +1,6 @@
 //! Log file: `HH:MM:SS <text>` lines in local time, flushed per line.
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::Write,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -33,12 +33,10 @@ pub fn init(path: &Path) {
 fn create(path: &Path) -> Option<File> {
     crate::acl::create_unlogged(path)
         .map(|(file, _)| file)
-        .or_else(|_| {
-            // A reader without delete sharing keeps the old file alive: truncate it in place, owner-only again.
-            let file = OpenOptions::new().write(true).truncate(true).open(path)?;
-            let _ = crate::acl::restrict(path);
-            Ok::<_, std::io::Error>(file)
-        })
+        // A viewer without delete sharing keeps the old log alive: empty it in place if it is safely ours.
+        .or_else(|_| crate::acl::truncate_owned(path))
+        // Logging pauses and the next line or rotation tries again; stderr is the only channel left.
+        .inspect_err(|error| eprintln!("[log] cannot write the log: {error}"))
         .ok()
 }
 

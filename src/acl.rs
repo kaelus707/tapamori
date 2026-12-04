@@ -34,6 +34,31 @@ pub fn create_unlogged(path: &Path) -> io::Result<(File, io::Result<()>)> {
     Ok((OpenOptions::new().write(true).open(path)?, acl))
 }
 
+/// Empties an existing file in place, for the log whose old copy a viewer without delete sharing keeps alive.
+/// Only a plain file owned by an account its DACL trusts is touched, and only once it is owner-only again.
+/// Hard links need no check: NTFS lets a co-user hard-link only to a file they can already write.
+#[cfg(windows)]
+pub fn truncate_owned(path: &Path) -> io::Result<File> {
+    truncate_checked(path, windows_acl::owner_trusted)
+}
+
+#[cfg(windows)]
+fn truncate_checked(path: &Path, owner_ok: impl Fn(&File) -> io::Result<bool>) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    // A symlink or junction is opened itself, never followed, and refused below. The checks read the handle,
+    // not the name, so nothing can be swapped in between them and the truncation.
+    let file = OpenOptions::new().write(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !owner_ok(&file)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a plain file of this account"));
+    }
+    restrict(path)?;
+    file.set_len(0)?;
+    Ok(file)
+}
+
 /// Restricts a file that already exists; a missing file is fine.
 pub fn restrict_existing(path: &Path) {
     if let Err(error) = restrict_if_present(path) {
@@ -72,17 +97,23 @@ pub use windows_acl::restrict;
 
 #[cfg(windows)]
 mod windows_acl {
-    use std::{io, mem::size_of, os::windows::ffi::OsStrExt, path::Path};
+    use std::{
+        io,
+        mem::size_of,
+        os::windows::{ffi::OsStrExt, io::AsRawHandle},
+        path::Path,
+    };
     use windows::{
-        core::PCWSTR,
+        core::{BOOL, PCWSTR},
         Win32::{
             Foundation::{CloseHandle, HANDLE},
             Security::{
-                AddAccessAllowedAce, CreateWellKnownSid, GetLengthSid, GetTokenInformation, InitializeAcl,
-                InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
-                TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION,
-                DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
-                SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
+                AddAccessAllowedAce, CreateWellKnownSid, EqualSid, GetKernelObjectSecurity, GetLengthSid,
+                GetSecurityDescriptorOwner, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
+                SetFileSecurityW, SetSecurityDescriptorControl, SetSecurityDescriptorDacl, TokenUser,
+                WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION,
+                DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR,
+                SECURITY_MAX_SID_SIZE, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
             },
             System::Threading::{GetCurrentProcess, OpenProcessToken},
         },
@@ -114,6 +145,20 @@ mod windows_acl {
             SetFileSecurityW(PCWSTR(wide.as_ptr()), DACL_SECURITY_INFORMATION, psd).ok()?;
         }
         Ok(())
+    }
+
+    /// Whether the open file's owner is one of `sids()`. An elevated run owns its files as Administrators, and a
+    /// co-user cannot make any of these accounts the owner of a file they plant.
+    pub(super) fn owner_trusted(file: &std::fs::File) -> io::Result<bool> {
+        let mut buffer = [0u64; 64]; // u64 storage for alignment; an owner-only descriptor is far smaller
+        let psd = PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast());
+        let (mut owner, mut defaulted, mut needed) = (PSID::default(), BOOL::default(), 0);
+        unsafe {
+            let handle = HANDLE(file.as_raw_handle());
+            GetKernelObjectSecurity(handle, OWNER_SECURITY_INFORMATION.0, Some(psd), size_of_val(&buffer) as u32, &mut needed)?;
+            GetSecurityDescriptorOwner(psd, &mut owner, &mut defaulted)?;
+            Ok(!owner.0.is_null() && sids()?.iter().any(|sid| EqualSid(owner, PSID(sid.as_ptr() as _)).is_ok()))
+        }
     }
 
     /// The SIDs granted access, in ACE order: current user, SYSTEM, Administrators.
@@ -231,6 +276,40 @@ mod tests {
         drop(file);
         assert_private(&path);
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn truncate_owned_empties_our_file_and_makes_it_private() {
+        let dir = temp_dir();
+        let path = dir.join("tapamori.log");
+        fs::write(&path, "old").unwrap();
+        drop(truncate_owned(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+        assert_private(&path);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn truncate_refuses_a_file_of_another_owner() {
+        let dir = temp_dir();
+        let path = dir.join("tapamori.log");
+        fs::write(&path, "theirs").unwrap();
+        let error = truncate_checked(&path, |_| Ok(false)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "creating a symlink needs Developer Mode or elevation; run by hand"]
+    fn truncate_does_not_follow_a_symlink() {
+        let dir = temp_dir();
+        let (target, link) = (dir.join("target.txt"), dir.join("tapamori.log"));
+        fs::write(&target, "keep").unwrap();
+        std::os::windows::fs::symlink_file(&target, &link).expect("symlinks need Developer Mode or elevation");
+        assert!(truncate_owned(&link).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
         fs::remove_dir_all(dir).unwrap();
     }
 }
