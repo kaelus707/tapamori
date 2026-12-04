@@ -161,7 +161,7 @@ async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAdd
         req.device.as_ref().and_then(|d| d.as_str()),
         req.standalone.as_ref().and_then(|s| s.as_bool()) == Some(true),
     );
-    let result = st.pairing.lock().unwrap().try_pair(&req.code, Instant::now(), label, pairing::unix_now());
+    let result = st.pairing.lock().unwrap().try_pair(&req.code, addr.ip(), Instant::now(), label, pairing::unix_now());
     match result {
         PairResult::Ok(token) => Json(json!({ "token": token })).into_response(),
         PairResult::WrongCode => {
@@ -174,7 +174,6 @@ async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAdd
             err(StatusCode::INTERNAL_SERVER_ERROR, &message)
         }
         PairResult::Locked { retry_after_secs } => {
-            logln!("[pair] wrong code from {}", addr.ip());
             (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "Too many attempts", "retry_after": retry_after_secs }))).into_response()
         }
     }

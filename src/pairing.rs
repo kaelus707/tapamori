@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -85,9 +86,10 @@ impl std::fmt::Debug for PairResult {
 pub struct Pairing {
     state: State,
     path: PathBuf,
-    failures: u32,
-    round: u32,
-    locked_until: Option<Instant>,
+    /// Wrong-code state per peer address, at most `MAX_SOURCES` entries.
+    sources: HashMap<IpAddr, Source>,
+    /// Times of the wrong codes from all peers within the last `WINDOW`, oldest first.
+    misses: VecDeque<Instant>,
     /// Socket ids per token, oldest first.
     live_sockets: HashMap<String, VecDeque<u64>>,
     next_socket: u64,
@@ -96,7 +98,19 @@ pub struct Pairing {
     last_seen_dirty: bool,
 }
 
+/// Wrong-code state of one peer address.
+struct Source {
+    failures: u32,
+    round: u32,
+    locked_until: Option<Instant>,
+    last_seen: Instant,
+}
+
 const MAX_FAILURES: u32 = 5;
+const MAX_SOURCES: usize = 256;
+/// Wrong codes from all peers per `WINDOW` before pairing locks for everyone.
+const BUDGET: usize = 100;
+const WINDOW: Duration = Duration::from_secs(3600);
 /// A fifth live socket for one device closes its oldest one.
 pub const MAX_LIVE_PER_DEVICE: usize = 4;
 
@@ -105,6 +119,12 @@ pub fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 const DEFAULT_LABEL: &str = "Device";
+
+/// Whole seconds until `until`, rounded up; 0 once it has passed.
+fn secs_left(until: Instant, now: Instant) -> u64 {
+    let rem = until.saturating_duration_since(now);
+    rem.as_secs() + u64::from(rem.subsec_nanos() > 0)
+}
 
 pub fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
@@ -228,9 +248,8 @@ impl Pairing {
         Pairing {
             state,
             path: path.to_path_buf(),
-            failures: 0,
-            round: 0,
-            locked_until: None,
+            sources: HashMap::new(),
+            misses: VecDeque::new(),
             live_sockets: HashMap::new(),
             next_socket: 0,
             changes: watch::channel(0).0,
@@ -271,23 +290,33 @@ impl Pairing {
     }
 
     /// A token is returned only after it has been saved.
-    /// A persistence failure leaves the failed-code counter unchanged.
-    pub fn try_pair(&mut self, code: &str, now: Instant, label: &str, unix: u64) -> PairResult {
-        if let Some(until) = self.locked_until {
-            if now < until {
-                let rem = until - now;
-                let secs = rem.as_secs() + u64::from(rem.subsec_nanos() > 0);
-                return PairResult::Locked { retry_after_secs: secs };
-            }
-            self.locked_until = None;
+    /// A persistence failure leaves the failed-code counters unchanged.
+    /// Wrong codes lock out their own source, and `BUDGET` of them per `WINDOW` lock out everyone.
+    pub fn try_pair(&mut self, code: &str, ip: IpAddr, now: Instant, label: &str, unix: u64) -> PairResult {
+        while self.misses.front().is_some_and(|&t| now.saturating_duration_since(t) >= WINDOW) {
+            self.misses.pop_front();
+        }
+        let global = self.misses.front().filter(|_| self.misses.len() >= BUDGET).map(|&t| t + WINDOW);
+        let own = self.sources.get(&ip).and_then(|source| source.locked_until);
+        let wait = global.into_iter().chain(own).map(|until| secs_left(until, now)).max().unwrap_or(0);
+        if wait > 0 {
+            return PairResult::Locked { retry_after_secs: wait };
         }
         if !same_secret(code.as_bytes(), self.state.code.as_bytes()) {
-            self.failures += 1;
-            if self.failures >= MAX_FAILURES {
-                let secs = (60u64 << self.round.min(10)).min(3600);
-                self.locked_until = Some(now + std::time::Duration::from_secs(secs));
-                self.round += 1;
-                self.failures = 0;
+            self.misses.push_back(now);
+            if self.misses.len() == BUDGET {
+                logln!("[pair] {BUDGET} wrong codes within an hour: pairing is locked for every device");
+            }
+            if let Some(source) = self.source(ip, now) {
+                source.last_seen = now;
+                source.failures += 1;
+                if source.failures >= MAX_FAILURES {
+                    let secs = (60u64 << source.round.min(10)).min(3600);
+                    source.locked_until = Some(now + Duration::from_secs(secs));
+                    source.round += 1;
+                    source.failures = 0;
+                    logln!("[pair] {ip} is locked out for {secs} s after {MAX_FAILURES} wrong codes");
+                }
             }
             return PairResult::WrongCode;
         }
@@ -298,9 +327,21 @@ impl Pairing {
         if let Err(e) = self.save_changed(state, unix) {
             return PairResult::SaveFailed(e.to_string());
         }
-        self.failures = 0;
-        self.round = 0;
+        self.sources.remove(&ip);
         PairResult::Ok(token)
+    }
+
+    /// The entry for `ip`; a full table first drops its least recently seen unlocked entry,
+    /// and None means every entry is locked.
+    fn source(&mut self, ip: IpAddr, now: Instant) -> Option<&mut Source> {
+        if !self.sources.contains_key(&ip) && self.sources.len() >= MAX_SOURCES {
+            let oldest = self.sources.iter()
+                .filter(|(_, source)| source.locked_until.is_none_or(|until| until <= now))
+                .min_by_key(|(_, source)| source.last_seen)
+                .map(|(&ip, _)| ip)?;
+            self.sources.remove(&oldest);
+        }
+        Some(self.sources.entry(ip).or_insert(Source { failures: 0, round: 0, locked_until: None, last_seen: now }))
     }
 
     #[cfg(test)]
@@ -430,9 +471,8 @@ impl Pairing {
             state.code = new_code_string();
         }
         self.save_changed(state, unix_now())?;
-        self.failures = 0;
-        self.round = 0;
-        self.locked_until = None;
+        self.sources.clear();
+        self.misses.clear();
         self.live_sockets.clear();
         self.changes.send_modify(|value| *value = value.wrapping_add(1));
         Ok(())
@@ -442,7 +482,10 @@ impl Pairing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::net::Ipv4Addr;
+
+    const A: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+    const B: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 11));
 
     fn tmp() -> PathBuf {
         std::env::temp_dir().join(format!("tapamori-test-{}", rand::random::<u64>()))
@@ -528,7 +571,7 @@ mod tests {
 
     fn pair_device(pairing: &mut Pairing, label: &str, unix: u64) -> String {
         let code = pairing.code().to_owned();
-        let result = pairing.try_pair(&code, Instant::now(), label, unix);
+        let result = pairing.try_pair(&code, A, Instant::now(), label, unix);
         let PairResult::Ok(token) = result else { panic!("expected token, got {result:?}") };
         token
     }
@@ -627,7 +670,7 @@ mod tests {
         replace_with_directory(&p);
         let code = pairing.code().to_owned();
 
-        assert!(matches!(pairing.try_pair(&code, Instant::now(), "iPad", 5_000), PairResult::SaveFailed(_)));
+        assert!(matches!(pairing.try_pair(&code, A, Instant::now(), "iPad", 5_000), PairResult::SaveFailed(_)));
         assert!(pairing.devices().is_empty());
         assert!(!pairing.has_devices());
     }
@@ -872,7 +915,7 @@ mod tests {
         let p = tmp();
         let mut pairing = load(&p);
         let code = pairing.code().to_string();
-        let PairResult::Ok(t) = pairing.try_pair(&code, Instant::now(), "Device", 1_000) else {
+        let PairResult::Ok(t) = pairing.try_pair(&code, A, Instant::now(), "Device", 1_000) else {
             panic!("expected Ok")
         };
         assert_eq!(t.len(), 64);
@@ -884,7 +927,7 @@ mod tests {
     #[test]
     fn wrong_code_rejected() {
         let mut pairing = load(&tmp());
-        assert_eq!(pairing.try_pair("xxxxxx", Instant::now(), "Device", 1_000), PairResult::WrongCode);
+        assert_eq!(pairing.try_pair("xxxxxx", A, Instant::now(), "Device", 1_000), PairResult::WrongCode);
     }
 
     #[test]
@@ -892,16 +935,100 @@ mod tests {
         let mut pairing = load(&tmp());
         let code = pairing.code().to_string();
         let mut now = Instant::now();
-        let mut wait = 60;
-        for _ in 0..8 {
-            for _ in 0..5 {
-                assert_eq!(pairing.try_pair("xxxxxx", now, "Device", 1_000), PairResult::WrongCode);
+        // B's rounds start at 60 s again after A has escalated to the cap.
+        for ip in [A, B] {
+            let mut wait = 60;
+            for _ in 0..8 {
+                fail(&mut pairing, ip, now, 5);
+                assert_eq!(pairing.try_pair(&code, ip, now, "Device", 1_000), PairResult::Locked { retry_after_secs: wait });
+                now += Duration::from_secs(wait + 1);
+                wait = (wait * 2).min(3600);
             }
-            assert_eq!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Locked { retry_after_secs: wait });
-            now += Duration::from_secs(wait + 1);
-            wait = (wait * 2).min(3600);
+            assert_eq!(wait, 3600);
         }
-        assert_eq!(wait, 3600);
+    }
+
+    fn fail(pairing: &mut Pairing, ip: IpAddr, now: Instant, times: usize) {
+        for _ in 0..times {
+            assert_eq!(pairing.try_pair("xxxxxx", ip, now, "Device", 1_000), PairResult::WrongCode);
+        }
+    }
+
+    fn ip(n: u32) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n))
+    }
+
+    #[test]
+    fn locked_source_does_not_lock_others() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let now = Instant::now();
+        fail(&mut pairing, A, now, 5);
+        assert_eq!(pairing.try_pair(&code, A, now, "Device", 1_000), PairResult::Locked { retry_after_secs: 60 });
+        fail(&mut pairing, B, now, 4);
+        assert!(matches!(pairing.try_pair(&code, B, now, "Device", 1_000), PairResult::Ok(_)));
+        // B's success leaves A locked and resets only B.
+        assert_eq!(pairing.try_pair(&code, A, now, "Device", 1_000), PairResult::Locked { retry_after_secs: 60 });
+        fail(&mut pairing, B, now, 4);
+        assert!(matches!(pairing.try_pair(&code, B, now, "Device", 1_000), PairResult::Ok(_)));
+    }
+
+    #[test]
+    fn source_table_is_bounded_and_evicts_oldest_unlocked() {
+        let mut pairing = load(&tmp());
+        let now = Instant::now();
+        for n in 0..MAX_SOURCES as u32 {
+            let last_seen = now + Duration::from_secs(n.into());
+            pairing.sources.insert(ip(n), Source { failures: 1, round: 0, locked_until: None, last_seen });
+        }
+        pairing.sources.get_mut(&ip(0)).unwrap().locked_until = Some(now + Duration::from_secs(3600));
+        pairing.sources.get_mut(&ip(2)).unwrap().locked_until = Some(now + Duration::from_secs(60));
+        let later = now + Duration::from_secs(300);
+
+        // ip(0) is oldest but locked; ip(1) is the oldest unlocked one.
+        fail(&mut pairing, ip(1000), later, 1);
+        assert_eq!(pairing.sources.len(), MAX_SOURCES);
+        assert!(pairing.sources.contains_key(&ip(0)));
+        assert!(!pairing.sources.contains_key(&ip(1)));
+        assert_eq!(pairing.sources[&ip(1000)].failures, 1);
+        // An expired lock no longer protects ip(2).
+        fail(&mut pairing, ip(1001), later, 1);
+        assert!(!pairing.sources.contains_key(&ip(2)));
+        assert!(pairing.sources.contains_key(&ip(1001)));
+
+        // All locked: a new source counts only against the aggregate budget.
+        for source in pairing.sources.values_mut() {
+            source.locked_until = Some(later + Duration::from_secs(60));
+        }
+        let misses = pairing.misses.len();
+        fail(&mut pairing, ip(1002), later, 1);
+        assert_eq!(pairing.sources.len(), MAX_SOURCES);
+        assert!(!pairing.sources.contains_key(&ip(1002)));
+        assert_eq!(pairing.misses.len(), misses + 1);
+    }
+
+    #[test]
+    fn aggregate_budget_locks_everyone_and_frees_with_the_window() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let start = Instant::now();
+        let half = start + Duration::from_secs(1800);
+        for n in 0..10 {
+            fail(&mut pairing, ip(n), start, 5);
+        }
+        for n in 10..19 {
+            fail(&mut pairing, ip(n), half, 5);
+        }
+        fail(&mut pairing, ip(19), half, 4);
+        assert_eq!(pairing.misses.len(), BUDGET - 1);
+        fail(&mut pairing, ip(20), half, 1);
+
+        // 100 wrong codes within the hour: a fresh source with the right code waits for the oldest to age out.
+        assert_eq!(pairing.try_pair(&code, B, half, "Device", 1_000), PairResult::Locked { retry_after_secs: 1800 });
+        let just_before = start + WINDOW - Duration::from_millis(1);
+        assert_eq!(pairing.try_pair(&code, B, just_before, "Device", 1_000), PairResult::Locked { retry_after_secs: 1 });
+        assert!(matches!(pairing.try_pair(&code, B, start + WINDOW, "Device", 1_000), PairResult::Ok(_)));
+        assert_eq!(pairing.misses.len(), 50);
     }
 
     #[test]
@@ -910,9 +1037,9 @@ mod tests {
         let code = pairing.code().to_string();
         let now = Instant::now();
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now, "Device", 1_000);
+            pairing.try_pair("xxxxxx", A, now, "Device", 1_000);
         }
-        let r = pairing.try_pair(&code, now + Duration::from_secs(10), "Device", 1_000);
+        let r = pairing.try_pair(&code, A, now + Duration::from_secs(10), "Device", 1_000);
         assert_eq!(r, PairResult::Locked { retry_after_secs: 50 });
     }
 
@@ -922,13 +1049,13 @@ mod tests {
         let code = pairing.code().to_string();
         let now = Instant::now();
         for _ in 0..4 {
-            pairing.try_pair("xxxxxx", now, "Device", 1_000);
+            pairing.try_pair("xxxxxx", A, now, "Device", 1_000);
         }
-        assert!(matches!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, A, now, "Device", 1_000), PairResult::Ok(_)));
         for _ in 0..4 {
-            assert_eq!(pairing.try_pair("xxxxxx", now, "Device", 1_000), PairResult::WrongCode);
+            assert_eq!(pairing.try_pair("xxxxxx", A, now, "Device", 1_000), PairResult::WrongCode);
         }
-        assert!(matches!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, A, now, "Device", 1_000), PairResult::Ok(_)));
     }
 
     #[test]
@@ -937,8 +1064,8 @@ mod tests {
         let mut pairing = load(&p);
         let now = Instant::now();
         let code = pairing.code().to_string();
-        let PairResult::Ok(t1) = pairing.try_pair(&code, now, "Device", 1_000) else { panic!() };
-        let PairResult::Ok(t2) = pairing.try_pair(&code, now, "Device", 1_000) else { panic!() };
+        let PairResult::Ok(t1) = pairing.try_pair(&code, A, now, "Device", 1_000) else { panic!() };
+        let PairResult::Ok(t2) = pairing.try_pair(&code, A, now, "Device", 1_000) else { panic!() };
         pairing.new_code().unwrap();
         assert_ne!(pairing.code(), code);
         assert!(!pairing.is_valid(&t1) && !pairing.is_valid(&t2));
@@ -952,20 +1079,18 @@ mod tests {
         let mut pairing = load(&tmp());
         let code = pairing.code().to_string();
         let now = Instant::now();
-        for _ in 0..MAX_FAILURES {
-            assert_eq!(pairing.try_pair("xxxxxx", now, "Device", 1_000), PairResult::WrongCode);
+        for n in 0..20 {
+            fail(&mut pairing, ip(n), now, MAX_FAILURES as usize);
         }
-        assert_eq!(
-            pairing.try_pair(&code, now, "Device", 1_000),
-            PairResult::Locked { retry_after_secs: 60 }
-        );
+        assert_eq!(pairing.try_pair(&code, ip(0), now, "Device", 1_000), PairResult::Locked { retry_after_secs: 3600 });
+        assert_eq!(pairing.try_pair(&code, B, now, "Device", 1_000), PairResult::Locked { retry_after_secs: 3600 });
 
         pairing.new_code().unwrap();
+        assert!(pairing.sources.is_empty());
+        assert!(pairing.misses.is_empty());
         let code = pairing.code().to_string();
-        let round = pairing.round;
-        let result = pairing.try_pair(&code, now, "Device", 1_000);
+        let result = pairing.try_pair(&code, ip(0), now, "Device", 1_000);
         assert!(matches!(result, PairResult::Ok(_)), "{result:?}");
-        assert_eq!(round, 0);
     }
 
     #[test]
@@ -973,7 +1098,7 @@ mod tests {
         let mut pairing = load(&tmp());
         assert!(!pairing.has_devices());
         let code = pairing.code().to_string();
-        assert!(matches!(pairing.try_pair(&code, Instant::now(), "Device", 1_000), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, A, Instant::now(), "Device", 1_000), PairResult::Ok(_)));
         assert!(pairing.has_devices());
         pairing.new_code().unwrap();
         assert!(!pairing.has_devices());
@@ -998,9 +1123,9 @@ mod tests {
         let code = pairing.code().to_string();
         let now = Instant::now();
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now, "Device", 1_000);
+            pairing.try_pair("xxxxxx", A, now, "Device", 1_000);
         }
-        let r = pairing.try_pair(&code, now + Duration::from_millis(800), "Device", 1_000);
+        let r = pairing.try_pair(&code, A, now + Duration::from_millis(800), "Device", 1_000);
         assert_eq!(r, PairResult::Locked { retry_after_secs: 60 });
     }
 
@@ -1010,9 +1135,9 @@ mod tests {
         let code = pairing.code().to_string();
         let now = Instant::now();
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now, "Device", 1_000);
+            pairing.try_pair("xxxxxx", A, now, "Device", 1_000);
         }
-        assert!(matches!(pairing.try_pair(&code, now + Duration::from_secs(60), "Device", 1_000), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, A, now + Duration::from_secs(60), "Device", 1_000), PairResult::Ok(_)));
     }
 
     #[test]
@@ -1021,17 +1146,17 @@ mod tests {
         let code = pairing.code().to_string();
         let mut now = Instant::now();
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now, "Device", 1_000);
+            pairing.try_pair("xxxxxx", A, now, "Device", 1_000);
         }
         now += Duration::from_secs(61);
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now, "Device", 1_000); // round 2: 120 s
+            pairing.try_pair("xxxxxx", A, now, "Device", 1_000); // round 2: 120 s
         }
         now += Duration::from_secs(121);
-        assert!(matches!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Ok(_)));
+        assert!(matches!(pairing.try_pair(&code, A, now, "Device", 1_000), PairResult::Ok(_)));
         for _ in 0..5 {
-            pairing.try_pair("xxxxxx", now, "Device", 1_000);
+            pairing.try_pair("xxxxxx", A, now, "Device", 1_000);
         }
-        assert_eq!(pairing.try_pair(&code, now, "Device", 1_000), PairResult::Locked { retry_after_secs: 60 });
+        assert_eq!(pairing.try_pair(&code, A, now, "Device", 1_000), PairResult::Locked { retry_after_secs: 60 });
     }
 }
