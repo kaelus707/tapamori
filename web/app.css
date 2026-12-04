@@ -440,7 +440,7 @@ body {
 .np { display: flex; flex-direction: column; align-items: center; max-width: 100%; min-width: 0; font-variant-numeric: tabular-nums; }
 .np-state, .np-title, .np-artist { display: none; }
 .np-none { margin-top: 2px; font-size: 12px; color: var(--muted); }
-.key.has-media .icon, .key.has-media .label, .key.has-media .np-none { display: none; }
+.key.has-media .icon, .key.has-media .icon-img, .key.has-media .label, .key.has-media .np-none { display: none; }
 .key.has-media .np-state { display: block; font-size: 15px; line-height: 1; color: var(--accent); }
 .key.has-media .np-title {
   display: -webkit-box;
@@ -516,6 +516,7 @@ body {
   transition: width var(--dur) ease-out; /* live and arrow-key changes glide; the finger is followed 1:1 */
 }
 .slider.is-down .fill { transition: none; }
+.slider .ink { display: none; padding: 0 24px; } /* ipad only, see below */
 .slider .fill::before {
   content: "";
   position: absolute;
@@ -699,21 +700,22 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="neon"] .tile > .face::after { opacity: 0; }
 :root[data-theme="neon"] .pages > button { border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .07); }
 :root[data-theme="neon"] .pages > button[aria-current="page"] { background: transparent; }
+:root[data-theme="neon"] .pages > button:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); } /* beats the hairline above */
 :root[data-theme="neon"] .pages > button[aria-current="page"]::before { box-shadow: 0 0 12px -2px var(--accent-default); }
 :root[data-theme="neon"] .pair-go { border-radius: 999px; background: var(--face); }
 :root[data-theme="neon"] .pair-go:active { box-shadow: 0 0 18px -3px var(--accent-default); }
 
 /* Design: ipad, own rules. Each key's icon sits on a square in its category color, or the button's own;
    the glyph is white, or near-black where that reads better (orange, green, a light own color: app.js sets ink-dark). */
-:root[data-theme="ipad"] .key[data-cat="media"] { --cat: var(--cat-media); }
-:root[data-theme="ipad"] .key[data-cat="app"] { --cat: var(--cat-app); }
+:root[data-theme="ipad"] .key[data-cat="media"] { --cat: var(--cat-media); --glyph-text: var(--ink-dark); }
+:root[data-theme="ipad"] .key[data-cat="app"] { --cat: var(--cat-app); --glyph-text: var(--ink-dark); }
 :root[data-theme="ipad"] .key[data-cat="key"] { --cat: var(--cat-key); --glyph: var(--ink-dark); }
 :root[data-theme="ipad"] .key[data-cat="system"] { --cat: var(--cat-system); }
 :root[data-theme="ipad"] .key[data-cat="tile"] { --cat: var(--cat-tile); --glyph: var(--ink-dark); }
-:root[data-theme="ipad"] .key[data-cat="plugin"] { --cat: var(--cat-plugin); }
+:root[data-theme="ipad"] .key[data-cat="plugin"] { --cat: var(--cat-plugin); --glyph-text: var(--ink-dark); }
 /* A button's own color picks its glyph by luminance (after the category rules, so it wins). */
-:root[data-theme="ipad"] .key.ink-light { --glyph: #fff; }
-:root[data-theme="ipad"] .key.ink-dark { --glyph: var(--ink-dark); }
+:root[data-theme="ipad"] .key.ink-light { --glyph: #fff; --glyph-text: #fff; }
+:root[data-theme="ipad"] .key.ink-dark { --glyph: var(--ink-dark); --glyph-text: var(--ink-dark); }
 :root[data-theme="ipad"] .key:not(.slider) .face > .icon:not(.icon-img) {
   flex: none;
   min-width: var(--icon, 40px);
@@ -726,16 +728,21 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   line-height: var(--icon, 40px);
   text-align: center;
 }
-:root[data-theme="ipad"] .key:not(.slider) .face > .icon.is-text { font-size: calc(var(--icon, 40px) * .4); }
+:root[data-theme="ipad"] .key:not(.slider) .face > .icon.is-text { font-size: calc(var(--icon, 40px) * .4); color: var(--glyph-text, var(--glyph, #fff)); } /* small text needs 4.5:1: dark on red, blue, purple too */
 :root[data-theme="ipad"] .key:not(.slider) .face > .icon.sym { width: var(--icon, 40px); padding: calc(var(--icon, 40px) * .2); }
 :root[data-theme="ipad"] .key.is-offline .icon { opacity: .45; }
 :root[data-theme="ipad"] .tile-value { color: var(--own, var(--text)); }
+/* An own color too close to the key: the value, gauge and slider fill fall back to the text color. */
+:root[data-theme="ipad"] .tile.own-dim .tile-value { color: var(--text); }
+:root[data-theme="ipad"] .key.own-dim .level-fill { background: var(--text); }
 :root[data-theme="ipad"] .slider .fill { border-right: 0; }
+:root[data-theme="ipad"] .slider.own-dim .fill { border-right: 2px solid var(--text); }
+:root[data-theme="ipad"] .slider .fill::before { opacity: var(--own-fill, var(--fill)); } /* app.js dims an own color until white reads 4.5:1 */
 :root[data-theme="ipad"] .slider .label { color: var(--text); } /* white on the solid fill */
-/* A light own color: the text over the fill turns near-black (app.js marks which parts the fill reaches). */
-:root[data-theme="ipad"] .slider.ink-dark.lbl-filled .label,
-:root[data-theme="ipad"] .slider.ink-dark.lbl-filled .icon,
-:root[data-theme="ipad"] .slider.ink-dark.pct-filled .pct { color: var(--ink-dark); }
+/* A light own color: the full-strength fill covers the white row, and a near-black copy inside it ends at the fill's edge. */
+:root[data-theme="ipad"] .slider.ink-dark .fill { z-index: 2; overflow: hidden; }
+:root[data-theme="ipad"] .slider.ink-dark .ink { display: flex; position: absolute; top: 0; bottom: 0; left: 0; align-items: center; color: var(--ink-dark); }
+:root[data-theme="ipad"] .slider .ink > * { color: inherit; }
 @media (hover: hover) { :root[data-theme="ipad"] .key:not(.tile):hover > .face { background: #242426; } }
 
 /* Design: control, own rules */
@@ -779,6 +786,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="ipad"] .pages > button[aria-current="page"]::before, :root[data-theme="control"] .pages > button[aria-current="page"]::before { opacity: 0; }
 :root[data-theme="ipad"] .pages > button[aria-current="page"] { background: rgba(255, 255, 255, .14); color: #fff; }
 :root[data-theme="control"] .pages > button[aria-current="page"] { background: rgba(255, 255, 255, .92); color: #111; }
+:root[data-theme="control"] .pages > button[aria-current="page"]:focus-visible { box-shadow: inset 0 0 0 2px var(--on-ink); } /* a white ring vanishes on the white pill */
 :root[data-theme="ipad"] .pair-go { border-radius: 999px; }
 
 @media (max-width: 600px) {
@@ -790,6 +798,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   /* No room for a third line: the idle face already says nothing plays; screen readers still hear it. */
   .np-none { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .slider > .face { padding: 0 16px; }
+  .slider .ink { padding: 0 16px; }
   .face > .level { left: 10px; right: 10px; bottom: 8px; }
   .face > .dot { top: 8px; right: 8px; width: 6px; height: 6px; }
   .pages > button { padding: 0 14px; }
