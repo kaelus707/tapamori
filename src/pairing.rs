@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
@@ -86,10 +86,12 @@ impl std::fmt::Debug for PairResult {
 pub struct Pairing {
     state: State,
     path: PathBuf,
-    /// Wrong-code state per peer address, at most `MAX_SOURCES` entries.
+    /// Wrong-code state per `source_key`, at most `MAX_SOURCES` entries.
     sources: HashMap<IpAddr, Source>,
-    /// Wrong codes from all peers since the code last changed.
-    misses: usize,
+    /// Global backoff: counted wrong codes since the global lock last engaged, its round and its end.
+    misses: u32,
+    round: u32,
+    locked_until: Option<Instant>,
     /// Socket ids per token, oldest first.
     live_sockets: HashMap<String, VecDeque<u64>>,
     next_socket: u64,
@@ -104,12 +106,14 @@ struct Source {
     round: u32,
     locked_until: Option<Instant>,
     last_seen: Instant,
+    /// Misses counted toward the global backoff since its last reset, at most `MAX_FAILURES`.
+    global_contrib: u32,
 }
 
 const MAX_FAILURES: u32 = 5;
 const MAX_SOURCES: usize = 256;
-/// Wrong codes from all peers before the code is rotated.
-const BUDGET: usize = 100;
+/// Counted wrong codes from all sources that engage the global lock and rotate the code.
+const GLOBAL_FAILURES: u32 = 10;
 /// A fifth live socket for one device closes its oldest one.
 pub const MAX_LIVE_PER_DEVICE: usize = 4;
 
@@ -123,6 +127,22 @@ const DEFAULT_LABEL: &str = "Device";
 fn secs_left(until: Instant, now: Instant) -> u64 {
     let rem = until.saturating_duration_since(now);
     rem.as_secs() + u64::from(rem.subsec_nanos() > 0)
+}
+
+/// 60 s doubling per round, capped at an hour.
+fn lock_secs(round: u32) -> u64 {
+    (60u64 << round.min(10)).min(3600)
+}
+
+/// The IPv4 address, or the /64 prefix of an IPv6 one; an IPv4-mapped address counts as IPv4.
+fn source_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (u128::MAX << 64))),
+        },
+        v4 => v4,
+    }
 }
 
 pub fn unix_now() -> u64 {
@@ -249,6 +269,8 @@ impl Pairing {
             path: path.to_path_buf(),
             sources: HashMap::new(),
             misses: 0,
+            round: 0,
+            locked_until: None,
             live_sockets: HashMap::new(),
             next_socket: 0,
             changes: watch::channel(0).0,
@@ -290,27 +312,41 @@ impl Pairing {
 
     /// A token is returned only after it has been saved.
     /// A persistence failure leaves the failed-code counters unchanged.
-    /// Wrong codes lock out their own source, and `BUDGET` of them from all sources rotate the code.
+    /// Wrong codes lock out their own source. Every `GLOBAL_FAILURES` of them, with at most
+    /// `MAX_FAILURES` counted per source, lock out everyone and rotate the code.
     pub fn try_pair(&mut self, code: &str, ip: IpAddr, now: Instant, label: &str, unix: u64) -> PairResult {
-        let wait = self.sources.get(&ip).and_then(|source| source.locked_until).map_or(0, |until| secs_left(until, now));
+        let key = source_key(ip);
+        let own = self.sources.get(&key).and_then(|source| source.locked_until);
+        let wait = self.locked_until.into_iter().chain(own).map(|until| secs_left(until, now)).max().unwrap_or(0);
         if wait > 0 {
             return PairResult::Locked { retry_after_secs: wait };
         }
         if !same_secret(code.as_bytes(), self.state.code.as_bytes()) {
-            self.misses = (self.misses + 1).min(BUDGET);
-            if let Some(source) = self.source(ip, now) {
+            // A source with no entry (the table is full of locked ones) always counts.
+            let mut counts = true;
+            if let Some(source) = self.source(key, now) {
                 source.last_seen = now;
                 source.failures += 1;
+                counts = source.global_contrib < MAX_FAILURES;
+                source.global_contrib += u32::from(counts);
                 if source.failures >= MAX_FAILURES {
-                    let secs = (60u64 << source.round.min(10)).min(3600);
+                    let secs = lock_secs(source.round);
                     source.locked_until = Some(now + Duration::from_secs(secs));
                     source.round += 1;
                     source.failures = 0;
                     logln!("[pair] {ip} is locked out for {secs} s after {MAX_FAILURES} wrong codes");
                 }
             }
-            if self.misses >= BUDGET {
-                self.rotate_code();
+            self.misses += u32::from(counts);
+            if self.misses >= GLOBAL_FAILURES {
+                let secs = lock_secs(self.round);
+                self.locked_until = Some(now + Duration::from_secs(secs));
+                self.round += 1;
+                self.misses = 0;
+                match self.rotate_code() {
+                    Ok(()) => logln!("[pair] too many wrong codes; pairing paused for {secs} s and the code was changed"),
+                    Err(error) => logln!("[pair] too many wrong codes; pairing paused for {secs} s, but the new code could not be saved: {error}"),
+                }
             }
             return PairResult::WrongCode;
         }
@@ -321,21 +357,22 @@ impl Pairing {
         if let Err(e) = self.save_changed(state, unix) {
             return PairResult::SaveFailed(e.to_string());
         }
-        self.sources.remove(&ip);
+        self.sources.remove(&key);
+        self.reset_global();
         PairResult::Ok(token)
     }
 
-    /// The entry for `ip`; a full table first drops its least recently seen unlocked entry,
+    /// The entry for `key`; a full table first drops its least recently seen unlocked entry,
     /// and None means every entry is locked.
-    fn source(&mut self, ip: IpAddr, now: Instant) -> Option<&mut Source> {
-        if !self.sources.contains_key(&ip) && self.sources.len() >= MAX_SOURCES {
+    fn source(&mut self, key: IpAddr, now: Instant) -> Option<&mut Source> {
+        if !self.sources.contains_key(&key) && self.sources.len() >= MAX_SOURCES {
             let oldest = self.sources.iter()
                 .filter(|(_, source)| source.locked_until.is_none_or(|until| until <= now))
                 .min_by_key(|(_, source)| source.last_seen)
                 .map(|(&ip, _)| ip)?;
             self.sources.remove(&oldest);
         }
-        Some(self.sources.entry(ip).or_insert(Source { failures: 0, round: 0, locked_until: None, last_seen: now }))
+        Some(self.sources.entry(key).or_insert(Source { failures: 0, round: 0, locked_until: None, last_seen: now, global_contrib: 0 }))
     }
 
     #[cfg(test)]
@@ -464,20 +501,23 @@ impl Pairing {
         Ok(())
     }
 
-    /// A new code with devices kept; a failed save keeps the old code and the counter, so the next miss retries.
-    fn rotate_code(&mut self) {
+    fn reset_global(&mut self) {
+        self.misses = 0;
+        self.round = 0;
+        self.locked_until = None;
+        for source in self.sources.values_mut() {
+            source.global_contrib = 0;
+        }
+    }
+
+    /// A new code with devices kept; the lockout state is left as it is, and a failed save keeps the old code.
+    /// The pairing watch is not signalled: its subscribers check live sockets, and none reads the code.
+    fn rotate_code(&mut self) -> std::io::Result<()> {
         let mut state = self.state.clone();
         while state.code == self.state.code {
             state.code = new_code_string();
         }
-        match self.save_changed(state, unix_now()) {
-            Ok(()) => {
-                self.misses = 0;
-                self.sources.clear();
-                logln!("[pair] code rotated after {BUDGET} wrong attempts");
-            }
-            Err(error) => logln!("[pair] could not save the rotated code: {error}"),
-        }
+        self.save_changed(state, unix_now())
     }
 
     pub fn new_code(&mut self) -> std::io::Result<()> {
@@ -487,7 +527,7 @@ impl Pairing {
         }
         self.save_changed(state, unix_now())?;
         self.sources.clear();
-        self.misses = 0;
+        self.reset_global();
         self.live_sockets.clear();
         self.changes.send_modify(|value| *value = value.wrapping_add(1));
         Ok(())
@@ -965,7 +1005,8 @@ mod tests {
         let mut pairing = load(&tmp());
         let code = pairing.code().to_string();
         let mut now = Instant::now();
-        // B's rounds start at 60 s again after A has escalated to the cap.
+        // B's rounds start at 60 s again after A has escalated to the cap. B's second round
+        // completes 5 + 5 global misses; that 60 s global lock ends before B's own.
         for ip in [A, B] {
             let mut wait = 60;
             for _ in 0..8 {
@@ -1009,7 +1050,7 @@ mod tests {
         let now = Instant::now();
         for n in 0..MAX_SOURCES as u32 {
             let last_seen = now + Duration::from_secs(n.into());
-            pairing.sources.insert(ip(n), Source { failures: 1, round: 0, locked_until: None, last_seen });
+            pairing.sources.insert(ip(n), Source { failures: 1, round: 0, locked_until: None, last_seen, global_contrib: 1 });
         }
         pairing.sources.get_mut(&ip(0)).unwrap().locked_until = Some(now + Duration::from_secs(3600));
         pairing.sources.get_mut(&ip(2)).unwrap().locked_until = Some(now + Duration::from_secs(60));
@@ -1037,61 +1078,136 @@ mod tests {
         assert_eq!(pairing.misses, misses + 1);
     }
 
-    /// 99 wrong codes from many sources: every source but the last is locked out.
-    fn miss_99_times(pairing: &mut Pairing, now: Instant) {
-        for n in 0..19 {
-            fail(pairing, ip(n), now, 5);
-        }
-        fail(pairing, ip(19), now, 4);
-        assert_eq!(pairing.misses, BUDGET - 1);
+    fn locked(retry_after_secs: u64) -> PairResult {
+        PairResult::Locked { retry_after_secs }
+    }
+
+    fn try_code(pairing: &mut Pairing, ip: IpAddr, now: Instant) -> PairResult {
+        let code = pairing.code().to_string();
+        pairing.try_pair(&code, ip, now, "Device", 1_000)
     }
 
     #[test]
-    fn hundred_misses_rotate_the_code_and_keep_devices() {
+    fn one_source_alone_never_triggers_the_global_lock() {
+        let mut pairing = load(&tmp());
+        let code = pairing.code().to_string();
+        let now = Instant::now();
+        fail(&mut pairing, A, now, 5);
+        for _ in 0..20 {
+            assert_eq!(pairing.try_pair("xxxxxx", A, now, "Device", 1_000), locked(60));
+        }
+        // 15 wrong codes, waiting out each lock: only the first 5 count globally.
+        fail(&mut pairing, A, now + Duration::from_secs(60), 5);
+        let last = now + Duration::from_secs(180);
+        fail(&mut pairing, A, last, 5);
+        assert_eq!(try_code(&mut pairing, A, last), locked(240));
+        assert_eq!(pairing.misses, 5);
+        assert_eq!(pairing.code(), code);
+        assert!(matches!(try_code(&mut pairing, B, last), PairResult::Ok(_)));
+    }
+
+    #[test]
+    fn ten_misses_lock_everyone_and_rotate_the_code() {
         let p = tmp();
         let mut pairing = load(&p);
         let token = pair_device(&mut pairing, "iPad", 1_000);
         let old = pairing.code().to_string();
         let now = Instant::now();
-        miss_99_times(&mut pairing, now);
-        assert_eq!(pairing.code(), old);
-        assert_eq!(pairing.try_pair(&old, ip(0), now, "Device", 1_000), PairResult::Locked { retry_after_secs: 60 });
+        fail(&mut pairing, A, now, 5);
+        fail(&mut pairing, B, now, 5);
 
-        fail(&mut pairing, ip(20), now, 1);
         let new = pairing.code().to_string();
         assert_ne!(new, old);
         assert_eq!(load(&p).code(), new);
-        assert_eq!(pairing.misses, 0);
-        assert!(pairing.sources.is_empty());
         assert!(pairing.is_paired(&token));
         assert!(load(&p).is_valid(&token));
-
-        assert_eq!(pairing.try_pair(&old, B, now, "Device", 1_000), PairResult::WrongCode);
-        assert!(matches!(pairing.try_pair(&new, B, now, "Device", 1_000), PairResult::Ok(_)));
-        // Per-source lockout still applies after a rotation.
-        fail(&mut pairing, A, now, 5);
-        assert_eq!(pairing.try_pair(&new, A, now, "Device", 1_000), PairResult::Locked { retry_after_secs: 60 });
+        assert_eq!(try_code(&mut pairing, ip(1), now + Duration::from_millis(500)), locked(60));
+        let after = now + Duration::from_secs(60);
+        assert_eq!(pairing.try_pair(&old, ip(1), after, "Device", 1_000), PairResult::WrongCode);
+        assert!(matches!(pairing.try_pair(&new, ip(1), after, "Device", 1_000), PairResult::Ok(_)));
     }
 
     #[test]
-    fn rotation_save_failure_keeps_old_code_and_retries() {
+    fn rotations_escalate() {
+        let mut pairing = load(&tmp());
+        let first = pairing.code().to_string();
+        let now = Instant::now();
+        fail(&mut pairing, ip(1), now, 5);
+        fail(&mut pairing, ip(2), now, 5);
+        let second = pairing.code().to_string();
+        let later = now + Duration::from_secs(60);
+        fail(&mut pairing, ip(3), later, 5);
+        fail(&mut pairing, ip(4), later, 5);
+        assert_eq!(try_code(&mut pairing, ip(5), later), locked(120));
+        assert!(pairing.code() != first && pairing.code() != second);
+    }
+
+    #[test]
+    fn source_lock_survives_a_rotation() {
+        let mut pairing = load(&tmp());
+        let now = Instant::now();
+        fail(&mut pairing, A, now, 5);
+        let old = pairing.code().to_string();
+        fail(&mut pairing, B, now, 5);
+        assert_ne!(pairing.code(), old);
+        assert_eq!(pairing.sources[&A].round, 1);
+        assert_eq!(pairing.sources[&B].round, 1);
+        // A's second round is 120 s; its misses no longer count globally.
+        let later = now + Duration::from_secs(60);
+        fail(&mut pairing, A, later, 5);
+        assert_eq!(try_code(&mut pairing, A, later), locked(120));
+        assert!(matches!(try_code(&mut pairing, ip(1), later), PairResult::Ok(_)));
+    }
+
+    #[test]
+    fn ipv6_sources_share_a_64_prefix_and_mapped_ipv4_is_ipv4() {
+        let mut pairing = load(&tmp());
+        let now = Instant::now();
+        let v6 = |s: &str| s.parse::<IpAddr>().unwrap();
+        fail(&mut pairing, v6("2001:db8::1"), now, 3);
+        fail(&mut pairing, v6("2001:db8::ffff:2"), now, 2);
+        assert_eq!(try_code(&mut pairing, v6("2001:db8::abcd"), now), locked(60));
+        fail(&mut pairing, A, now, 2);
+        fail(&mut pairing, v6("::ffff:192.168.1.10"), now, 2);
+        assert_eq!(pairing.sources.len(), 2);
+        assert_eq!(pairing.sources[&A].failures, 4);
+        assert!(matches!(try_code(&mut pairing, v6("2001:db8:0:1::1"), now), PairResult::Ok(_)));
+    }
+
+    #[test]
+    fn successful_pair_resets_the_global_state() {
+        let mut pairing = load(&tmp());
+        let now = Instant::now();
+        fail(&mut pairing, ip(1), now, 5);
+        fail(&mut pairing, ip(2), now, 4);
+        assert!(matches!(try_code(&mut pairing, ip(3), now), PairResult::Ok(_)));
+        let code = pairing.code().to_string();
+        fail(&mut pairing, ip(4), now, 5);
+        fail(&mut pairing, ip(5), now, 4);
+        assert_eq!(pairing.code(), code, "nine misses since the success");
+
+        let mut pairing = load(&tmp());
+        fail(&mut pairing, ip(1), now, 5);
+        fail(&mut pairing, ip(2), now, 5); // global round 1 done
+        let later = now + Duration::from_secs(60);
+        assert!(matches!(try_code(&mut pairing, ip(3), later), PairResult::Ok(_)));
+        // The success also lets ip(1) and ip(2) count again, and the global round starts over.
+        fail(&mut pairing, ip(1), later, 5);
+        fail(&mut pairing, ip(2), later, 5);
+        assert_eq!(try_code(&mut pairing, ip(6), later), locked(60));
+    }
+
+    #[test]
+    fn rotation_save_failure_keeps_the_old_code() {
         let p = tmp();
         let mut pairing = load(&p);
         let old = pairing.code().to_string();
         let now = Instant::now();
-        miss_99_times(&mut pairing, now);
         replace_with_directory(&p);
-
-        fail(&mut pairing, ip(20), now, 1);
-        fail(&mut pairing, ip(21), now, 1);
+        fail(&mut pairing, A, now, 5);
+        fail(&mut pairing, B, now, 5);
         assert_eq!(pairing.code(), old);
-        assert_eq!(pairing.misses, BUDGET);
-
-        std::fs::remove_dir(&p).unwrap();
-        fail(&mut pairing, ip(22), now, 1);
-        assert_ne!(pairing.code(), old);
-        assert_eq!(load(&p).code(), pairing.code());
-        assert_eq!(pairing.misses, 0);
+        assert_eq!(pairing.try_pair(&old, ip(1), now, "Device", 1_000), locked(60));
     }
 
     #[test]
@@ -1140,19 +1256,20 @@ mod tests {
     #[test]
     fn new_code_clears_lockout() {
         let mut pairing = load(&tmp());
-        let code = pairing.code().to_string();
         let now = Instant::now();
-        for n in 0..19 {
-            fail(&mut pairing, ip(n), now, MAX_FAILURES as usize);
-        }
-        assert_eq!(pairing.try_pair(&code, ip(0), now, "Device", 1_000), PairResult::Locked { retry_after_secs: 60 });
+        fail(&mut pairing, A, now, 5);
+        fail(&mut pairing, B, now, 5);
+        assert_eq!(try_code(&mut pairing, ip(1), now), locked(60));
 
         pairing.new_code().unwrap();
         assert!(pairing.sources.is_empty());
         assert_eq!(pairing.misses, 0);
-        let code = pairing.code().to_string();
-        let result = pairing.try_pair(&code, ip(0), now, "Device", 1_000);
+        let result = try_code(&mut pairing, A, now);
         assert!(matches!(result, PairResult::Ok(_)), "{result:?}");
+        // The global round restarted: the next lock is 60 s again.
+        fail(&mut pairing, ip(2), now, 5);
+        fail(&mut pairing, ip(3), now, 5);
+        assert_eq!(try_code(&mut pairing, ip(4), now), locked(60));
     }
 
     #[test]
