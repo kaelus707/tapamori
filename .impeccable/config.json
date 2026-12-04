@@ -29,6 +29,33 @@
         ],
         "createdAt": "2026-12-04T08:35:15.303Z",
         "reason": "controller (Claude): throwaway brainstorm mockups; direction B shows a neon look on purpose so the user can compare it"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "docs/superpowers/specs/assets/v0.10-mockups/**"
+        ],
+        "createdAt": "2026-12-04T09:50:02.367Z",
+        "reason": "user confirmed: picked the neon glass mockup (B); archived design mockups for v0.10"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "web/index.html"
+        ],
+        "createdAt": "2026-12-04T09:50:07.316Z",
+        "reason": "controller (Claude): flagged #0a84ff is a zero-blur 2px focus ring (box-shadow ring per raunofreiberg/interfaces); remaining glows belong to the neon theme the user chose (edge-only, per v0.10 spec)"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "web/editor.html"
+        ],
+        "createdAt": "2026-12-04T10:29:30.449Z",
+        "reason": "controller (Claude): flagged #7fb4ff is the zero-blur 1px focus ring on inputs (matte accent); the only blurred glows are scoped to the neon theme the user chose (edge-only per v0.10 spec)"
       }
     ]
   }
