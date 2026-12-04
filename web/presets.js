@@ -53,6 +53,9 @@ var TapamoriPresets = (function () {
     return null;
   }
 
+  // The server (keys.rs, actions.rs) presses keys in written order and rejects a key named twice. Modifiers are all
+  // held before the main key either way, so their order among themselves is free; a modifier after the main key
+  // (c+ctrl) or a repeated one (ctrl+control+c) is no preset.
   function normKeys(keys) {
     if (typeof keys !== 'string') return null;
 
@@ -64,6 +67,7 @@ var TapamoriPresets = (function () {
       if (!part) return null;
       if (Object.prototype.hasOwnProperty.call(aliases, part)) part = aliases[part];
       if (modifiers.indexOf(part) !== -1) {
+        if (main !== null || held.indexOf(part) !== -1) return null;
         held.push(part);
       } else {
         if (main !== null) return null;

@@ -19,7 +19,10 @@ test('normKeys', () => {
   assert.equal(normKeys('shift+win+s'), 'shift+win+s');
   assert.equal(normKeys('super+shift+s'), 'shift+win+s');
   assert.equal(normKeys('super+alt+SHIFT+Control+return'), 'ctrl+shift+alt+win+enter');
-  assert.equal(normKeys('ctrl+control+escape'), 'ctrl+esc');
+  assert.equal(normKeys('Control+escape'), 'ctrl+esc');
+  assert.equal(normKeys('ctrl+control+escape'), null);
+  assert.equal(normKeys('win+super+s'), null);
+  assert.equal(normKeys('s+win'), null);
   assert.equal(normKeys('del'), 'delete');
   assert.equal(normKeys('ctrl+c+v'), null);
   assert.equal(normKeys('ctrl+shift'), null);
@@ -39,6 +42,13 @@ test('match', () => {
   assert.equal(match({ action: 'hotkey', keys: 'shift+win+s' }), 'screenshot');
   assert.equal(match({ action: 'hotkey', keys: 'Win + Shift + S' }), 'screenshot');
   assert.equal(match({ action: 'hotkey', keys: 'ctrl+c+v' }), null);
+  // Keys go down in written order: the main key must come last, the modifiers may come in any order.
+  assert.equal(match({ action: 'hotkey', keys: 'c+ctrl' }), null);
+  assert.equal(match({ action: 'hotkey', keys: 'shift+s+win' }), null);
+  assert.equal(match({ action: 'hotkey', keys: 'Control+C' }), 'copy');
+  // The server rejects a key named twice, aliases included.
+  assert.equal(match({ action: 'hotkey', keys: 'ctrl+control+c' }), null);
+  assert.equal(match({ action: 'hotkey', keys: 'ctrl+ctrl+c' }), null);
   assert.equal(match({ action: 'mute' }), 'mute');
   assert.equal(match({ action: 'volume', target: 'unused' }), 'volume-slider');
   assert.equal(match({ action: 'lock', symbol: 'star' }), 'lock-pc');
