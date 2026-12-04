@@ -24,6 +24,8 @@ const TARGET_FIELD = {
   obs_scene: ["Scene", "Scene name in OBS"],
   obs_mute: ["Audio source", "Audio source name in OBS"],
 };
+// Steps have no presets, so "Own …" would read oddly there.
+const STEP_NAMES = { launch: "Launch a program, file or URL", hotkey: "Hotkey" };
 const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"];
 // ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
 const CAT = {
@@ -807,8 +809,12 @@ function renderForm() {
   $("f-nocolor").checked = !k.color;
   // Without a color the picker starts from the design's default accent (a #rrggbb token in every design).
   setVal($("f-color"), k.color ? fullHex(k.color.toLowerCase()) : fullHex(getComputedStyle(document.documentElement).getPropertyValue("--accent-default").trim().toLowerCase()));
-  $("f-action").value = k.action;
-  const fields = ACTIONS[k.action] || [];
+  // A matching preset shows by name; the stored keys or target are never rewritten by the match.
+  const preset = TapamoriPresets.match(k);
+  $("f-action").value = preset ? "preset:" + preset : k.action;
+  $("f-does").textContent = TapamoriPresets.describe(k);
+  // A preset hides what it fills in; "Own …" shows the fields as before.
+  const fields = preset ? [] : ACTIONS[k.action] || [];
   document.querySelectorAll("#form [data-field]").forEach((row) => { row.hidden = !fields.includes(row.dataset.field); });
   const [targetName, targetHint] = TARGET_FIELD[k.action] || TARGET_FIELD.launch;
   $("f-target-name").textContent = targetName;
@@ -873,7 +879,7 @@ function stepRow(k, s, i) {
   for (const a of STEP_ACTIONS.concat("wait")) {
     const o = document.createElement("option");
     o.value = a;
-    o.textContent = a === "wait" ? "Wait" : labels[a];
+    o.textContent = a === "wait" ? "Wait" : STEP_NAMES[a] || labels[a];
     sel.append(o);
   }
   sel.value = s.wait !== undefined ? "wait" : s.action;
@@ -1345,6 +1351,13 @@ function wire() {
     button().color = e.target.checked ? null : $("f-color").value;
     changed();
   });
+  // Presets first, one group each, above the "Custom" actions from the page.
+  for (const g of TapamoriPresets.GROUPS) {
+    const og = document.createElement("optgroup");
+    og.label = g.name;
+    for (const p of g.presets) og.append(new Option(p.name, "preset:" + p.id));
+    $("f-action").insertBefore(og, $("f-custom"));
+  }
   $("f-action").addEventListener("change", async (e) => {
     const k = button(), next = e.target.value;
     const n = k.steps ? k.steps.length : 0;
@@ -1352,8 +1365,13 @@ function wire() {
       e.target.value = "multi";
       return;
     }
-    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null });
     linkOf.delete(k);
+    if (next.startsWith("preset:")) {
+      TapamoriPresets.apply(k, next.slice(7), TapamoriPresets.match(k));
+      changed();
+      return;
+    }
+    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null });
     changed();
   });
   $("f-stat").addEventListener("change", (e) => { button().stat = e.target.value; changed(); });

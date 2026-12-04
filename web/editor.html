@@ -80,9 +80,10 @@
         <label class="check"><input id="f-nocolor" type="checkbox"> None</label>
       </fieldset>
       <label class="field">Action
-        <select id="f-action">
-          <option value="launch">Launch a program, file or URL</option>
-          <option value="hotkey">Hotkey</option>
+        <select id="f-action" aria-describedby="f-does">
+          <optgroup label="Custom" id="f-custom">
+          <option value="launch">Own program, file or link…</option>
+          <option value="hotkey">Own key combination…</option>
           <option value="text">Type text</option>
           <option value="url">Open a link</option>
           <option value="multi">Macro: several steps</option>
@@ -102,8 +103,10 @@
           <option value="obs_stream">OBS: start or stop streaming</option>
           <option value="obs_mute">OBS: mute or unmute a source</option>
           <option value="adguard_protection">AdGuard Home: protection on or off</option>
+          </optgroup>
         </select>
       </label>
+      <p class="hint" id="f-does" aria-live="polite"></p>
       <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
       <label class="field" data-field="args">Arguments <input id="f-args" type="text" autocomplete="off" spellcheck="false"></label>
       <label class="field" data-field="keys">Keys <input id="f-keys" type="text" autocomplete="off" spellcheck="false" placeholder="ctrl+shift+m"></label>
@@ -205,6 +208,7 @@
   <p class="empty" id="tiles-empty" hidden>No images yet. Add one with Upload… in the form.</p>
 </dialog>
 
+<script src="/presets.js"></script>
 <script src="/editor.js"></script>
 </body>
 </html>
