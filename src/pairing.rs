@@ -1,7 +1,7 @@
 //! Pairing code, device tokens, brute-force lockout and the state file.
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -88,13 +88,22 @@ pub struct Pairing {
     failures: u32,
     round: u32,
     locked_until: Option<Instant>,
-    live_sockets: HashMap<String, u32>,
+    /// Socket ids per token, oldest first.
+    live_sockets: HashMap<String, VecDeque<u64>>,
+    next_socket: u64,
     changes: watch::Sender<u64>,
     last_flush: Option<u64>,
     last_seen_dirty: bool,
 }
 
 const MAX_FAILURES: u32 = 5;
+/// A fifth live socket for one device closes its oldest one.
+pub const MAX_LIVE_PER_DEVICE: usize = 4;
+
+/// Constant time for equal lengths; the length itself is not secret.
+pub fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
 const DEFAULT_LABEL: &str = "Device";
 
 pub fn unix_now() -> u64 {
@@ -223,6 +232,7 @@ impl Pairing {
             round: 0,
             locked_until: None,
             live_sockets: HashMap::new(),
+            next_socket: 0,
             changes: watch::channel(0).0,
             last_flush: None,
             last_seen_dirty: false,
@@ -271,7 +281,7 @@ impl Pairing {
             }
             self.locked_until = None;
         }
-        if code != self.state.code {
+        if !same_secret(code.as_bytes(), self.state.code.as_bytes()) {
             self.failures += 1;
             if self.failures >= MAX_FAILURES {
                 let secs = (60u64 << self.round.min(10)).min(3600);
@@ -303,7 +313,7 @@ impl Pairing {
     }
 
     pub fn seen(&mut self, token: &str, unix: u64) -> bool {
-        let Some(device) = self.state.devices.iter_mut().find(|device| device.token == token) else {
+        let Some(device) = self.state.devices.iter_mut().find(|device| same_secret(device.token.as_bytes(), token.as_bytes())) else {
             return false;
         };
         if device.last_seen != Some(unix) {
@@ -320,19 +330,32 @@ impl Pairing {
         true
     }
 
-    pub fn connected(&mut self, token: &str, unix: u64) {
+    /// A new live socket id; over the cap the oldest id is dropped and subscribers are woken to close it.
+    pub fn connected(&mut self, token: &str, unix: u64) -> Option<u64> {
+        if !self.seen(token, unix) {
+            return None;
+        }
+        let id = self.next_socket;
+        self.next_socket += 1;
+        let ids = self.live_sockets.entry(token.to_owned()).or_default();
+        ids.push_back(id);
+        if ids.len() > MAX_LIVE_PER_DEVICE {
+            ids.pop_front();
+            self.changes.send_modify(|value| *value = value.wrapping_add(1));
+        }
+        Some(id)
+    }
+
+    pub fn disconnected(&mut self, token: &str, id: u64, unix: u64) {
         if self.seen(token, unix) {
-            let count = self.live_sockets.entry(token.to_owned()).or_default();
-            *count = count.saturating_add(1);
+            if let Some(ids) = self.live_sockets.get_mut(token) {
+                ids.retain(|&live| live != id);
+            }
         }
     }
 
-    pub fn disconnected(&mut self, token: &str, unix: u64) {
-        if self.seen(token, unix) {
-            if let Some(count) = self.live_sockets.get_mut(token) {
-                *count = count.saturating_sub(1);
-            }
-        }
+    pub fn live_ok(&self, token: &str, id: u64) -> bool {
+        self.live_sockets.get(token).is_some_and(|ids| ids.contains(&id))
     }
 
     pub fn devices(&self) -> Vec<DeviceView> {
@@ -341,7 +364,7 @@ impl Pairing {
             label: device.label.clone(),
             paired_at: device.paired_at,
             last_seen: device.last_seen,
-            online: self.live_sockets.get(&device.token).is_some_and(|&count| count > 0),
+            online: self.live_sockets.get(&device.token).is_some_and(|ids| !ids.is_empty()),
         }).collect();
         devices.sort_by_key(|device| Reverse(device.last_seen));
         devices
@@ -680,26 +703,43 @@ mod tests {
     }
 
     #[test]
-    fn online_counts_sockets() {
+    fn same_secret_rules() {
+        assert!(same_secret(b"482913", b"482913"));
+        assert!(!same_secret(b"482913", b"482914"));
+        assert!(!same_secret(b"482913", b"48291"));
+        assert!(same_secret(b"", b""));
+    }
+
+    #[test]
+    fn live_sockets_capped_at_four() {
         let p = tmp();
         let mut pairing = load(&p);
         let token = pair_device(&mut pairing, "iPad", 1_000);
+        let mut receiver = pairing.subscribe();
+        receiver.mark_unchanged();
 
-        pairing.connected(&token, 1_100);
-        pairing.connected(&token, 1_200);
-        pairing.disconnected(&token, 1_250);
+        let ids: Vec<u64> = (0..5).map(|i| pairing.connected(&token, 1_100 + i).unwrap()).collect();
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 5);
+        assert!(!pairing.live_ok(&token, ids[0]));
+        assert!(ids[1..].iter().all(|&id| pairing.live_ok(&token, id)));
+        assert!(receiver.has_changed().unwrap());
         assert!(pairing.devices()[0].online);
         assert!(!load(&p).devices()[0].online);
-        pairing.disconnected(&token, 1_600);
-        assert!(!pairing.devices()[0].online);
-        assert_eq!(load(&p).devices()[0].last_seen, Some(1_600));
-        pairing.disconnected(&token, 1_700);
+
+        pairing.disconnected(&token, ids[0], 1_200);
+        assert!(ids[1..].iter().all(|&id| pairing.live_ok(&token, id)));
+        assert!(pairing.devices()[0].online);
+        for &id in &ids[1..4] {
+            pairing.disconnected(&token, id, 1_300);
+            assert!(pairing.devices()[0].online);
+        }
+        pairing.disconnected(&token, ids[4], 1_700);
         assert!(!pairing.devices()[0].online);
         assert_eq!(pairing.devices()[0].last_seen, Some(1_700));
-        pairing.connected("unknown", 3_000);
-        pairing.disconnected("unknown", 3_001);
+
+        assert_eq!(pairing.connected("unknown", 3_000), None);
+        pairing.disconnected("unknown", 0, 3_001);
         assert_eq!(pairing.devices().len(), 1);
-        assert_eq!(load(&p).devices()[0].last_seen, Some(1_600));
     }
 
     #[test]

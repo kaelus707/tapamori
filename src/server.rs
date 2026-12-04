@@ -5,7 +5,7 @@ use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
 use crate::obs::{self, ObsCommand, ObsError};
-use crate::pairing::{self, Change, PairResult, Pairing};
+use crate::pairing::{self, same_secret, Change, PairResult, Pairing};
 use axum::{
     body::Bytes,
     extract::{
@@ -550,8 +550,10 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
     let Some(token) = token.filter(|t| token_ok(&st, t)) else {
         return not_paired(socket).await;
     };
-    st.pairing.lock().unwrap().connected(&token, pairing::unix_now());
-    let _online = Online { st: st.clone(), token: token.clone() };
+    let Some(id) = st.pairing.lock().unwrap().connected(&token, pairing::unix_now()) else {
+        return not_paired(socket).await;
+    };
+    let _online = Online { st: st.clone(), token: token.clone(), id };
     // Before the first check in the loop, so an unpair right after auth still wakes it.
     let mut paired = st.pairing.lock().unwrap().subscribe();
     let mut paired_alive = true;
@@ -566,6 +568,11 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
     loop {
         if !token_ok(&st, &token) {
             return not_paired(socket).await;
+        }
+        if !st.pairing.lock().unwrap().live_ok(&token, id) {
+            let close = CloseFrame { code: 4002, reason: "Too many connections".into() };
+            send_bounded(&mut socket, Message::Close(Some(close))).await;
+            return;
         }
         if send_state {
             let state = live.borrow_and_update().clone();
@@ -611,12 +618,13 @@ async fn live_socket(st: Shared, mut socket: WebSocket) {
 struct Online {
     st: Shared,
     token: String,
+    id: u64,
 }
 
 impl Drop for Online {
     fn drop(&mut self) {
         if let Ok(mut p) = self.st.pairing.lock() {
-            p.disconnected(&self.token, pairing::unix_now());
+            p.disconnected(&self.token, self.id, pairing::unix_now());
         }
     }
 }
@@ -709,11 +717,6 @@ fn connect_info(urls: &[String], code: &str) -> serde_json::Value {
     json!({ "code": code, "urls": urls, "qr": qr, "version": env!("CARGO_PKG_VERSION") })
 }
 
-/// Constant time for equal lengths; the length itself is not secret.
-fn same_secret(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 /// Editor page: only for this PC, never cached, never framed. It never carries the secret;
 /// loopback means this machine, not this user, so the tray hands it over in the URL fragment.
 async fn edit_page(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
@@ -784,6 +787,9 @@ fn without_line(e: &str) -> &str {
 async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>, JsonRejection>) -> Response {
     let req = match body {
         Ok(Json(req)) => req,
+        Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return err(StatusCode::PAYLOAD_TOO_LARGE, "The configuration can be at most 1 MB")
+        }
         Err(e) => return err(StatusCode::BAD_REQUEST, &e.body_text()),
     };
     let mut edit = req.config;
@@ -948,7 +954,7 @@ async fn editor_unpair_device(State(st): State<Shared>, UrlPath(id): UrlPath<Str
 
 pub fn router(state: Arc<AppState>) -> Router {
     let editor_api = Router::new()
-        .route("/config", get(editor_get_config).put(editor_put_config))
+        .route("/config", get(editor_get_config).put(editor_put_config).layer(DefaultBodyLimit::max(1_048_576)))
         .route("/images", get(editor_list_images))
         .route("/image", post(editor_upload_image).layer(DefaultBodyLimit::max(MAX_IMAGE_BYTES)))
         .route("/image/{name}", get(editor_get_image).delete(editor_delete_image))
@@ -970,9 +976,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
         .route("/edit", get(edit_page))
         .nest("/api/editor", editor_api)
-        .route("/api/pair", post(pair))
+        .route("/api/pair", post(pair).layer(DefaultBodyLimit::max(4096)))
         .route("/api/deck", get(get_deck))
-        .route("/api/press", post(press))
+        .route("/api/press", post(press).layer(DefaultBodyLimit::max(4096)))
         .route("/api/image/{name}", get(get_image))
         .route("/connect", get(connect))
         .route("/api/live", get(live))
@@ -2314,7 +2320,7 @@ mod tests {
             (json!({}), "Device"),
             (json!({ "device": 5, "standalone": "yes" }), "Device"),
             (json!({ "device": "<b>iPad</b>" }), "Device"),
-            (json!({ "device": "x".repeat(10_000) }), "Device"),
+            (json!({ "device": "x".repeat(4_000) }), "Device"),
         ] {
             let f = fx();
             pair_as(&f, extra.clone()).await;
@@ -2363,6 +2369,81 @@ mod tests {
             assert!(Instant::now() < deadline, "still online 1 s after closing");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn fifth_live_socket_closes_the_oldest() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut sockets = Vec::new();
+        for _ in 0..5 {
+            let mut ws = live_connect(addr, Some(&t)).await;
+            live_json(next_msg(&mut ws).await);
+            sockets.push(ws);
+        }
+        let first = tokio::time::timeout(Duration::from_secs(1), sockets[0].next()).await.expect("no close within 1 s");
+        match first.expect("stream ended").expect("ws error") {
+            WsMsg::Close(Some(frame)) => {
+                assert_eq!(u16::from(frame.code), 4002);
+                assert_eq!(frame.reason.as_str(), "Too many connections");
+            }
+            other => panic!("expected close 4002, got {other:?}"),
+        }
+        f.live_tx.send(crate::audio::LiveState { volume: Some(11), ..Default::default() }).unwrap();
+        for ws in &mut sockets[1..] {
+            assert_eq!(live_json(next_msg(ws).await)["volume"], 11);
+        }
+        assert_eq!(list_devices(&f).await.0[0]["online"], true);
+    }
+
+    /// `head` padded with spaces to exactly `len` bytes of valid JSON (whitespace before the closing brace).
+    fn padded(head: &str, len: usize) -> String {
+        let body = head.strip_suffix('}').unwrap();
+        format!("{body}{}}}", " ".repeat(len - body.len() - 1))
+    }
+
+    #[tokio::test]
+    async fn body_limits() {
+        let f = fx();
+        let code = f.state.pairing.lock().unwrap().code().to_owned();
+        let pair_body = padded(&json!({ "code": code, "device": "iPad" }).to_string(), 4097);
+        let (s, _, _) = call(&f, "POST", "/api/pair", None, Some(&pair_body)).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(!f.state.pairing.lock().unwrap().has_devices());
+
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, _, _) = press_with_revision(&f, Some(&t), &padded(r#"{"id":0}"#, 4097), &rev).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(f.calls.lock().unwrap().is_empty());
+        let (s, _, _) = press_with_revision(&f, Some(&t), &padded(r#"{"id":0}"#, 4096), &rev).await;
+        assert_eq!(s, StatusCode::OK);
+
+        let before = std::fs::read(&f.cfg).unwrap();
+        let got = get_config(&f).await;
+        let mut config = got["config"].clone();
+        config["pages"][0]["name"] = json!("Renamed");
+        let save = padded(&json!({ "rev": got["rev"], "config": config }).to_string(), 1_048_577);
+        let (s, v, _, text) = send(&f, LOCAL, editor_req(&f, "PUT", "/api/editor/config", Some(&save))).await;
+        assert_eq!((s, v), (StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": "The configuration can be at most 1 MB" })));
+        assert_eq!(text, r#"{"error":"The configuration can be at most 1 MB"}"#);
+        assert_eq!(std::fs::read(&f.cfg).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn big_valid_config_still_saves() {
+        let f = fx();
+        let got = get_config(&f).await;
+        let mut config = got["config"].clone();
+        let text = "ü".repeat(config::MAX_TEXT_CHARS);
+        let buttons: Vec<Value> = (0..40).map(|i| json!({ "label": format!("T{i}"), "action": "text", "text": text })).collect();
+        config["pages"] = (1..=20).map(|n| json!({ "name": format!("P{n}"), "buttons": buttons })).collect();
+        let save = json!({ "rev": got["rev"], "config": config }).to_string();
+        assert!((800_000..=1_048_576).contains(&save.len()), "{} bytes", save.len());
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "PUT", "/api/editor/config", Some(&save))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(f.state.deck.lock().unwrap().pages.len(), 20);
     }
 
     #[tokio::test]
