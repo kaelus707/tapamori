@@ -11,6 +11,24 @@
         ],
         "createdAt": "2026-12-03T13:01:21.993Z",
         "reason": "controller (Claude): dot sits only on the 'PC offline – reconnecting…' overlay and signals real ongoing reconnect attempts; reduced-motion disables it"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "web/connect.html"
+        ],
+        "createdAt": "2026-12-04T08:31:49.062Z",
+        "reason": "controller (Claude): QR img src is set by script once /api/info returns; its container stays hidden until then"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          ".superpowers/brainstorm/**"
+        ],
+        "createdAt": "2026-12-04T08:35:15.303Z",
+        "reason": "controller (Claude): throwaway brainstorm mockups; direction B shows a neon look on purpose so the user can compare it"
       }
     ]
   }
