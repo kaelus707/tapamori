@@ -725,10 +725,10 @@ function renderForm() {
   pick.textContent = "";
   const none = document.createElement("option");
   none.value = "";
-  none.textContent = k.target ? "Missing page: " + k.target : "Choose a page";
-  pick.append(none);
   let linked = cfg.pages.indexOf(linkOf.get(k));
   if (linked < 0 && k.target) linked = cfg.pages.findIndex((pg) => sameName(pg.name, k.target));
+  none.textContent = linked < 0 && k.target ? "Missing page: " + k.target : "Choose a page";
+  pick.append(none);
   cfg.pages.forEach((pg, i) => {
     const o = document.createElement("option");
     o.value = String(i);
