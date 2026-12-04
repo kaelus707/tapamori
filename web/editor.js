@@ -39,7 +39,6 @@ const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
 const chars = (s) => [...s.replace(/\r\n/g, "\n")].length;
 const REPEAT_DEFAULT = ["volume_up", "volume_down"];
 const MAX_PAGES = 20;
-const NEW_LABEL = "New button";
 const MAX_IMAGE = 1048576;
 const IMAGE_TOO_BIG = "Use an image of at most 1 MB"; // the server's 413 text
 const DRAG_PX = 6;
@@ -60,6 +59,11 @@ let loading = false; // a reload is pending; the editor is inert so no edit can 
 // Page key -> the page object it opens. Renames follow this binding, never the name, so a
 // name that collides with another page for a moment cannot capture that page's links.
 let linkOf = new WeakMap();
+// Keys added with "+ Button" whose default label nobody has typed over; kept off the key so it never reaches the file.
+const freshLabel = new WeakSet();
+// The key the form shows and the preset chosen for it when it was opened or picked in the menu.
+// Matching only then, not per keystroke, keeps "Own …" open while its field is being typed into.
+let formOf = null, formPreset = null;
 // An integration section switched off in the dialog, so switching it back on restores it.
 let stash = {};
 let edits = 0; // counts changes, so an edit made while a save is in flight stays unsaved
@@ -687,7 +691,9 @@ function renderGrid() {
   add.className = "key add-key";
   add.textContent = "+ Button";
   add.onclick = () => {
-    pg.buttons.push({ label: NEW_LABEL, action: "launch" });
+    const k = { label: "New button", action: "launch" };
+    freshLabel.add(k);
+    pg.buttons.push(k);
     sel.b = pg.buttons.length - 1;
     changed();
     $("f-label").focus();
@@ -789,6 +795,7 @@ function renderForm() {
   const k = button();
   $("form").hidden = !k;
   $("form-empty").hidden = !!k || !cfg;
+  if (k !== formOf) { formOf = k; formPreset = k && TapamoriPresets.match(k); }
   if (!k) return;
   setVal($("f-label"), k.label);
   setVal($("f-icon"), k.icon || "");
@@ -811,7 +818,7 @@ function renderForm() {
   // Without a color the picker starts from the design's default accent (a #rrggbb token in every design).
   setVal($("f-color"), k.color ? fullHex(k.color.toLowerCase()) : fullHex(getComputedStyle(document.documentElement).getPropertyValue("--accent-default").trim().toLowerCase()));
   // A matching preset shows by name; the stored keys or target are never rewritten by the match.
-  const preset = TapamoriPresets.match(k);
+  const preset = formPreset;
   $("f-action").value = preset ? "preset:" + preset : k.action;
   $("f-does").textContent = TapamoriPresets.describe(k);
   // A preset hides what it fills in; "Own …" shows the fields as before.
@@ -1329,6 +1336,7 @@ function wire() {
 
   // Button form: an empty text field is null, except the required label.
   const text = (id, field) => $(id).addEventListener("input", (e) => {
+    if (field === "label") freshLabel.delete(button());
     button()[field] = field === "label" || e.target.value !== "" ? e.target.value : null;
     changed();
   });
@@ -1368,12 +1376,14 @@ function wire() {
     }
     linkOf.delete(k);
     if (next.startsWith("preset:")) {
-      if (k.label === NEW_LABEL) k.label = ""; // the untouched default counts as empty, so the preset names the key
-      TapamoriPresets.apply(k, next.slice(7), TapamoriPresets.match(k));
+      if (freshLabel.has(k)) k.label = ""; // the untouched default counts as empty, so the preset names the key
+      TapamoriPresets.apply(k, next.slice(7), formPreset);
+      formPreset = next.slice(7);
       changed();
       return;
     }
     Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null });
+    formPreset = null;
     changed();
   });
   $("f-stat").addEventListener("change", (e) => { button().stat = e.target.value; changed(); });
