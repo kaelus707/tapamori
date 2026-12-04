@@ -60,7 +60,7 @@ let loading = false; // a reload is pending; the editor is inert so no edit can 
 // name that collides with another page for a moment cannot capture that page's links.
 let linkOf = new WeakMap();
 // Keys added with "+ Button" whose default label is still untouched and unsaved; kept off the key so it never
-// reaches the file. A key leaves it for good on its first label edit or preset pick, and all leave on save or reload.
+// reaches the file. A key leaves it for good on its first label edit or preset pick, once saved, or on reload.
 let freshLabel = new WeakSet();
 // The key the form shows and the preset chosen for it when it was opened or picked in the menu.
 // Matching only then, not per keystroke, keeps "Own …" open while its field is being typed into.
@@ -322,11 +322,12 @@ async function save() {
   }
   const sent = edits;
   const secrets = sentSecrets();
+  const sentKeys = cfg.pages.flatMap((pg) => pg.buttons); // the keys this PUT carries
   const { status, data } = await api("PUT", "/api/editor/config", { rev, config: cfg });
   saving = false;
   if (status === 200) {
     rev = data.rev;
-    freshLabel = new WeakSet(); // a saved "New button" is the user's label now
+    sentKeys.forEach((k) => freshLabel.delete(k)); // a saved "New button" is the user's label now
     dirty = edits !== sent;
     settleSecrets(secrets);
     // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
