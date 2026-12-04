@@ -106,7 +106,7 @@
   --ask: #0d1620;
   --scrim: rgba(7, 10, 16, .86);
   --line: #223041;
-  --line-hover: #34485f;
+  --line-hover: #7a90a8;
   --text: #e6f6ff;
   --muted: #8a97a6;
   --label: #c3d0dc;
@@ -117,7 +117,7 @@
   --primary-bg: var(--face);
   --cur-bg: transparent;
   --field: rgba(0, 0, 0, .35);
-  --field-line: rgba(255, 255, 255, .1);
+  --field-line: #5f7389;          /* 3:1 on the panel */
   --edge-rest: 0;
   --edge-hover: .45;
   --wash-sel: 0;
@@ -137,7 +137,7 @@
   --ask: #1c1c1e;
   --scrim: rgba(0, 0, 0, .8);
   --line: #38383a;
-  --line-hover: #545458;
+  --line-hover: #8e8e93;
   --text: #fff;
   --muted: rgba(235, 235, 245, .6);
   --label: rgba(235, 235, 245, .85);
@@ -155,7 +155,7 @@
   --cur-ink: #fff;
   --cur-line: transparent;
   --field: #2c2c2e;
-  --field-line: transparent;
+  --field-line: #7c7c80;          /* 4:1 on the #1c1c1e group: the field's edge, not only its fill */
   --edge-rest: 0;
   --edge-hover: 0;
   --sel-w: 2px;
@@ -191,7 +191,7 @@
   --ask: #24222f;
   --scrim: rgba(11, 11, 18, .8);
   --line: rgba(255, 255, 255, .22);
-  --line-hover: rgba(255, 255, 255, .4);
+  --line-hover: rgba(255, 255, 255, .65);
   --text: #fff;
   --muted: rgba(255, 255, 255, .7);
   --label: rgba(255, 255, 255, .85);
@@ -208,7 +208,7 @@
   --cur-ink: #111;
   --cur-line: transparent;
   --field: rgba(255, 255, 255, .1);
-  --field-line: transparent;
+  --field-line: rgba(255, 255, 255, .45); /* 3:1 on the glass panel and on the field fill */
   --field-r: 12px;
   --edge-rest: 0;
   --edge-hover: .5;
@@ -402,11 +402,11 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .empty { margin: 0; color: var(--muted); }
 
 /* Symbol: a button that reads like a field and opens the picker. */
-.sym-btn { display: flex; align-items: center; gap: 10px; width: 100%; padding: 0 12px; border-color: var(--field-line); border-radius: var(--field-r); background: var(--field); font: 400 16px/1 var(--font); text-align: left; }
-.sym-btn > svg { flex: none; width: 22px; height: 22px; }
+.sym-btn { display: flex; align-items: center; width: 100%; padding: 0 12px; border-color: var(--field-line); border-radius: var(--field-r); background: var(--field); font: 400 16px/1 var(--font); text-align: left; }
+.sym-btn > svg { flex: none; width: 22px; height: 22px; margin-right: 10px; } /* margins, not flex gap: iPadOS 13 floor */
 .sym-btn > #f-symbol-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sym-btn > #f-symbol-name.none { color: var(--placeholder); }
-.sym-btn > .sym-act { flex: none; color: var(--muted); font-size: 13px; font-weight: 600; } /* says it opens a picker, not a text field */
+.sym-btn > .sym-act { flex: none; margin-left: 10px; color: var(--muted); font-size: 13px; font-weight: 600; } /* says it opens a picker, not a text field */
 
 /* Preview: the deck's own keys */
 .grid {
@@ -490,6 +490,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .key.slider .icon { font-size: 26px; }
 .key.slider .label { margin: 0 0 0 12px; font-size: 14px; -webkit-line-clamp: 1; }
 .key.add-key { background: transparent; box-shadow: none; color: var(--muted); font-weight: 600; }
+.key.add-key:focus-visible { box-shadow: var(--ring); }
 .key.add-key::before { border: 1px dashed var(--line); opacity: 1; }
 
 /* Image in the form */
@@ -622,7 +623,6 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
   min-width: 0;
   min-height: 80px;
   padding: 12px 6px 8px;
@@ -634,9 +634,9 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   font: 400 12px/1.2 var(--font);
   cursor: pointer;
 }
-.glyph > svg { flex: none; width: 28px; height: 28px; }
+.glyph > svg { flex: none; width: 28px; height: 28px; margin-bottom: 6px; }
 .glyph > span { max-width: 100%; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.glyph.none > i { width: 24px; height: 24px; margin: 2px; border: 1.5px dashed var(--muted); border-radius: 7px; } /* an empty slot, not a glyph */
+.glyph.none > i { width: 24px; height: 24px; margin: 2px 2px 8px; border: 1.5px dashed var(--muted); border-radius: 7px; } /* an empty slot, not a glyph */
 /* The current symbol is lit like the chosen key (white in control). */
 .glyph[aria-current] { border-color: var(--lit, var(--accent-default)); background: var(--face-sel); box-shadow: inset 0 0 0 1px var(--lit, var(--accent-default)); color: var(--sel-ink); }
 .glyph[aria-current] > span { color: var(--sel-ink); }
@@ -694,7 +694,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   .key.add-key:hover { color: var(--text); }
   .key.add-key:hover::before { border-color: var(--accent-default); }
   .tile-use:hover, .glyph:hover { border-color: var(--line-hover); color: var(--text); }
-  .glyph[aria-current]:hover { border-color: var(--lit, var(--accent-default)); }
+  .glyph[aria-current]:hover { border-color: var(--lit, var(--accent-default)); color: var(--sel-ink); }
   .dev-name:hover { border-color: var(--line); }
 }
 
@@ -724,14 +724,14 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 }
 :root[data-theme="ipad"] .pages-col .fields { margin-top: 20px; border-top: 0; }
 :root[data-theme="ipad"] .step { border-color: transparent; }
-:root[data-theme="ipad"] .key[data-cat="media"] { --cat: var(--cat-media); }
-:root[data-theme="ipad"] .key[data-cat="app"] { --cat: var(--cat-app); }
+:root[data-theme="ipad"] .key[data-cat="media"] { --cat: var(--cat-media); --glyph-text: var(--ink-dark); }
+:root[data-theme="ipad"] .key[data-cat="app"] { --cat: var(--cat-app); --glyph-text: var(--ink-dark); }
 :root[data-theme="ipad"] .key[data-cat="key"] { --cat: var(--cat-key); --glyph: var(--ink-dark); }
 :root[data-theme="ipad"] .key[data-cat="system"] { --cat: var(--cat-system); }
 :root[data-theme="ipad"] .key[data-cat="tile"] { --cat: var(--cat-tile); --glyph: var(--ink-dark); }
-:root[data-theme="ipad"] .key[data-cat="plugin"] { --cat: var(--cat-plugin); }
-:root[data-theme="ipad"] .key.ink-light { --glyph: #fff; }
-:root[data-theme="ipad"] .key.ink-dark { --glyph: var(--ink-dark); }
+:root[data-theme="ipad"] .key[data-cat="plugin"] { --cat: var(--cat-plugin); --glyph-text: var(--ink-dark); }
+:root[data-theme="ipad"] .key.ink-light { --glyph: #fff; --glyph-text: #fff; }
+:root[data-theme="ipad"] .key.ink-dark { --glyph: var(--ink-dark); --glyph-text: var(--ink-dark); }
 :root[data-theme="ipad"] .key:not(.slider) > .icon:not(.icon-img) {
   --sq: clamp(30px, 38cqi, 52px);
   flex: none;
@@ -745,7 +745,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   line-height: var(--sq);
   text-align: center;
 }
-:root[data-theme="ipad"] .key:not(.slider) > .icon.is-text { font-size: max(19px, calc(var(--sq) * .4)); } /* large text: white on the system colors needs 3:1, not 4.5:1 */
+:root[data-theme="ipad"] .key:not(.slider) > .icon.is-text { font-size: calc(var(--sq) * .4); color: var(--glyph-text, var(--glyph, #fff)); } /* small text needs 4.5:1: dark on red, blue, purple too (as app.css) */
 :root[data-theme="ipad"] .key:not(.slider) > .icon.sym { width: var(--sq); padding: calc(var(--sq) * .2); }
 :root[data-theme="ipad"] .key.add-key::before { border-color: var(--line-hover); }
 
@@ -782,9 +782,9 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 @media (prefers-contrast: more) {
   :root, :root[data-theme] { --muted: var(--text); --label: var(--text); --edge-rest: 1; }
   :root { --line: #5a606a; --field-line: #5a606a; }
-  :root[data-theme="neon"] { --line: #4a6580; --field-line: #4a6580; --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45); }
-  :root[data-theme="ipad"] { --line: #8e8e93; --field-line: #8e8e93; --face-shadow: inset 0 0 0 1px #8e8e93; --edge-rest: 0; }
-  :root[data-theme="control"] { --line: rgba(255, 255, 255, .6); --field-line: rgba(255, 255, 255, .6); --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .6); --edge-rest: 0; }
+  :root[data-theme="neon"] { --line: #4a6580; --field-line: #8aa2bb; --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45); }
+  :root[data-theme="ipad"] { --line: #8e8e93; --field-line: #aeaeb2; --face-shadow: inset 0 0 0 1px #8e8e93; --edge-rest: 0; }
+  :root[data-theme="control"] { --line: rgba(255, 255, 255, .6); --field-line: rgba(255, 255, 255, .7); --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .6); --edge-rest: 0; }
 }
 
 /* Glass turns solid. */
