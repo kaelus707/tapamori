@@ -81,16 +81,16 @@ fn err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
-fn token_ok(state: &Shared, t: &str) -> bool {
+fn token_ok(state: &AppState, t: &str) -> bool {
     t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && state.pairing.lock().unwrap().seen(t, pairing::unix_now())
 }
 
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
+}
+
 fn authorized(state: &Shared, headers: &HeaderMap) -> bool {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| token_ok(state, t))
+    bearer(headers).is_some_and(|t| token_ok(state, t))
 }
 
 fn asset(ct: &'static str, body: &'static [u8]) -> Response {
@@ -358,7 +358,8 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         }
     };
     if let Action::Multi { steps } = action {
-        return press_macro(st, label, steps, approved).await;
+        let token = bearer(&headers).unwrap_or_default().to_owned();
+        return press_macro(st, label, steps, approved, token).await;
     }
     let action = if action == Action::NowPlaying { Action::PlayPause } else { action };
     logln!("[press] {label}");
@@ -451,7 +452,8 @@ enum MacroError {
 /// `deadline`; a step cut off there ends the macro, even the last one (its blocking thread may run on).
 /// An OBS or AdGuard step fails once either connection differs from `approved`, so a saved change
 /// stops the macro; the handles check their own settings again where they take their session.
-async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, deadline: Duration) -> Result<(), MacroError> {
+/// Every action step also needs `token` still paired, so an unpair or a new code stops the macro.
+async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, token: &str, deadline: Duration) -> Result<(), MacroError> {
     let start = tokio::time::Instant::now();
     for (i, step) in steps.iter().enumerate() {
         let left = deadline.saturating_sub(start.elapsed());
@@ -465,6 +467,9 @@ async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, deadl
                     Ok(())
                 }
                 Step::Run(action) => {
+                    if !token_ok(st, token) {
+                        return Err(Failure::new(StatusCode::UNAUTHORIZED, "Not paired"));
+                    }
                     if is_integration(action) {
                         let (obs_now, adguard_now) = (st.obs.settings(), st.adguard.settings());
                         if !obs::same_connection(approved.0.as_ref(), obs_now.as_ref()) || approved.1 != adguard_now {
@@ -492,7 +497,7 @@ fn macro_reply(e: &MacroError) -> (StatusCode, String) {
 }
 
 /// One macro at a time across all devices; the run is its own task, so an aborted request does not stop it.
-async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Integrations) -> Response {
+async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Integrations, token: String) -> Response {
     let Ok(guard) = st.macro_lock.clone().try_lock_owned() else {
         logln!("[press] {label} rejected: a macro is still running");
         return err(StatusCode::TOO_MANY_REQUESTS, "A macro is still running");
@@ -501,7 +506,7 @@ async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Inte
     let name = label.clone();
     let task = tokio::spawn(async move {
         let _guard = guard;
-        let result = run_steps(&st, &steps, &approved, MACRO_DEADLINE).await;
+        let result = run_steps(&st, &steps, &approved, &token, MACRO_DEADLINE).await;
         match &result {
             Err(MacroError::Step { index, failure, .. }) => logln!("[press] {name} failed at step {index}: {}", failure.log),
             Err(MacroError::TooLong) => logln!("[press] {name} failed: the macro took too long"),
@@ -3426,6 +3431,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unpair_stops_a_running_macro() {
+        let toml = "[[button]]\nlabel='M'\naction='multi'\nsteps = [ { wait = 200 }, { action = 'mute' } ]\n";
+        let f = Arc::new(fx_with(toml, config::parse(toml).unwrap()));
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let id = device_id(&f, "Device").await;
+        let press = spawn_press(&f, &t, &rev, 0);
+        until(|| f.state.macro_lock.try_lock().is_err()).await;
+        let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "DELETE", &format!("/api/editor/devices/{id}"), None)).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(press.await.unwrap(), (StatusCode::UNAUTHORIZED, json!({ "error": "Step 2 of 2 failed: Not paired" })));
+        assert!(calls(&f).is_empty(), "mute never ran");
+    }
+
+    #[tokio::test]
     async fn macro_obs_error_hides_the_step_target() {
         let mut f = fx_macro();
         let mut commands = take_commands(&mut f);
@@ -3470,16 +3490,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn macro_deadline_skips_later_steps() {
         let f = fx_macro();
+        let t = pair(&f).await;
         let wait = || Step::Wait(Duration::from_millis(800));
         let steps = [wait(), wait(), Step::Run(Action::Mute)];
-        let e = run_steps(&f.state, &steps, &(None, None), Duration::from_secs(1)).await.err().expect("too long");
+        let e = run_steps(&f.state, &steps, &(None, None), &t, Duration::from_secs(1)).await.err().expect("too long");
         assert!(matches!(e, MacroError::TooLong));
         assert!(calls(&f).is_empty());
         assert_eq!(macro_reply(&e), (StatusCode::GATEWAY_TIMEOUT, "The macro took too long; later steps were skipped".to_owned()));
-        assert!(run_steps(&f.state, &steps, &(None, None), Duration::from_secs(2)).await.is_ok());
+        assert!(run_steps(&f.state, &steps, &(None, None), &t, Duration::from_secs(2)).await.is_ok());
         // The last step is cut off at the deadline too, so the macro did not finish.
         let start = tokio::time::Instant::now();
-        let e = run_steps(&f.state, &[wait(), wait()], &(None, None), Duration::from_secs(1)).await.err().expect("too long");
+        let e = run_steps(&f.state, &[wait(), wait()], &(None, None), &t, Duration::from_secs(1)).await.err().expect("too long");
         assert!(matches!(e, MacroError::TooLong));
         assert_eq!(start.elapsed(), Duration::from_secs(1));
     }
