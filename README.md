@@ -73,21 +73,30 @@ Pages are on the left, the buttons of the chosen page in the middle, and the for
 - **Alt+Up / Alt+Down**: move the chosen button to the previous or next page.
 - **Esc**: cancel a drag.
 
+The **Action** menu has presets for common tasks.
+
+- **Open** includes File Explorer, Calculator, Notepad, Paint, Task Manager, Windows Settings, Control Panel, Command Prompt and Windows Terminal.
+- **Shortcut** includes Screenshot, Copy, Paste, Cut, Undo, Redo, Select all, Show desktop, Task view, Clipboard history and Close window.
+- **Media** includes Play / Pause, Next track, Previous track, Mute, Volume up, Volume down and Volume slider.
+- **System** includes Lock PC.
+
+Under **Custom**, choose **Own program, file or link…** to enter a target or **Own key combination…** to enter a shortcut of your own.
+
 A `multi` button shows a step list under the action: each step has an action (or Wait), its fields, and buttons to move or remove it, with a counter for steps and waiting time.
 
-Nothing changes on disk until you save. After saving, reload the page on the iPad. A changed `port` needs a restart of Tapamori; the editor says so until you reload it.
+Nothing changes on disk until you save. After saving button edits, reload the page on the iPad. A changed `port` needs a restart of Tapamori; the editor says so until you reload it.
 
 Saving rewrites `tapamori.toml` **without its comments** and keeps the previous file as `tapamori.toml.bak`. If Windows cannot replace `.bak` (for example because it is open in another program), the previous file is kept as `tapamori.toml.bak.new` instead and the editor shows a warning. If the file changed on disk after the editor loaded it, for example by a hand edit, the editor refuses to save until you reload. Reloading drops your unsaved edits. A configuration can be at most 1 MB.
 
 ### Images
 
-A button can show a picture instead of its icon. In the form, choose **Upload…** or pick one that is already there. Uploads must be PNG, JPEG or WebP, up to 1 MB. They are stored in the `images\` folder next to the EXE. The image picker also has **Delete image**, which works only for images no button uses.
+A button can show a picture. In the form, choose **Upload…** or pick one that is already there. Uploads must be PNG, JPEG or WebP, up to 1 MB. They are stored in the `images\` folder next to the EXE. The image picker also has **Delete image**, which works only for images no button uses.
 
 You can also place files in `images\` by hand and set `image = "name.png"` in the TOML. Files placed by hand are served up to 8 MB, but keep them small: they load on the iPad over Wi-Fi.
 
 ### Editing tapamori.toml by hand
 
-Buttons live in `tapamori.toml` next to the EXE. Choose **Edit tapamori.toml** in the tray menu to use any text editor. Then reload the page on the iPad. You don't need to restart. Only a change of `port` needs a restart.
+Buttons live in `tapamori.toml` next to the EXE. Choose **Edit tapamori.toml** in the tray menu to use any text editor. Reload the page on the iPad after editing buttons. You don't need to restart. Only a change of `port` needs a restart.
 
 If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. If the file is already invalid at first start, Tapamori still starts, with an empty deck, and the error bar names the error. Unknown fields are rejected, so a typo is reported instead of ignored. Tapamori never changes your file by itself; only saving in the editor rewrites it.
 
@@ -95,6 +104,7 @@ If the file has a mistake, the iPad shows an error bar with the line number. The
 |---|---|---|
 | `port` | TCP port the server listens on | `7878` |
 | `columns` | Default buttons per row for all pages, 1 to 12 | `5` |
+| `theme` | Design for the deck and editor. See Design. | `"matte"` |
 
 Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button, shown in file order.
 
@@ -102,19 +112,23 @@ Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button, 
 |---|---|
 | `label` | Text under the icon. Required. |
 | `icon` | An emoji or short text. Optional. |
-| `image` | File name of a picture in the `images\` folder, shown instead of the icon. Optional. See Images. |
+| `symbol` | An Iconoir icon name from the editor's **Symbol** dialog. Optional. See `SYMBOLS` in [src/symbols.rs](src/symbols.rs). |
+| `image` | File name of a picture in the `images\` folder. Optional. See Images. |
 | `color` | Accent color as `#rgb` or `#rrggbb`. Optional. |
 | `action` | What the button does. Required. See Actions. |
 | `target`, `args`, `keys`, `text`, `stat`, `steps` | Depend on the action. See Actions. |
 | `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Only the actions marked in the Actions table take it. |
 
+The button shows a loaded `image` first. While the image loads or if it is missing, the button shows `symbol` if set, then falls back to `icon`. Use `symbol = "<name>"` on a button (`[[button]]` or `[[page.button]]`). Macro steps have their own fields, listed below.
+
 ```toml
 port = 7878
 columns = 5
+theme = "ipad"
 
 [[button]]
 label = "Task Manager"
-icon = "📊"
+symbol = "activity"
 action = "hotkey"
 keys = "ctrl+shift+esc"
 
@@ -129,6 +143,12 @@ label = "Volume"
 icon = "🔊"
 action = "volume"
 ```
+
+## Design
+
+Choose **Matte** (the default), **Neon**, **iPad** or **Control Center** in the editor's **Design** menu. The editor previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
+
+You can also add `theme = "ipad"` at the top level of `tapamori.toml`, before any `[[page]]` or `[[button]]` tables. The accepted values are `matte`, `neon`, `ipad` and `control`. If you leave out `theme`, Tapamori uses Matte. The editor omits `theme` when it writes a Matte configuration.
 
 ## Actions
 
@@ -204,7 +224,7 @@ text = "We are live!\n"
 **`multi`**
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
-- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS and AdGuard actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `image` or `color`. A `volume_up` step fires once.
+- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS and AdGuard actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
@@ -424,3 +444,8 @@ Screen reader use on the iPad is not tested yet.
 Tapamori is **source-available, not open source.** You may use the unmodified software for free, including commercially (e.g. while streaming). You may **not** modify it, redistribute it, or reuse its code in other projects. See [LICENSE.md](LICENSE.md) (PolyForm Strict 1.0.0 + additional commercial-use permission).
 
 Bug reports and feature ideas are welcome as issues. Pull requests are not accepted.
+
+### Credits
+
+- [Iconoir icons](https://iconoir.com) are MIT licensed. See [web/icons/LICENSE](web/icons/LICENSE).
+- The Neon design uses MIT-licensed uiverse.io elements by zanina-yassine ([perfect-penguin-77](https://uiverse.io/zanina-yassine/perfect-penguin-77)) and AyuuLima ([modern-wasp-21](https://uiverse.io/AyuuLima/modern-wasp-21)).
