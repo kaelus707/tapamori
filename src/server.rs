@@ -2848,7 +2848,7 @@ mod tests {
 
     #[tokio::test]
     async fn press_adguard_unreachable_is_503() {
-        // Accepts and hangs up at once: a refused connect on Windows retries for ~2 s, past the press limit.
+        // Accepts and hangs up at once (an I/O error); a refused connect is Unreachable too, within its own connect limit.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -3067,11 +3067,20 @@ mod tests {
         assert_not_paired(next_msg(&mut ws).await);
     }
 
+    static LOG_TEST: Mutex<()> = Mutex::new(());
+
+    /// The log is global: hold the guard for the whole test so no other log test re-points it.
+    fn log_capture() -> (std::sync::MutexGuard<'static, ()>, PathBuf) {
+        let guard = LOG_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let path = std::env::temp_dir().join(format!("tapamori-log-{}.log", rand::random::<u64>()));
+        crate::log::init(&path);
+        (guard, path)
+    }
+
     #[tokio::test]
     async fn media_title_never_reaches_log() {
+        let (_log, log) = log_capture();
         let f = fx_tiles(TILES_TOML);
-        let log = f.cfg.with_file_name("tapamori.log");
-        crate::log::init(&log);
         let t = pair(&f).await;
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
@@ -3084,6 +3093,163 @@ mod tests {
         deck_rev(&f, &t).await;
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.contains("[press] Music") && !text.contains("Mark-"), "{text}");
+    }
+
+    /// Every marker is `MK-…` or a number from 7731001 to 7731099.
+    fn has_marker(text: &str) -> bool {
+        text.contains("MK-") || (7_731_001..7_731_100).any(|n| text.contains(&n.to_string()))
+    }
+
+    const MARKED_TOML: &str = "[obs]\npassword = 'MK-obspw-7731'\n\
+        [adguard]\nurl = 'ADGUARD_URL'\nusername = 'MK-aguser-7731'\npassword = 'MK-agpw-7731'\n\
+        [[page]]\nname = 'Main'\n\
+        [[page.button]]\nlabel = 'Launch'\naction = 'launch'\ntarget = 'MK-launch-7731'\nargs = 'MK-args-7731'\n\
+        [[page.button]]\nlabel = 'Link'\naction = 'url'\ntarget = 'https://MK-url-7731.example/'\n\
+        [[page.button]]\nlabel = 'Type'\naction = 'text'\ntext = 'MK-text-7731'\n\
+        [[page.button]]\nlabel = 'Scene'\naction = 'obs_scene'\ntarget = 'Spiel'\n\
+        [[page.button]]\nlabel = 'Ads'\naction = 'adguard_protection'\n\
+        [[page.button]]\nlabel = 'Macro'\naction = 'multi'\nsteps = [ { action = 'launch', target = 'MK-step-launch-7731', args = 'MK-step-args-7731' }, \
+        { action = 'text', text = 'MK-step-text-7731' }, { action = 'url', target = 'https://MK-step-url-7731.example/' } ]\n\
+        [[page.button]]\nlabel = 'Scenes'\naction = 'multi'\nsteps = [ { action = 'obs_scene', target = 'Spiel' } ]\n\
+        [[page.button]]\nlabel = 'Mic'\naction = 'obs_mute'\ntarget = 'Mic'\n";
+
+    /// Config files that each fail one check with a marker in a value-bearing field.
+    fn marked_config_errors() -> Vec<String> {
+        const SECTIONS: &str = "[obs]\n[adguard]\nurl = 'http://127.0.0.1:1'\n";
+        let long_link = format!("https://MK-url-7731{}", "a".repeat(2048));
+        let long_text = format!("MK-text-7731{}", "x".repeat(500));
+        // `key = value` pairs, for a button and for a macro step alike.
+        let actions = [
+            "action = 'launch', target = 7731001".to_owned(),
+            "action = 'launch', target = 'a.exe', args = 7731002".into(),
+            "action = 'url', target = 7731003".into(),
+            "action = 'url', target = 'https://:443/MK-url-7731'".into(),
+            "action = 'url', target = 'ftp://MK-url-7731'".into(),
+            "action = 'url', target = 'https://MK-url-7731 x'".into(),
+            "action = 'url', target = \"https://MK-url-7731\\u0007\"".into(),
+            format!("action = 'url', target = '{long_link}'"),
+            "action = 'obs_scene', target = 7731004".into(),
+            "action = 'obs_mute', target = 7731005".into(),
+            "action = 'text', text = 7731006".into(),
+            format!("action = 'text', text = '{long_text}'"),
+            "action = 'text', text = \"MK-text-7731\\u0007\"".into(),
+            "action = 'text', text = 'MK-text-7731".into(),
+        ];
+        let without_sections = ["action = 'obs_scene', target = 'MK-scene-7731'", "action = 'obs_mute', target = 'MK-input-7731'"];
+        let wait_steps = ["wait = 100, target = 'MK-launch-7731'", "wait = 100, args = 'MK-args-7731'", "wait = 100, args = 7731007", "wait = 100, text = 'MK-text-7731'"];
+        let button = |head: &str, fields: &str| format!("{head}[[button]]\nlabel = 'x'\n{}\n", fields.replace(", ", "\n"));
+        let step = |head: &str, fields: &str| format!("{head}[[button]]\nlabel = 'G'\naction = 'multi'\nsteps = [ {{ {fields} }} ]\n");
+        let mut files = Vec::new();
+        for fields in &actions {
+            files.push(button(SECTIONS, fields));
+            files.push(step(SECTIONS, fields));
+        }
+        for fields in without_sections {
+            files.push(button("", fields));
+            files.push(step("", fields));
+        }
+        files.extend(wait_steps.map(|fields| step(SECTIONS, fields)));
+        files.extend(
+            [
+                "[obs]\npassword = 7731021\n",
+                "[obs]\nurl = 7731022\n",
+                "[obs]\nurl = 'http://MK-obsurl-7731'\n",
+                "[obs]\nurl = 'ws://MK-obspw-7731@127.0.0.1:4455'\n",
+                "obs = 'MK-obspw-7731'\n",
+                "obs = 7731023\n",
+                "[adguard]\nurl = 'http://h'\nusername = 7731024\n",
+                "[adguard]\nurl = 'http://h'\npassword = 7731025\n",
+                "[adguard]\nurl = 7731026\n",
+                "[adguard]\nusername = 'MK-aguser-7731'\npassword = 'MK-agpw-7731'\n",
+                "[adguard]\nurl = 'http://h/?MK-agurl-7731'\n",
+                "[adguard]\nurl = 'https://MK-agurl-7731'\n",
+                "[adguard]\nurl = 'http://MK-aguser-7731:MK-agpw-7731@h'\n",
+                "adguard = 'MK-agpw-7731'\n",
+                "[obs]\npassword = 'MK-obspw-7731'\n[[button]]\nlabel = 'x'\naction = 'nope'\n",
+            ]
+            .map(str::to_owned),
+        );
+        files
+    }
+
+    #[tokio::test]
+    async fn no_config_value_reaches_any_channel() {
+        let (_log, log) = log_capture();
+        // Accepts and hangs up, so every AdGuard request is Unreachable.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let adguard_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+        let toml = MARKED_TOML.replace("ADGUARD_URL", &adguard_url);
+        // The fake runner fails every action as the real one would, without touching the system.
+        let mut f = fx_runner(&toml, config::parse(&toml).unwrap(), Arc::new(|_| Err("code 2".into())));
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+
+        let (s, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!((s, &deck["error"]), (StatusCode::OK, &Value::Null));
+        assert!(!has_marker(&deck.to_string()), "{deck}");
+        let rev = deck["rev"].as_str().unwrap().to_owned();
+
+        // Press replies.
+        let failed = |name: &str| Err(ObsError::Failed(format!("No source was found by the name of `{name}`.")));
+        let mut replies = Vec::new();
+        for id in [0, 1, 2, 5] {
+            let (s, v) = press_id(&f, &t, &rev, id).await;
+            assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+            replies.push(v);
+        }
+        for (id, name) in [(3, "MK-scene-7731"), (6, "MK-scene-7731"), (7, "MK-input-7731")] {
+            let (s, v, _) = press_obs(&f, &mut commands, &t, &rev, id, failed(name)).await;
+            assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+            replies.push(v);
+        }
+        let (s, v) = press_id(&f, &t, &rev, 4).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+        replies.push(v);
+        assert_eq!(replies[3], json!({ "error": "Step 1 of 3 failed: code 2" }));
+        for reply in &replies {
+            assert!(!has_marker(&reply.to_string()), "{reply}");
+        }
+
+        // Live JSON: a scene and an input no button names, and an app no page names.
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let mut texts = vec![live_text(next_msg(&mut ws).await)];
+        f.live_tx.send(foreground(Some("MK-app-7731.exe"))).unwrap();
+        f.obs.state.send(Some(obs::ObsState {
+            scene: Some("MK-scene-7731".into()),
+            recording: true,
+            streaming: false,
+            inputs_muted: [("MK-input-7731".to_owned(), true), ("Mic".to_owned(), false)].into(),
+        })).unwrap();
+        texts.push(live_text(next_msg(&mut ws).await));
+        while let Ok(msg) = tokio::time::timeout(Duration::from_millis(300), next_msg(&mut ws)).await {
+            texts.push(live_text(msg));
+        }
+        assert!(texts.iter().any(|t| t.contains(r#""inputs_muted":{"Mic":false}"#)), "{texts:?}");
+        assert!(texts.iter().all(|t| !has_marker(t)), "{texts:?}");
+
+        let (s, _, _, body) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!body.contains("MK-obspw") && !body.contains("MK-agpw"), "{body}");
+
+        // Config errors: the deck keeps the last good config and reports the error without the value.
+        for file in marked_config_errors() {
+            std::fs::write(&f.cfg, &file).unwrap();
+            let (s, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+            assert_eq!(s, StatusCode::OK);
+            assert!(deck["error"].is_string(), "no error for:\n{file}");
+            assert!(!has_marker(&deck.to_string()), "{}\nfor:\n{file}", deck["error"]);
+        }
+
+        // Spec no. 2 keeps OBS comments, so scene and input names may be logged; nothing else may.
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("[config] ") && text.contains("[press] Launch failed: code 2"), "{text}");
+        let rest = text.replace("MK-scene-7731", "").replace("MK-input-7731", "");
+        assert!(!has_marker(&rest), "{text}");
     }
 
     #[tokio::test]

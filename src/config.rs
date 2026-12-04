@@ -503,9 +503,9 @@ struct RawButton {
     image: Option<Spanned<String>>,
     color: Option<Spanned<String>>,
     action: Option<Spanned<String>>,
-    // Untyped: a toml type error would quote the value (a text, link or launch target).
+    // Untyped: a toml type error would quote the value (a text, link, launch target or its arguments).
     target: RawField,
-    args: Option<String>,
+    args: RawField,
     keys: Option<Spanned<String>>,
     repeat: Option<bool>,
     text: RawField,
@@ -819,7 +819,7 @@ fn parse_action(
             target: target
                 .clone()
                 .ok_or_else(|| err(span.clone(), "`launch` needs `target`".into()))?,
-            args: b.args.clone(),
+            args: raw_string(src, &span, &b.args, "args", prefix)?,
         },
         "hotkey" => {
             let k = b
@@ -929,7 +929,7 @@ fn parse_step(
             action,
             wait,
             target: raw_string(src, &span, &s.target, "target", &prefix)?,
-            args: s.args.clone(),
+            args: raw_string(src, &span, &s.args, "args", &prefix)?,
             keys: s.keys.as_ref().map(|k| k.get_ref().clone()),
             text: raw_string(src, &span, &s.text, "text", &prefix)?,
         })
@@ -1071,7 +1071,7 @@ fn parse_button(
         color: b.color.map(Spanned::into_inner),
         action: act.into_inner(),
         target,
-        args: b.args,
+        args: raw_string(src, &span, &b.args, "args", "")?,
         keys: b.keys.map(Spanned::into_inner),
         repeat: b.repeat,
         text: raw_string(src, &span, &b.text, "text", "")?,
@@ -2193,6 +2193,8 @@ action='lock'
             assert!(e.starts_with("line "), "{e}");
             assert!(!e.contains(value), "value leaked: {e}");
         }
+        let e = one_button("action='launch'\ntarget='a.exe'\nargs = 1234\n").unwrap_err();
+        assert!(e.ends_with("`args` must be a string"), "{e}");
     }
 
     #[test]
