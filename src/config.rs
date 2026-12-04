@@ -417,7 +417,8 @@ pub struct EditButton {
     pub label: String,
     #[serde(default)]
     pub icon: Option<String>,
-    #[serde(default)]
+    /// An empty name from the editor means none.
+    #[serde(default, deserialize_with = "none_if_empty")]
     pub symbol: Option<String>,
     #[serde(default)]
     pub image: Option<String>,
@@ -440,6 +441,10 @@ pub struct EditButton {
     /// Last: the TOML writer emits sub-tables after the plain values.
     #[serde(default)]
     pub steps: Option<Vec<EditStep>>,
+}
+
+fn none_if_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|s| !s.is_empty()))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1071,11 +1076,13 @@ fn parse_button(
     };
     let target = raw_string(src, &span, &b.target, "target", "")?;
     if let Some(symbol) = &b.symbol {
-        if !is_symbol(symbol.get_ref()) {
-            return Err(err(
-                symbol.span(),
-                format!("unknown symbol `{}`", symbol.get_ref()),
-            ));
+        let name = symbol.get_ref();
+        if !is_symbol(name) {
+            // Echo only a plain name: bidi or control characters could reorder the deck's error banner.
+            let plain = (1..=40).contains(&name.len())
+                && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+            let msg = if plain { format!("unknown symbol `{name}`") } else { "unknown symbol".to_owned() };
+            return Err(err(symbol.span(), msg));
         }
     }
     if let Some(c) = &b.color {
@@ -1274,6 +1281,25 @@ mod tests {
         assert_eq!(parse("[[button]]\nlabel='x'\nsymbol='folder'\naction='lock'\n").unwrap().pages[0].buttons[0].symbol.as_deref(), Some("folder"));
         let e = parse("[[button]]\nlabel='x'\nsymbol='nope'\naction='lock'\n").unwrap_err();
         assert!(e.starts_with("line 3:") && e.contains("unknown symbol `nope`"), "{e}");
+    }
+    #[test]
+    fn symbol_errors_never_echo_values() {
+        let long = format!("sekr3t{}", "x".repeat(40));
+        let cases = [
+            ("symbol=\"sekr3t\\u202e\"\n".to_owned(), "sekr3t"),
+            ("symbol=\"sekr3t\\u0007\"\n".to_owned(), "sekr3t"),
+            ("symbol='Sekr3t'\n".to_owned(), "Sekr3t"),
+            ("symbol='sekr3t x'\n".to_owned(), "sekr3t"),
+            (format!("symbol='{long}'\n"), "sekr3t"),
+        ];
+        for (field, value) in cases {
+            let e = parse(&format!("[[button]]\nlabel='x'\naction='lock'\n{field}")).unwrap_err();
+            assert_eq!(e, "line 4: unknown symbol", "value leaked: {e} ({value})");
+        }
+    }
+    #[test] fn edit_button_reads_an_empty_symbol_as_none() {
+        let b: EditButton = serde_json::from_str(r#"{"label":"x","symbol":"","action":"lock"}"#).unwrap();
+        assert_eq!(b.symbol, None);
     }
     #[test] fn symbol_not_allowed_on_steps() { assert!(parse("[[button]]\nlabel='m'\naction='multi'\n[[button.steps]]\naction='lock'\nsymbol='folder'\n").is_err()); }
     #[test] fn to_toml_writes_theme_only_when_not_matte() {

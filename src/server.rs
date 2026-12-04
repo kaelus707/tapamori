@@ -1993,6 +1993,17 @@ mod tests {
         assert!(r["error"].as_str().unwrap().contains("unknown symbol"), "{r}");
     }
 
+    #[tokio::test]
+    async fn editor_put_saves_an_empty_symbol_as_none() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["pages"][0]["buttons"][0]["symbol"] = json!("");
+        let (s, r) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        assert!(!std::fs::read_to_string(&f.cfg).unwrap().contains("symbol"));
+    }
+
     #[test]
     fn category_covers_every_action() {
         assert_eq!(category(&Action::Lock), "system");
