@@ -1144,11 +1144,13 @@ mod tests {
         fail(&mut pairing, ip(1), now, 5);
         fail(&mut pairing, ip(2), now, 5);
         let second = pairing.code().to_string();
+        assert_ne!(second, first);
         let later = now + Duration::from_secs(60);
         fail(&mut pairing, ip(3), later, 5);
         fail(&mut pairing, ip(4), later, 5);
         assert_eq!(try_code(&mut pairing, ip(5), later), locked(120));
-        assert!(pairing.code() != first && pairing.code() != second);
+        // A rotation only excludes the code it replaces; an earlier one may come back.
+        assert_ne!(pairing.code(), second);
     }
 
     #[test]
