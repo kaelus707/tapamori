@@ -61,7 +61,11 @@ pub fn is_symbol(name: &str) -> bool {
 pub fn sprite() -> String {
     use std::fmt::Write as _;
 
-    let mut sprite = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"display:none\">\n");
+    // Iconoir's MIT notice travels inside the EXE with the icons.
+    let license = std::fs::read_to_string("web/icons/LICENSE").unwrap().replace("\r\n", "\n");
+    assert!(!license.contains("--"), "an XML comment cannot hold --");
+    let mut sprite = format!("<!-- Icons: Iconoir, https://iconoir.com\n\n{}\n-->\n", license.trim_end());
+    sprite.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"display:none\">\n");
     for name in SYMBOLS {
         let path = format!("web/icons/{name}.svg");
         let svg = std::fs::read_to_string(&path)
@@ -93,4 +97,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string("web/icons.svg").unwrap().replace("\r\n", "\n"), want, "run with TAPAMORI_BLESS=1");
     }
     #[test] fn sprite_has_one_symbol_per_name() { let s = sprite(); for n in SYMBOLS { assert_eq!(s.matches(&format!("<symbol id=\"{n}\"")).count(), 1, "{n}"); } assert!(!s.contains("<script")); }
+    #[test] fn sprite_carries_the_iconoir_notice() {
+        let s = sprite();
+        let (comment, rest) = s.strip_prefix("<!--").and_then(|s| s.split_once("-->")).unwrap();
+        assert!(comment.contains("Copyright (c) 2021 Luca Burgio") && comment.contains("Permission is hereby granted"));
+        assert!(!comment.contains("--") && rest.starts_with("\n<svg"));
+    }
 }
