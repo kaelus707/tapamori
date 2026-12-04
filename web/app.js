@@ -574,8 +574,13 @@ function ownInk(el, color) {
   var dark = slider ? contrast(inkOn(c), c) >= 4.5 : contrast(inkOn(c), c) > contrast(WHITE, c);
   if (slider && !dark) for (a = 0.78; a > 0.1 && contrast(WHITE, over(c, a)) < 4.5; a -= 0.02);
   if (slider) el.style.setProperty('--own-fill', a.toFixed(2));
-  el.classList.add(dark ? 'ink-dark' : 'ink-light');
   if (contrast(over(c, a), KEY_RGB) < (slider ? 3 : 4.5)) el.classList.add('own-dim');
+  if (!slider && !dark && contrast(WHITE, c) < 4.5) {
+    // A mid tone where neither ink reads 4.5:1 (e.g. #777): the square darkens until white does.
+    for (var k = 1; contrast(WHITE, c.map(function (v) { return v * k; })) < 4.5; k -= 0.02);
+    el.style.setProperty('--own-square', 'rgb(' + c.map(function (v) { return Math.floor(v * k); }).join(',') + ')');
+  }
+  el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 
 // Accent, icon and label, shared by keys and the slider. Image before symbol before icon.
@@ -611,9 +616,10 @@ function face(el, b) {
 // The symbol or icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
 function attachImage(el, path, ic) {
   loadImage(path).then(function (src) {
-    if (!src || !el.isConnected || el.querySelector('.icon-img')) return;
+    if (!src || !el.isConnected || el.face.querySelector(':scope > .icon-img')) return;
     var im = imgEl(src), f = el.face;
     if (ic && ic.parentNode === f) f.replaceChild(im, ic); else f.insertBefore(im, f.firstChild);
+    if (el.sl) paintSlider(el.sl); // the slider's dark copy shows the image too
   });
 }
 
@@ -621,7 +627,8 @@ function attachImage(el, path, ic) {
 function retryImages() {
   Array.prototype.forEach.call(grid.children, function (el) {
     var path = el.imagePath;
-    if (path && !images[path]) attachImage(el, path, el.querySelector('.icon'));
+    // Every key still without its image: two keys may share a path, and the first retry already makes the entry.
+    if (path && !el.face.querySelector(':scope > .icon-img')) attachImage(el, path, el.face.querySelector(':scope > .icon')); // not the slider's copy
   });
 }
 

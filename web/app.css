@@ -722,7 +722,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   height: var(--icon, 40px);
   padding: 0 calc(var(--icon, 40px) * .14);
   border-radius: calc(var(--icon, 40px) * .26);
-  background: var(--own, var(--cat, var(--cat-system)));
+  background: var(--own-square, var(--own, var(--cat, var(--cat-system))));
   color: var(--glyph, #fff);
   font-size: calc(var(--icon, 40px) * .58);
   line-height: var(--icon, 40px);
@@ -730,7 +730,9 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 }
 :root[data-theme="ipad"] .key:not(.slider) .face > .icon.is-text { font-size: calc(var(--icon, 40px) * .4); color: var(--glyph-text, var(--glyph, #fff)); } /* small text needs 4.5:1: dark on red, blue, purple too */
 :root[data-theme="ipad"] .key:not(.slider) .face > .icon.sym { width: var(--icon, 40px); padding: calc(var(--icon, 40px) * .2); }
+/* Offline: the square turns system grey. The key still sends, so its glyph keeps full contrast (WCAG 1.4.3/1.4.11). */
 :root[data-theme="ipad"] .key.is-offline .icon { opacity: .45; }
+:root[data-theme="ipad"] .key.is-offline:not(.slider) .face > .icon:not(.icon-img) { opacity: 1; background: var(--cat-system); color: #fff; }
 :root[data-theme="ipad"] .tile-value { color: var(--own, var(--text)); }
 /* An own color too close to the key: the value, gauge and slider fill fall back to the text color. */
 :root[data-theme="ipad"] .tile.own-dim .tile-value { color: var(--text); }
@@ -741,6 +743,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="ipad"] .slider .label { color: var(--text); } /* white on the solid fill */
 /* A light own color: the full-strength fill covers the white row, and a near-black copy inside it ends at the fill's edge. */
 :root[data-theme="ipad"] .slider.ink-dark .fill { z-index: 2; overflow: hidden; }
+:root[data-theme="ipad"] .slider.ink-dark > .face::before, :root[data-theme="ipad"] .slider.ink-dark > .face::after { z-index: 3; } /* the ok/error flash shows over the fill */
 :root[data-theme="ipad"] .slider.ink-dark .ink { display: flex; position: absolute; top: 0; bottom: 0; left: 0; align-items: center; color: var(--ink-dark); }
 :root[data-theme="ipad"] .slider .ink > * { color: inherit; }
 @media (hover: hover) { :root[data-theme="ipad"] .key:not(.tile):hover > .face { background: #242426; } }
