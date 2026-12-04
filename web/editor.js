@@ -39,6 +39,7 @@ const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
 const chars = (s) => [...s.replace(/\r\n/g, "\n")].length;
 const REPEAT_DEFAULT = ["volume_up", "volume_down"];
 const MAX_PAGES = 20;
+const NEW_LABEL = "New button";
 const MAX_IMAGE = 1048576;
 const IMAGE_TOO_BIG = "Use an image of at most 1 MB"; // the server's 413 text
 const DRAG_PX = 6;
@@ -686,7 +687,7 @@ function renderGrid() {
   add.className = "key add-key";
   add.textContent = "+ Button";
   add.onclick = () => {
-    pg.buttons.push({ label: "New button", action: "launch" });
+    pg.buttons.push({ label: NEW_LABEL, action: "launch" });
     sel.b = pg.buttons.length - 1;
     changed();
     $("f-label").focus();
@@ -1367,6 +1368,7 @@ function wire() {
     }
     linkOf.delete(k);
     if (next.startsWith("preset:")) {
+      if (k.label === NEW_LABEL) k.label = ""; // the untouched default counts as empty, so the preset names the key
       TapamoriPresets.apply(k, next.slice(7), TapamoriPresets.match(k));
       changed();
       return;
