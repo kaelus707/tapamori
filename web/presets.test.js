@@ -80,10 +80,29 @@ test('apply', () => {
   assert.equal(button.keys, 'win+shift+s');
   assert.equal(button.target, null);
   assert.equal(button.label, 'Screenshot');
+  assert.equal(button.symbol, 'screenshot');
 
   apply(button, 'play-pause', 'screenshot');
   assert.equal(button.action, 'play_pause');
   assert.equal(button.keys, null);
+});
+
+test('switching presets preserves a custom symbol', () => {
+  const button = { symbol: 'star' };
+  apply(button, 'calculator');
+  apply(button, 'screenshot', 'calculator');
+  assert.equal(button.symbol, 'star');
+});
+
+test('every preset round-trips through apply and match and has a description', () => {
+  for (const { presets } of GROUPS) {
+    for (const preset of presets) {
+      const button = {};
+      apply(button, preset.id);
+      assert.equal(match(button), preset.id, `match for ${preset.id}`);
+      assert.notEqual(describe(button), '', `description for ${preset.id}`);
+    }
+  }
 });
 
 test('describe', () => {

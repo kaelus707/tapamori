@@ -113,9 +113,10 @@ var TapamoriPresets = (function () {
     button.steps = null;
     button.repeat = null;
 
-    if (!button.symbol && !button.icon && !button.image) button.symbol = preset.symbol;
-
     var previous = byId(previousId);
+    if ((!button.symbol && !button.icon && !button.image) || (previous && button.symbol === previous.symbol)) {
+      button.symbol = preset.symbol;
+    }
     if (!button.label || (previous && button.label === previous.name)) button.label = preset.name;
   }
 
