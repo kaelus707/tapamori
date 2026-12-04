@@ -349,6 +349,11 @@ impl Pairing {
         self.state.tokens.iter().any(|t| t == token)
     }
 
+    /// Whether `token` belongs to a paired device; unlike `seen`, it records nothing.
+    pub fn is_paired(&self, token: &str) -> bool {
+        self.state.devices.iter().any(|device| same_secret(device.token.as_bytes(), token.as_bytes()))
+    }
+
     pub fn has_devices(&self) -> bool {
         !self.state.tokens.is_empty()
     }
@@ -752,6 +757,21 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), saved);
         assert!(pairing.seen(&token, 2_200));
         assert_eq!(load(&p).devices()[0].last_seen, Some(2_200));
+    }
+
+    #[test]
+    fn is_paired_has_no_side_effects() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pair_device(&mut pairing, "iPad", 1_000);
+        let saved = std::fs::read(&p).unwrap();
+
+        assert!(pairing.is_paired(&token));
+        assert!(!pairing.is_paired(&"cd".repeat(32)));
+        assert!(!pairing.is_paired(""));
+        assert_eq!(pairing.devices()[0].last_seen, Some(1_000));
+        assert!(!pairing.last_seen_dirty);
+        assert_eq!(std::fs::read(&p).unwrap(), saved);
     }
 
     #[test]

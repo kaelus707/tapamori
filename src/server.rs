@@ -473,7 +473,7 @@ async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, token
                     Ok(())
                 }
                 Step::Run(action) => {
-                    if !token_ok(st, token) {
+                    if !st.pairing.lock().unwrap().is_paired(token) {
                         return Err(Failure::new(StatusCode::UNAUTHORIZED, "Not paired"));
                     }
                     if is_integration(action) {
