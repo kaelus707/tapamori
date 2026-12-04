@@ -59,8 +59,9 @@ let loading = false; // a reload is pending; the editor is inert so no edit can 
 // Page key -> the page object it opens. Renames follow this binding, never the name, so a
 // name that collides with another page for a moment cannot capture that page's links.
 let linkOf = new WeakMap();
-// Keys added with "+ Button" whose default label nobody has typed over; kept off the key so it never reaches the file.
-const freshLabel = new WeakSet();
+// Keys added with "+ Button" whose default label is still untouched and unsaved; kept off the key so it never
+// reaches the file. A key leaves it for good on its first label edit or preset pick, and all leave on save or reload.
+let freshLabel = new WeakSet();
 // The key the form shows and the preset chosen for it when it was opened or picked in the menu.
 // Matching only then, not per keystroke, keeps "Own …" open while its field is being typed into.
 let formOf = null, formPreset = null;
@@ -193,6 +194,7 @@ async function load() {
     rev = data.rev;
     symbols = Array.isArray(data.symbols) ? data.symbols : [];
     linkOf = new WeakMap();
+    freshLabel = new WeakSet();
     stash = {};
     // The server rejects duplicate page names, so each loaded target names exactly one page.
     cfg.pages.forEach((pg) => pg.buttons.forEach((k) => {
@@ -324,6 +326,7 @@ async function save() {
   saving = false;
   if (status === 200) {
     rev = data.rev;
+    freshLabel = new WeakSet(); // a saved "New button" is the user's label now
     dirty = edits !== sent;
     settleSecrets(secrets);
     // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
@@ -1376,7 +1379,7 @@ function wire() {
     }
     linkOf.delete(k);
     if (next.startsWith("preset:")) {
-      if (freshLabel.has(k)) k.label = ""; // the untouched default counts as empty, so the preset names the key
+      if (freshLabel.delete(k)) k.label = ""; // the untouched default counts as empty, once, so the preset names the key
       TapamoriPresets.apply(k, next.slice(7), formPreset);
       formPreset = next.slice(7);
       changed();
