@@ -156,13 +156,14 @@ function errorBar(status, data, withReload) {
   showBar(msg, "error", withReload ? { label: "Reload", run: load } : null);
 }
 
-function ask(text, okLabel) {
+/** Destructive confirms start on Cancel; okFirst (the harmless save notice) starts on the OK button. */
+function ask(text, okLabel, okFirst) {
   const dlg = $("ask");
   $("ask-text").textContent = text;
   $("ask-ok").textContent = okLabel;
   dlg.returnValue = "";
   dlg.showModal();
-  $("ask-ok").focus();
+  (okFirst ? $("ask-ok") : dlg.querySelector('button[value=""]')).focus();
   return new Promise((resolve) => dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"), { once: true }));
 }
 
@@ -298,7 +299,7 @@ async function save() {
   saving = true; // also covers the first-save notice, so a second Ctrl+S cannot open another
   renderTop();
   if (!savedBefore()) {
-    if (!(await ask(NOTICE, "Save"))) { saving = false; renderTop(); return; }
+    if (!(await ask(NOTICE, "Save", true))) { saving = false; renderTop(); return; }
     try { localStorage.setItem(SAVED_KEY, "1"); } catch (e) { /* no storage: the notice comes again next time */ }
   }
   const sent = edits;
