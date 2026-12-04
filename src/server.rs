@@ -964,7 +964,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND })
         .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
     Router::new()
-        .route("/", get(|| async { asset("text/html; charset=utf-8", include_bytes!("../web/index.html")) }))
+        .route(
+            "/",
+            get(|| async {
+                ([(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'")], asset("text/html; charset=utf-8", include_bytes!("../web/index.html")))
+            }),
+        )
         .route("/app.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/app.css")) }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/app.js")) }))
         .route("/icon.png", get(|| async { asset("image/png", include_bytes!("../web/icon.png")) }))
@@ -1577,6 +1582,8 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
         assert_eq!(r.headers()["cache-control"], "no-cache");
+        // A framed deck could be clickjacked into pressing keys with the stored token.
+        assert_eq!(r.headers()["content-security-policy"], "frame-ancestors 'none'");
         let (s, _, r) = call(&f, "GET", "/app.css", None, None).await;
         assert_eq!(s, StatusCode::OK);
         assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
