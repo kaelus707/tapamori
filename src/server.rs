@@ -17,7 +17,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
@@ -149,7 +149,13 @@ struct PairReq {
     standalone: Option<serde_json::Value>,
 }
 
-async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(req): Json<PairReq>) -> Response {
+async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {
+    // A body that trickles in would hold the connection; the limit layer bounds only its size.
+    let req = match tokio::time::timeout(PRE_AUTH_TIMEOUT, Json::<PairReq>::from_request(request, &st)).await {
+        Ok(Ok(Json(req))) => req,
+        Ok(Err(error)) => return error.into_response(),
+        Err(_) => return err(StatusCode::REQUEST_TIMEOUT, "Request timed out"),
+    };
     let label = pairing::device_label(
         req.device.as_ref().and_then(|d| d.as_str()),
         req.standalone.as_ref().and_then(|s| s.as_bool()) == Some(true),
@@ -524,11 +530,13 @@ async fn press_macro(st: Shared, label: String, steps: Vec<Step>, approved: Inte
     }
 }
 
-/// How long a live client has to send its token.
+/// Upgrades still waiting for their token, across all clients; more get 503.
+const MAX_PENDING_LIVE: usize = 16;
+/// How long a live client has to send its token, and a pairing request its body.
 #[cfg(not(test))]
-const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
+const PRE_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
-const LIVE_TOKEN_TIMEOUT: Duration = Duration::from_millis(200);
+const PRE_AUTH_TIMEOUT: Duration = Duration::from_millis(200);
 /// A live socket rechecks its token at least this often, so a new pairing code closes idle sockets too.
 /// Also bounds each write, so a client that stops reading cannot hold a revoked socket open.
 const LIVE_RECHECK: Duration = Duration::from_secs(5);
@@ -538,17 +546,27 @@ struct TokenMsg {
     token: String,
 }
 
-async fn live(State(st): State<Shared>, ws: WebSocketUpgrade) -> Response {
+/// Refuses a foreign page's socket (403) and, over `MAX_PENDING_LIVE`, any socket not yet authenticated (503).
+async fn live(State(st): State<Shared>, Extension(pending): Extension<Arc<tokio::sync::Semaphore>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(slot) = pending.try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     // The token message is ~80 bytes and nothing larger ever comes in; cap before auth.
-    ws.max_frame_size(1024).max_message_size(1024).on_upgrade(move |socket| live_socket(st, socket))
+    // The read buffer is allocated up front (128 KiB by default), so keep it small too.
+    ws.read_buffer_size(4096).max_frame_size(256).max_message_size(256).on_upgrade(move |socket| live_socket(st, socket, slot))
 }
 
 /// Live state push: first message is `{"token"}`, then the state now and on every change while the token stays valid.
-async fn live_socket(st: Shared, mut socket: WebSocket) {
-    let token = match tokio::time::timeout(LIVE_TOKEN_TIMEOUT, socket.recv()).await {
+/// `slot` counts the socket as pending until its token message or the deadline.
+async fn live_socket(st: Shared, mut socket: WebSocket, slot: tokio::sync::OwnedSemaphorePermit) {
+    let token = match tokio::time::timeout(PRE_AUTH_TIMEOUT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<TokenMsg>(&text).ok().map(|m| m.token),
         _ => None,
     };
+    drop(slot);
     let Some(token) = token.filter(|t| token_ok(&st, t)) else {
         return not_paired(socket).await;
     };
@@ -680,6 +698,13 @@ async fn send_bounded(socket: &mut WebSocket, msg: Message) -> bool {
     matches!(tokio::time::timeout(LIVE_RECHECK, socket.send(msg)).await, Ok(Ok(())))
 }
 
+/// No `Origin`, or the one this `Host` serves: a page from elsewhere cannot use the browser's access.
+fn same_origin(headers: &HeaderMap) -> bool {
+    headers.get(header::ORIGIN).is_none_or(|origin| {
+        headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
+    })
+}
+
 /// Only this PC: loopback peer and a loopback `Host` with our port (blocks DNS rebinding).
 fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
     let host_ok = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| {
@@ -744,11 +769,7 @@ async fn editor_guard(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<S
         .get("x-tapamori-editor")
         .is_some_and(|v| same_secret(v.as_bytes(), st.editor_secret.as_bytes()));
     let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::PATCH | Method::DELETE);
-    let origin_ok = !writes
-        || headers.get(header::ORIGIN).is_none_or(|origin| {
-            headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
-        });
-    if !local_request(st.port, &addr, headers) || !secret_ok || !origin_ok {
+    if !local_request(st.port, &addr, headers) || !secret_ok || (writes && !same_origin(headers)) {
         return StatusCode::NOT_FOUND.into_response();
     }
     next.run(request).await
@@ -988,7 +1009,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/press", post(press).layer(DefaultBodyLimit::max(4096)))
         .route("/api/image/{name}", get(get_image))
         .route("/connect", get(connect))
-        .route("/api/live", get(live))
+        .route("/api/live", get(live).layer(Extension(Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_LIVE)))))
         .with_state(state)
 }
 
@@ -1340,6 +1361,16 @@ mod tests {
         assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(v["error"], "Too many attempts");
         assert!(v["retry_after"].as_u64().unwrap() > 0);
+    }
+
+    #[tokio::test]
+    async fn pair_body_that_never_ends_is_408() {
+        let f = fx();
+        let chunks = futures_util::stream::once(async { Ok::<_, std::io::Error>(Bytes::from_static(b"{\"code\":")) })
+            .chain(futures_util::stream::pending());
+        let req = Request::post("/api/pair").header("content-type", "application/json").body(Body::from_stream(chunks)).unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(3), f.app.clone().oneshot(req)).await.expect("no answer in time").unwrap();
+        assert_eq!(res.status(), StatusCode::REQUEST_TIMEOUT);
     }
 
     #[tokio::test]
@@ -2625,8 +2656,8 @@ mod tests {
         let t = pair(&f).await;
         let addr = live_server(&f).await;
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/live")).await.unwrap();
-        // A valid token padded past 1 KiB: only the size cap stops it from being served.
-        let _ = ws.send(WsMsg::text(json!({ "token": t, "pad": "x".repeat(2048) }).to_string())).await;
+        // A valid token padded past 256 bytes: only the size cap stops it from being served.
+        let _ = ws.send(WsMsg::text(json!({ "token": t, "pad": "x".repeat(200) }).to_string())).await;
         loop {
             match tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await.expect("socket stayed open") {
                 Some(Ok(WsMsg::Text(text))) => panic!("served state: {text}"),
@@ -2642,6 +2673,53 @@ mod tests {
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, None).await;
         assert_not_paired(next_msg(&mut ws).await);
+    }
+
+    /// The socket, or the HTTP status that refused the upgrade.
+    async fn live_upgrade(addr: SocketAddr, origin: Option<&str>) -> Result<Ws, StatusCode> {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
+        let mut req = format!("ws://{addr}/api/live").into_client_request().unwrap();
+        if let Some(origin) = origin {
+            req.headers_mut().insert("origin", origin.parse().unwrap());
+        }
+        match tokio_tungstenite::connect_async(req).await {
+            Ok((ws, _)) => Ok(ws),
+            Err(Error::Http(res)) => Err(StatusCode::from_u16(res.status().as_u16()).unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn live_caps_unauthenticated_upgrades() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        // An authenticated socket gives its slot back.
+        let mut paired = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut paired).await);
+        let pending = futures_util::future::join_all((0..MAX_PENDING_LIVE).map(|_| live_upgrade(addr, None))).await;
+        assert!(pending.iter().all(Result::is_ok));
+        assert_eq!(live_upgrade(addr, None).await.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
+        // The token deadline frees the slots.
+        for ws in pending {
+            assert_not_paired(next_msg(&mut ws.unwrap()).await);
+        }
+        let mut ws = live_upgrade(addr, None).await.expect("a slot again");
+        ws.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
+        live_json(next_msg(&mut ws).await);
+    }
+
+    #[tokio::test]
+    async fn live_rejects_a_foreign_origin() {
+        let f = fx();
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        for origin in ["http://evil.example", "null", &format!("https://{addr}")] {
+            assert_eq!(live_upgrade(addr, Some(origin)).await.err(), Some(StatusCode::FORBIDDEN), "{origin}");
+        }
+        let mut ws = live_upgrade(addr, Some(&format!("http://{addr}"))).await.expect("own origin");
+        ws.send(WsMsg::text(json!({ "token": t }).to_string())).await.unwrap();
+        live_json(next_msg(&mut ws).await);
     }
 
     const INTEGRATION_TOML: &str = "[obs]\npassword = 'hunter2-obs'\n\
