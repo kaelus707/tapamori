@@ -719,24 +719,49 @@ function fullHex(c) {
   return c.length === 4 ? "#" + c[1] + c[1] + c[2] + c[2] + c[3] + c[3] : c;
 }
 
-/** As ownInk in app.js for a key face: ink-dark when near-black at .85 reads better than white on `color`
- *  (#rgb/#rrggbb), else ink-light; a mid tone where neither reaches 4.5:1 (e.g. #777) darkens its square until white does. */
+// Copied verbatim from ownInk in web/app.js (4821d08): editor preview and deck must agree.
+// ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
+// Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key; on a key, --own-square when a
+// mid tone has to move until an ink reads 4.5:1; on the slider, --own-fill (dark text: full strength, white text: dimmed
+// until it reads), checked at rest and under the .16 ok/error flash wash. Self-contained, so the editor can port it as is.
 function ownInk(el, color) {
-  if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(color)) return el.classList.add("ink-light");
-  const h = fullHex(color);
-  const lum = (c) => {
-    const l = c.map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
+  if (!m) return;
+  var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
+  var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
+  var KEY = [28, 28, 30], WHITE = [255, 255, 255], WASH = [[255, 69, 58], [48, 209, 88]]; // ipad key, --err, --ok
+  var lum = function (x) {
+    var l = x.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
   };
-  const onWhite = (c) => 1.05 / (lum(c) + 0.05);
-  const c = [1, 3, 5].map((i) => parseInt(h.substr(i, 2), 16));
-  const dark = (lum(c) + 0.05) / (lum(c.map((v) => v * 0.15)) + 0.05) > onWhite(c);
-  if (!dark && onWhite(c) < 4.5) {
-    let k = 1;
-    while (onWhite(c.map((v) => v * k)) < 4.5) k -= 0.02;
-    el.style.setProperty("--own-square", "rgb(" + c.map((v) => Math.floor(v * k)).join(",") + ")");
+  var ratio = function (a, b) { var x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  var lay = function (x, a, under) { return x.map(function (v, i) { return v * a + under[i] * (1 - a); }); }; // x at alpha a
+  var onWhite = function (bg) { return ratio(WHITE, bg); };
+  var onDark = function (bg) { return ratio(lay([0, 0, 0], 0.85, bg), bg); };
+  var flashed = function (read, bg) { // the worst of rest, error and ok
+    return Math.min(read(bg), read(lay(WASH[0], 0.16, bg)), read(lay(WASH[1], 0.16, bg)));
+  };
+  var slider = el.classList.contains('slider'), a = 1, dark, n;
+  if (slider) {
+    dark = flashed(onDark, c) >= 4.5;
+    for (n = 39; !dark && n > 5 && flashed(onWhite, lay(c, n / 50, KEY)) < 4.5; n--); // from .78 down
+    if (!dark) a = n / 50;
+    el.style.setProperty('--own-fill', a.toFixed(2));
+  } else {
+    dark = onDark(c) > onWhite(c);
+    if (Math.max(onDark(c), onWhite(c)) < 4.5) {
+      // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
+      var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
+      var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
+      var d = 0, u = 0;
+      while (onWhite(down(d / 50)) < 4.5) d++;
+      while (onDark(up(u / 50)) < 4.5) u++;
+      dark = u < d;
+      el.style.setProperty('--own-square', 'rgb(' + (dark ? up(u / 50) : down(d / 50)).join(',') + ')');
+    }
   }
-  el.classList.add(dark ? "ink-dark" : "ink-light");
+  if (ratio(lay(c, a, KEY), KEY) < (slider ? 3 : 4.5)) el.classList.add('own-dim');
+  el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 
 /** An Iconoir symbol from the sprite; its strokes take the text color. */
