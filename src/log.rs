@@ -1,6 +1,6 @@
 //! Log file: `HH:MM:SS <text>` lines in local time, flushed per line.
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -31,7 +31,15 @@ pub fn init(path: &Path) {
 /// The ACL result is dropped: logging it here would re-enter the log lock. main's startup pass over the data
 /// files re-applies it to the log and reports a failure.
 fn create(path: &Path) -> Option<File> {
-    crate::acl::create_unlogged(path).ok().map(|(file, _)| file)
+    crate::acl::create_unlogged(path)
+        .map(|(file, _)| file)
+        .or_else(|_| {
+            // A reader without delete sharing keeps the old file alive: truncate it in place, owner-only again.
+            let file = OpenOptions::new().write(true).truncate(true).open(path)?;
+            let _ = crate::acl::restrict(path);
+            Ok::<_, std::io::Error>(file)
+        })
+        .ok()
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -182,6 +190,28 @@ mod tests {
             assert_eq!(fs::read_to_string(&sink.path).unwrap(), "01:02:03 latest\n");
             assert!(sink.written <= 100);
             assert!(old.is_dir());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_that_blocks_delete_does_not_stop_logging() {
+        use std::{io::Write, os::windows::fs::OpenOptionsExt};
+        with_sink(|sink| {
+            let message = "a".repeat(40);
+            sink.write(100, TIME, &message);
+            // FILE_SHARE_READ | FILE_SHARE_WRITE without FILE_SHARE_DELETE, like a viewer tailing the log.
+            let reader = fs::OpenOptions::new().read(true).share_mode(3).open(&sink.path).unwrap();
+            sink.write(100, TIME, &message);
+            sink.write(100, TIME, "latest");
+            assert_eq!(fs::read_to_string(&sink.path).unwrap(), "01:02:03 latest\n");
+
+            // Startup with the reader still open.
+            drop(sink.file.take());
+            create(&sink.path).expect("startup must still log").write_all(b"started\n").unwrap();
+            assert_eq!(fs::read_to_string(&sink.path).unwrap(), "started\n");
+            crate::acl::assert_private(&sink.path);
+            drop(reader);
         });
     }
 }
