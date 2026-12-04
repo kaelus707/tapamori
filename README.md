@@ -30,9 +30,13 @@ The connect page opens only from the tray menu. Its link carries a secret after 
 
 The iPad stays paired across restarts. To get a new code, choose **New pairing code…** in the tray menu and confirm. This unpairs all devices.
 
-After 5 wrong codes, pairing is locked for 60 seconds. Each further lockout doubles the time, up to 1 hour. Wrong codes count per device address, so another device's failed guesses do not lock yours out.
+Wrong codes are counted per device address; an IPv6 /64 network counts as one address. After 5 wrong codes, that address is locked for 60 seconds. Each further lock doubles the time, up to 1 hour.
 
-If the PC goes away, the iPad shows "PC offline – reconnecting…" and reconnects by itself.
+After 10 wrong codes in total, pairing pauses for everyone for 60 seconds, doubling up to 1 hour, and Tapamori changes the pairing code by itself. Paired devices stay paired. A new device reads the new code from the connect page; reload a connect page that is already open.
+
+So one misbehaving device alone cannot lock you out, but several devices on your network working together can still pause new pairings for a while. **New pairing code…** in the tray menu clears all locks, but it also unpairs every device.
+
+If the PC goes away, the iPad shows "PC offline – reconnecting…" and reconnects by itself. After Tapamori restarts, an open deck redraws once.
 
 ## Tray menu
 
@@ -381,8 +385,9 @@ The check is one HTTPS request to `api.github.com`. Release candidates are not o
 
 - **Use a trusted network only.** The iPad talks to the PC over plain HTTP on your LAN. Anyone who can watch that traffic can take the pairing code or a device key and control the PC. Use Tapamori only on a network you trust, such as your home network.
 - **AdGuard Home credentials.** The status poll sends `username` and `password` with every request (HTTP Basic auth), and Tapamori supports only `http://` for AdGuard Home. Use them only with AdGuard Home on the same PC (`http://127.0.0.1:...`); over the network, anyone who can watch the traffic can read them.
-- **Keep Tapamori in your own folder.** Put the EXE in a folder that only you can write, for example under your user profile. Anyone who can write the folder can replace the EXE. From v0.9, Tapamori limits its own files (`tapamori.toml` and its backups, `tapamori-state.json` and the logs) to your account, SYSTEM and Administrators.
-- **Pairing lockout.** Wrong codes count per device address, so another device's failed guesses do not lock yours out. See Pairing.
+- **Keep Tapamori in your own folder.** Put the EXE in a folder that only you can write, for example under your user profile. Anyone who can write the folder can replace the EXE. From v0.9, Tapamori limits its data files (`tapamori.toml` and its backups, `tapamori-state.json`, `tapamori.log` and `tapamori.log.old`) to your account, SYSTEM and Administrators. It sets this when it writes a file and again at each start. The `images\` folder is not restricted. If a text editor saves `tapamori.toml` as a new file, the file takes the folder's permissions until Tapamori next starts.
+- **Pairing lockout.** Wrong codes lock the device address they come from. After 10 wrong codes in total, pairing pauses for everyone and the pairing code changes by itself. One device alone cannot lock you out; several working together can pause new pairings for a while. See Pairing.
+- **Live connections.** The deck's live connection accepts only Tapamori's own page: a request from another web page is refused. Each address may have at most 4 live connections that have not proven their pairing yet, and all addresses together 64.
 
 ## Privacy
 

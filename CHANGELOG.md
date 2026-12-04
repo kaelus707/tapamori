@@ -47,12 +47,12 @@ No new features: this version polishes, hardens and documents what is there. Eve
 - Device keys and the pairing code are compared in constant time. The editor API answers unknown methods with 404.
 - A wrongly typed `args` is reported as "`args` must be a string" instead of quoting the value.
 - Media titles lose bidirectional control characters, and the update check opens only real GitHub release pages.
-- Tapamori's own files (`tapamori.toml` and its backups, `tapamori-state.json` and the logs) are limited to your account, SYSTEM and Administrators, so other Windows users on the PC cannot read them.
-- Connections that are not paired yet are limited: few pending live connections at a time, a deadline for the pairing request, and live connections only from Tapamori's own page.
-- The pairing lockout counts wrong codes per device address, so another device's failed guesses do not lock yours out.
+- Tapamori's data files (`tapamori.toml` and its backups, `tapamori-state.json`, `tapamori.log` and `tapamori.log.old`) are limited to your account, SYSTEM and Administrators, when written and at each start, so other Windows users on the PC cannot read them. Images are not restricted.
+- Live connections from another web page get 403. Live connections that have not proven their pairing are capped at 4 per address and 64 in total (503 above that), and a pairing request that arrives too slowly gets 408.
+- The pairing lockout works per device address, and an IPv6 /64 counts as one address: 5 wrong codes lock that address for 60 s, doubling up to 1 hour. After 10 wrong codes in total, pairing pauses for everyone for 60 s, doubling up to 1 hour, and Tapamori picks a new pairing code by itself. Paired devices stay paired, and an open connect page needs a reload to show the new code. One device alone can no longer lock you out.
 - The deck page cannot be shown inside another site's frame.
-- Deck and editor revisions are keyed per run, so they reveal nothing about the configuration.
-- A running macro stops before its next step when its device is unpaired.
+- Deck and editor revisions are keyed per run, so they reveal nothing about the configuration. After a restart, an open deck redraws once.
+- A running macro stops before its next action once its device is unpaired.
 - The README has a Security section: a trusted network only, AdGuard Home credentials only on the same PC, and a folder that only you can write.
 
 ## [0.8.0] - 2026-12-04
