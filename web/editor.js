@@ -661,9 +661,12 @@ function renderGrid() {
       el.style.setProperty("--own", k.color);
       ownInk(el, k.color);
     }
-    // As on the deck: image before symbol before icon.
+    // As on the deck: image before symbol before icon; a stat tile shows none of them.
     let icon = null;
-    if (k.symbol) {
+    const tile = k.action === "stat";
+    if (tile) {
+      // the reading takes the icon's place, as in makeTile
+    } else if (k.symbol) {
       icon = symEl(k.symbol, "icon sym");
       el.append(icon);
     } else if (k.icon) {
@@ -687,7 +690,7 @@ function renderGrid() {
       el.append(d);
     });
     el.append(label);
-    if (k.image) showImage(el, k.image, icon);
+    if (k.image && !tile) showImage(el, k.image, icon);
     grid.append(el);
   });
   const add = document.createElement("button");
@@ -1376,6 +1379,12 @@ function wire() {
     const n = k.steps ? k.steps.length : 0;
     if (k.action === "multi" && n && next !== "multi" && !(await ask("Remove " + n + (n === 1 ? " step?" : " steps?"), "Remove"))) {
       e.target.value = "multi";
+      return;
+    }
+    // "Own …" for the action the preset already uses: show the fields, keep them.
+    if (next === k.action) {
+      formPreset = null;
+      changed();
       return;
     }
     linkOf.delete(k);

@@ -65,7 +65,7 @@
   --cur-ink: var(--text);
   --cur-line: var(--accent-default);
   --field: #0f1013;
-  --field-line: var(--line);
+  --field-line: #636a74;         /* 3.4:1 on the field and the page */
   --field-r: 10px;
   --edge-rest: .5;               /* a key's accent edge */
   --edge-hover: .8;
@@ -781,7 +781,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 /* Stronger edges: hairlines and muted text step up, every key gets its outline. */
 @media (prefers-contrast: more) {
   :root, :root[data-theme] { --muted: var(--text); --label: var(--text); --edge-rest: 1; }
-  :root { --line: #5a606a; --field-line: #5a606a; }
+  :root { --line: #5a606a; --field-line: #8e959f; }
   :root[data-theme="neon"] { --line: #4a6580; --field-line: #8aa2bb; --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45); }
   :root[data-theme="ipad"] { --line: #8e8e93; --field-line: #aeaeb2; --face-shadow: inset 0 0 0 1px #8e8e93; --edge-rest: 0; }
   :root[data-theme="control"] { --line: rgba(255, 255, 255, .6); --field-line: rgba(255, 255, 255, .7); --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .6); --edge-rest: 0; }
