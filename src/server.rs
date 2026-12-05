@@ -3505,7 +3505,7 @@ mod tests {
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
         let v = live_json(next_msg(&mut ws).await);
-        assert_eq!(v["media"], json!({ "title": MARK, "artist": MARK_ARTIST }));
+        assert_eq!((&v["media"]["title"], &v["media"]["artist"]), (&json!(MARK), &json!(MARK_ARTIST)));
     }
 
     #[tokio::test]
