@@ -726,7 +726,7 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "artist": m.artist,
             "album": m.album,
             "playing": m.playing,
-            "position_ms": m.position_ms,
+            "position_ms": m.position_at(Instant::now()),
             "duration_ms": m.duration_ms,
             "can_seek": m.can_seek,
             "can_prev": m.can_prev,
@@ -3343,6 +3343,7 @@ mod tests {
             cover: crate::audio::Cover::new(COVER_PNG.to_vec()).map(Arc::new),
             spotify: true,
             anchor: 3,
+            read_at: None,
         };
         crate::audio::LiveState { media: Some(media), ..Default::default() }
     }
@@ -3376,6 +3377,30 @@ mod tests {
                 "shuffle": null, "repeat": null, "cover": null, "app": "other",
             })
         );
+    }
+
+    #[tokio::test]
+    async fn live_position_is_advanced_to_send_time() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        let read_at = Some(Instant::now() - Duration::from_secs(2));
+        let media = |playing: bool, duration_ms: u64| crate::audio::Media {
+            title: Some(MARK.into()),
+            playing,
+            position_ms: 10_000,
+            duration_ms: Some(duration_ms),
+            read_at,
+            ..Default::default()
+        };
+        // Playing: about 2 s on; paused: unchanged; never past the duration.
+        for (m, expected) in [(media(true, 600_000), 12_000..17_000), (media(false, 600_000), 10_000..10_001), (media(true, 11_000), 11_000..11_001)] {
+            f.live_tx.send(crate::audio::LiveState { media: Some(m), ..Default::default() }).unwrap();
+            let position = live_json(next_msg(&mut ws).await)["media"]["position_ms"].as_u64().unwrap();
+            assert!(expected.contains(&position), "{position} not in {expected:?}");
+        }
     }
 
     fn cover_req(uri: &str, token: Option<&str>) -> Request<Body> {

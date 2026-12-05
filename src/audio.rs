@@ -108,6 +108,53 @@ pub struct Media {
     pub spotify: bool,
     /// Bumped on a seek and every 5 s while playing, so the position is pushed then.
     pub anchor: u32,
+    /// When `position_ms` was measured; the live message advances it to the moment of sending.
+    pub read_at: Option<Instant>,
+}
+
+impl Media {
+    /// `position_ms` advanced from `read_at` to `now`, while playing and never past the duration.
+    pub fn position_at(&self, now: Instant) -> u64 {
+        let ago = self.read_at.map_or(0, |at| now.saturating_duration_since(at).as_millis() as u64);
+        position_now(self.position_ms, ago, self.playing, self.duration_ms)
+    }
+}
+
+/// The chosen session also decides the top-level `playing`, so play_pause and now_playing never disagree.
+fn follow_media(state: &mut LiveState) {
+    if let Some(m) = &state.media {
+        state.playing = Some(m.playing);
+    }
+}
+
+type Track = (Option<String>, Option<String>, Option<String>);
+
+/// The current track's cover. A thumbnail can arrive after the title, so after a track change it is
+/// read again on the next 3 polls, until one differs from the previous track's cover.
+#[derive(Default)]
+struct CoverTracker {
+    track: Option<Track>,
+    cover: Option<Arc<Cover>>,
+    previous: Option<String>,
+    reads_left: u8,
+}
+
+impl CoverTracker {
+    fn update(&mut self, track: Track, read: impl FnOnce() -> Option<Arc<Cover>>) -> Option<Arc<Cover>> {
+        if self.track.as_ref() != Some(&track) {
+            self.track = Some(track);
+            self.previous = self.cover.as_ref().map(|c| c.rev.clone());
+            self.reads_left = 4;
+        }
+        if self.reads_left > 0 {
+            self.reads_left -= 1;
+            self.cover = read();
+            if self.cover.as_ref().is_some_and(|c| Some(&c.rev) != self.previous.as_ref()) {
+                self.reads_left = 0;
+            }
+        }
+        self.cover.clone()
+    }
 }
 
 /// The position runs on by itself; only `anchor` decides when it is worth a push.
@@ -385,8 +432,7 @@ fn chosen_session(manager: &SessionManager) -> WindowsResult<Option<MediaSession
 #[derive(Default)]
 struct MediaReader {
     session: Option<MediaSession>,
-    track: Option<(Option<String>, Option<String>, Option<String>)>,
-    cover: Option<Arc<Cover>>,
+    covers: CoverTracker,
 }
 
 impl MediaReader {
@@ -405,11 +451,7 @@ impl MediaReader {
             return None;
         }
         let album = text(properties.AlbumTitle());
-        let track = Some((title.clone(), artist.clone(), album.clone()));
-        if self.track != track {
-            self.cover = read_cover(&properties);
-            self.track = track;
-        }
+        let cover = self.covers.update((title.clone(), artist.clone(), album.clone()), || read_cover(&properties));
 
         let info = session.GetPlaybackInfo().ok();
         let playing = info.as_ref().and_then(|i| i.PlaybackStatus().ok()) == Some(PlaybackStatus::Playing);
@@ -454,9 +496,10 @@ impl MediaReader {
             can_next: allowed(|c| c.IsNextEnabled()),
             shuffle,
             repeat,
-            cover: self.cover.clone(),
+            cover,
             spotify,
             anchor: 0,
+            read_at: Some(Instant::now()),
         })
     }
 }
@@ -646,6 +689,7 @@ pub fn spawn_poller(tx: watch::Sender<LiveState>, wants: Arc<Wants>) -> thread::
             };
             next.foreground = foreground_exe();
             (next.media, next.stats) = extras.poll(&wants, &mut src);
+            follow_media(&mut next);
             // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
             tx.send_if_modified(|current| {
                 let changed = *current != next;
@@ -1230,6 +1274,73 @@ mod tests {
         assert_eq!(stamp(false, 63_400, at(8_000)), 3);
         assert_eq!(stamp(false, 63_400, at(20_000)), 3);
         assert_eq!(stamp(false, 10_000, at(21_000)), 4);
+    }
+
+    #[test]
+    fn media_position_at_advances_to_send_time() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let m = Media { playing: true, position_ms: 1_000, duration_ms: Some(3_000), read_at: Some(t0), ..Default::default() };
+        assert_eq!(m.position_at(at(1_250)), 2_250);
+        assert_eq!(m.position_at(at(9_000)), 3_000);
+        assert_eq!(Media { playing: false, ..m.clone() }.position_at(at(1_250)), 1_000);
+        assert_eq!(Media { read_at: None, ..m.clone() }.position_at(at(1_250)), 1_000);
+        // An instant before the read never moves it back.
+        assert_eq!(Media { read_at: Some(at(5)), ..m.clone() }.position_at(t0), 1_000);
+        assert_eq!(m, Media { read_at: Some(at(500)), ..m.clone() });
+    }
+
+    #[test]
+    fn top_level_playing_follows_chosen_session() {
+        let mut state = LiveState {
+            playing: Some(false),
+            media: Some(Media { playing: true, ..Default::default() }),
+            ..Default::default()
+        };
+        follow_media(&mut state);
+        assert_eq!(state.playing, Some(true));
+        state.media.as_mut().unwrap().playing = false;
+        state.playing = None;
+        follow_media(&mut state);
+        assert_eq!(state.playing, Some(false));
+        // Without media (no session, or no media key on the deck) Windows' current session stays.
+        let mut state = LiveState { playing: Some(true), ..Default::default() };
+        follow_media(&mut state);
+        assert_eq!(state.playing, Some(true));
+    }
+
+    #[test]
+    fn cover_reread_after_track_change() {
+        use std::cell::Cell;
+        let track = |t: &str| (Some(t.to_owned()), None, None);
+        let cover = |bytes: &[u8]| Cover::new([PNG, bytes].concat()).map(Arc::new);
+        let rev = |c: Option<Arc<Cover>>| c.map(|c| c.rev.clone());
+        let (a, b) = (cover(b"a"), cover(b"b"));
+        let mut covers = CoverTracker::default();
+        let reads = Cell::new(0);
+        let mut poll = |t: &str, read: Option<Arc<Cover>>| {
+            covers.update(track(t), || {
+                reads.set(reads.get() + 1);
+                read
+            })
+        };
+
+        // Track A: its cover at once, then no more reads.
+        assert_eq!(rev(poll("A", a.clone())), rev(a.clone()));
+        assert_eq!(rev(poll("A", b.clone())), rev(a.clone()));
+        assert_eq!(reads.get(), 1);
+        // Track B: the old cover, then none, then the new one; reading stops there.
+        assert_eq!(rev(poll("B", a.clone())), rev(a.clone()));
+        assert_eq!(rev(poll("B", None)), None);
+        assert_eq!(rev(poll("B", b.clone())), rev(b.clone()));
+        assert_eq!(rev(poll("B", a.clone())), rev(b.clone()));
+        assert_eq!(reads.get(), 4);
+        // Track C never gets a new cover: one read plus 3 more, then it keeps the last.
+        for _ in 0..6 {
+            poll("C", b.clone());
+        }
+        assert_eq!(reads.get(), 8);
+        assert_eq!(rev(poll("C", None)), rev(b));
     }
 
     #[test]
