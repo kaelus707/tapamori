@@ -1,6 +1,6 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::adguard::{self, AdguardError};
-use crate::audio::LiveState;
+use crate::audio::{LiveState, Repeat};
 use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
@@ -720,7 +720,23 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     });
     let adguard = deck.adguard.as_ref().map(|_| json!({ "protection": st.adguard.current() }));
     let kinds = deck.stat_kinds();
-    let media = s.media.as_ref().filter(|_| deck.shows_media()).map(|m| json!({ "title": m.title, "artist": m.artist }));
+    let media = s.media.as_ref().filter(|_| deck.shows_media()).map(|m| {
+        json!({
+            "title": m.title,
+            "artist": m.artist,
+            "album": m.album,
+            "playing": m.playing,
+            "position_ms": m.position_ms,
+            "duration_ms": m.duration_ms,
+            "can_seek": m.can_seek,
+            "can_prev": m.can_prev,
+            "can_next": m.can_next,
+            "shuffle": m.shuffle,
+            "repeat": m.repeat.map(Repeat::as_str),
+            "cover": m.cover.as_ref().map(|c| &c.rev),
+            "app": if m.spotify { "spotify" } else { "other" },
+        })
+    });
     let stats = (!kinds.is_empty()).then(|| {
         let mut o = serde_json::Map::new();
         for kind in kinds {
@@ -935,6 +951,26 @@ async fn get_image(State(st): State<Shared>, UrlPath(name): UrlPath<String>, hea
     image_response(&st.images_dir, &name, "private, max-age=31536000")
 }
 
+/// Only the current cover, for paired devices; an older revision is gone, so 404.
+async fn get_cover(State(st): State<Shared>, UrlPath(rev): UrlPath<String>, headers: HeaderMap) -> Response {
+    if !authorized(&st, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "Not paired");
+    }
+    let cover = st.live.borrow().media.as_ref().and_then(|m| m.cover.clone()).filter(|c| c.rev == rev);
+    match cover {
+        Some(c) => (
+            [
+                (header::CONTENT_TYPE, c.mime),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
+            ],
+            c.bytes.clone(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn editor_list_images(State(st): State<Shared>) -> Response {
     Json(json!({ "images": images::list(&st.images_dir) })).into_response()
 }
@@ -1063,6 +1099,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/deck", get(get_deck))
         .route("/api/press", post(press).layer(DefaultBodyLimit::max(4096)))
         .route("/api/image/{name}", get(get_image))
+        .route("/api/cover/{rev}", get(get_cover))
         .route("/connect", get(connect))
         .route("/api/live", get(live).layer(Extension(PendingLive::default())))
         .with_state(state)
@@ -3221,7 +3258,7 @@ mod tests {
 
     fn mark_state() -> crate::audio::LiveState {
         crate::audio::LiveState {
-            media: Some(crate::audio::Media { title: Some(MARK.into()), artist: Some(MARK_ARTIST.into()) }),
+            media: Some(crate::audio::Media { title: Some(MARK.into()), artist: Some(MARK_ARTIST.into()), ..Default::default() }),
             stats: crate::audio::Stats { cpu: Some(37), ram: Some(50), clock: Some(605) },
             ..Default::default()
         }
@@ -3284,8 +3321,105 @@ mod tests {
         live_json(next_msg(&mut ws).await);
         f.live_tx.send(mark_state()).unwrap();
         let v = live_json(next_msg(&mut ws).await);
-        assert_eq!(v["media"], json!({ "title": MARK, "artist": MARK_ARTIST }));
+        assert_eq!((&v["media"]["title"], &v["media"]["artist"]), (&json!(MARK), &json!(MARK_ARTIST)));
         assert_eq!(v["stats"], json!({ "cpu": 37, "clock": 605 }));
+    }
+
+    const COVER_PNG: &[u8] = b"\x89PNG\r\n\x1a\ncover";
+
+    fn cover_state() -> crate::audio::LiveState {
+        let media = crate::audio::Media {
+            title: Some(MARK.into()),
+            artist: Some(MARK_ARTIST.into()),
+            album: Some("Album".into()),
+            playing: true,
+            position_ms: 42_000,
+            duration_ms: Some(215_000),
+            can_seek: true,
+            can_prev: false,
+            can_next: true,
+            shuffle: Some(false),
+            repeat: Some(Repeat::List),
+            cover: crate::audio::Cover::new(COVER_PNG.to_vec()).map(Arc::new),
+            spotify: true,
+            anchor: 3,
+        };
+        crate::audio::LiveState { media: Some(media), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn live_media_object_shape() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        let state = cover_state();
+        let rev = state.media.as_ref().unwrap().cover.as_ref().unwrap().rev.clone();
+        f.live_tx.send(state).unwrap();
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!(
+            v["media"],
+            json!({
+                "title": MARK, "artist": MARK_ARTIST, "album": "Album", "playing": true,
+                "position_ms": 42_000, "duration_ms": 215_000, "can_seek": true, "can_prev": false, "can_next": true,
+                "shuffle": false, "repeat": "list", "cover": rev, "app": "spotify",
+            })
+        );
+        f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!(
+            v["media"],
+            json!({
+                "title": null, "artist": null, "album": null, "playing": false,
+                "position_ms": 0, "duration_ms": null, "can_seek": false, "can_prev": false, "can_next": false,
+                "shuffle": null, "repeat": null, "cover": null, "app": "other",
+            })
+        );
+    }
+
+    fn cover_req(uri: &str, token: Option<&str>) -> Request<Body> {
+        let mut b = Request::builder().uri(uri).header("host", "192.168.1.2:7878");
+        if let Some(token) = token {
+            b = b.header("authorization", format!("Bearer {token}"));
+        }
+        b.body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn cover_route_auth_and_rev() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let state = cover_state();
+        let uri = format!("/api/cover/{}", state.media.as_ref().unwrap().cover.as_ref().unwrap().rev);
+        f.live_tx.send(state).unwrap();
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&"0".repeat(64)))).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        for wrong in ["/api/cover/0123456789abcdef", "/api/cover/..%5Ctapamori.toml"] {
+            let (s, _, _) = send_raw(&f, REMOTE, cover_req(wrong, Some(&t))).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{wrong}");
+        }
+        let (s, h, body) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, COVER_PNG);
+        assert_eq!(h["content-type"], "image/png");
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["cache-control"], "private, max-age=31536000, immutable");
+    }
+
+    #[tokio::test]
+    async fn cover_route_404_without_cover() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let state = cover_state();
+        let uri = format!("/api/cover/{}", state.media.as_ref().unwrap().cover.as_ref().unwrap().rev);
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
