@@ -59,7 +59,8 @@ pub enum PlayerCmd {
 }
 
 pub trait MediaControl: Send + Sync {
-    fn run(&self, cmd: PlayerCmd) -> Result<(), String>;
+    /// `deadline` is the press's one deadline: a command still queued then is dropped.
+    fn run(&self, cmd: PlayerCmd, deadline: Instant) -> Result<(), String>;
 }
 
 pub const MEDIA_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -68,6 +69,7 @@ const MEDIA_COMMAND_UNAVAILABLE: &str = "Media command worker is unavailable";
 const MEDIA_SESSION_FAILED: &str = "Could not query the media session";
 const MEDIA_COMMAND_FAILED: &str = "Could not run the media command";
 const MEDIA_COMMAND_UNSUPPORTED: &str = "not supported by the player";
+const PLAYER_CHANGED: &str = "the player changed, try again";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repeat {
@@ -144,13 +146,6 @@ impl Media {
     }
 }
 
-/// The chosen session also decides the top-level `playing`, so play_pause and now_playing never disagree.
-fn follow_media(state: &mut LiveState) {
-    if let Some(m) = &state.media {
-        state.playing = Some(m.playing);
-    }
-}
-
 type Track = (Option<String>, Option<String>, Option<String>);
 
 /// The current track's cover. A thumbnail can arrive after the title, so after a track change it is
@@ -196,7 +191,7 @@ impl PartialEq for Media {
 
 pub struct SessionInfo {
     pub aumid: String,
-    pub playing: bool,
+    pub status: PlaybackStatus,
     pub current: bool,
 }
 
@@ -206,12 +201,14 @@ pub fn is_spotify(aumid: &str) -> bool {
 }
 
 /// Playing Spotify, then playing (Windows' current first), then paused Spotify, then current.
+/// Only Paused counts as paused: a stopped, closed or changing Spotify ranks below Windows' current session.
 pub fn choose_session(c: &[SessionInfo]) -> Option<usize> {
     let find = |rule: &dyn Fn(&SessionInfo) -> bool| c.iter().position(rule);
-    find(&|s| s.playing && is_spotify(&s.aumid))
-        .or_else(|| find(&|s| s.playing && s.current))
-        .or_else(|| find(&|s| s.playing))
-        .or_else(|| find(&|s| is_spotify(&s.aumid)))
+    let playing = |s: &SessionInfo| s.status == PlaybackStatus::Playing;
+    find(&|s| playing(s) && is_spotify(&s.aumid))
+        .or_else(|| find(&|s| playing(s) && s.current))
+        .or_else(|| find(&playing))
+        .or_else(|| find(&|s| s.status == PlaybackStatus::Paused && is_spotify(&s.aumid)))
         .or_else(|| find(&|s| s.current))
 }
 
@@ -440,57 +437,69 @@ fn chosen_session(manager: &SessionManager) -> WindowsResult<Option<MediaSession
     select_media_session(manager, None)
 }
 
+/// With a displayed session: that session, or None once it is gone (never another app, Ruling V).
+/// Without one: the choice of `choose_session`.
 fn select_media_session(
     manager: &SessionManager,
     displayed: Option<&MediaSession>,
 ) -> WindowsResult<Option<MediaSession>> {
     let aumid = |s: &MediaSession| s.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
-    let sessions: Vec<MediaSession> = manager.GetSessions()?.into_iter().collect();
+    let mut sessions: Vec<MediaSession> = manager.GetSessions()?.into_iter().collect();
     if let Some(displayed) = displayed {
+        // `==` on WinRT objects is COM identity.
         if let Some(session) = sessions.iter().find(|&session| session == displayed) {
             return Ok(Some(session.clone()));
         }
-        // The polling and command managers can return different objects for one app.
+        // The polling and command managers can return different objects for one session: rank its app's sessions only.
         let id = aumid(displayed);
-        if !id.is_empty() {
-            let mut matching_app = sessions.iter().filter(|session| aumid(session) == id);
-            if let (Some(session), None) = (matching_app.next(), matching_app.next()) {
-                return Ok(Some(session.clone()));
-            }
-        }
+        sessions.retain(|session| !id.is_empty() && aumid(session) == id);
     }
-    // shortcut: "current" matches by app id, so two sessions of one app (browser tabs) both count; compare session identity if that matters.
-    let current = manager.GetCurrentSession().ok().map(|s| aumid(&s));
+    let current = manager.GetCurrentSession().ok();
+    // Windows' current session by identity; by app id only when no listed object is the same one.
+    let same_object = current.as_ref().is_some_and(|c| sessions.contains(c));
+    let current_id = current.as_ref().map(aumid);
     let infos: Vec<SessionInfo> = sessions
         .iter()
         .map(|s| {
             let aumid = aumid(s);
             SessionInfo {
-                playing: session_playback(Ok(s.clone())) == Ok(Some(true)),
-                current: current.as_ref() == Some(&aumid),
+                status: s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).unwrap_or(PlaybackStatus::Closed),
+                current: if same_object { current.as_ref() == Some(s) } else { current_id.as_ref() == Some(&aumid) },
                 aumid,
             }
         })
         .collect();
-    Ok(choose_session(&infos).map(|i| sessions[i].clone()))
+    // The displayed app is still there but none of its sessions ranks: take its first.
+    let fallback = displayed.and(Some(0)).filter(|_| !sessions.is_empty());
+    Ok(choose_session(&infos).or(fallback).map(|i| sessions[i].clone()))
 }
 
 struct MediaRequest {
     cmd: PlayerCmd,
+    /// The session the deck showed when the press arrived.
+    displayed: Option<Arc<MediaSession>>,
     deadline: Instant,
     reply: mpsc::Sender<Result<(), String>>,
 }
 
-struct WindowsMediaControl(mpsc::SyncSender<MediaRequest>);
+struct WindowsMediaControl {
+    tx: mpsc::SyncSender<MediaRequest>,
+    live: watch::Receiver<LiveState>,
+}
 
 impl MediaControl for WindowsMediaControl {
-    fn run(&self, cmd: PlayerCmd) -> Result<(), String> {
-        let deadline = Instant::now() + MEDIA_COMMAND_TIMEOUT;
+    fn run(&self, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
+        let displayed = self.live.borrow().media.as_ref().and_then(|media| media.session.clone());
         let (reply, result) = mpsc::channel();
-        self.0.try_send(MediaRequest { cmd, deadline, reply }).map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => "Media command worker is busy".to_owned(),
-            mpsc::TrySendError::Disconnected(_) => MEDIA_COMMAND_UNAVAILABLE.to_owned(),
-        })?;
+        match self.tx.try_send(MediaRequest { cmd, displayed, deadline, reply }) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => return Err("Media command worker is busy".to_owned()),
+            // The worker never started (no apartment) or has died: the command did not run.
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                route::<()>(cmd, false, Err(MEDIA_COMMAND_UNAVAILABLE))?;
+                return run_without_media_session(cmd, crate::actions::run);
+            }
+        }
         result.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|error| {
             match error {
                 mpsc::RecvTimeoutError::Timeout => MEDIA_COMMAND_TIMED_OUT.to_owned(),
@@ -507,13 +516,12 @@ pub fn spawn_media_control(live: watch::Receiver<LiveState>) -> Arc<dyn MediaCon
             return;
         };
         let mut manager = None;
-        for MediaRequest { cmd, deadline, reply } in rx {
-            let displayed = live.borrow().media.as_ref().and_then(|media| media.session.clone());
+        for MediaRequest { cmd, displayed, deadline, reply } in rx {
             let result = run_media_command(&mut manager, displayed.as_deref(), cmd, deadline);
             let _ = reply.send(result);
         }
     });
-    Arc::new(WindowsMediaControl(tx))
+    Arc::new(WindowsMediaControl { tx, live })
 }
 
 fn media_command_time_left(deadline: Instant) -> Result<Duration, String> {
@@ -531,24 +539,48 @@ fn run_media_command(
     deadline: Instant,
 ) -> Result<(), String> {
     media_command_time_left(deadline)?;
+    let session = find_media_session(manager, displayed, deadline);
+    media_command_time_left(deadline)?;
+    match route(cmd, displayed.is_some(), session)? {
+        Some(session) => run_session_command(&session, cmd, deadline),
+        None => run_without_media_session(cmd, crate::actions::run),
+    }
+}
+
+fn find_media_session(
+    manager: &mut Option<SessionManager>,
+    displayed: Option<&MediaSession>,
+    deadline: Instant,
+) -> Result<Option<MediaSession>, &'static str> {
     let current_manager = match &mut *manager {
         Some(manager) => manager,
         slot @ None => {
             let request = SessionManager::RequestAsync().map_err(|_| MEDIA_SESSION_FAILED)?;
-            let manager = wait_async!(request, deadline.saturating_duration_since(Instant::now()));
-            media_command_time_left(deadline)?;
-            slot.insert(manager.ok_or(MEDIA_SESSION_FAILED)?)
+            // At most 3 s, so a hung request still leaves time for the media key.
+            let wait = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));
+            slot.insert(wait_async!(request, wait).ok_or(MEDIA_SESSION_FAILED)?)
         }
     };
-    let session = select_media_session(current_manager, displayed).map_err(|_| {
+    select_media_session(current_manager, displayed).map_err(|_| {
         *manager = None;
         MEDIA_SESSION_FAILED
-    })?;
-    media_command_time_left(deadline)?;
+    })
+}
+
+/// Where a command goes (Ruling V): `Ok(Some)` to that session, `Ok(None)` to the media key.
+/// A displayed session that is gone is an error; a failed query or worker sends play/next/previous as media keys.
+fn route<S>(cmd: PlayerCmd, displayed: bool, session: Result<Option<S>, &'static str>) -> Result<Option<S>, &'static str> {
     match session {
-        Some(session) => run_session_command(&session, cmd, deadline),
-        None => run_without_media_session(cmd, crate::actions::run),
+        Ok(None) if displayed => Err(PLAYER_CHANGED),
+        Err(_) if matches!(cmd, PlayerCmd::PlayPause | PlayerCmd::Next | PlayerCmd::Previous) => Ok(None),
+        other => other,
     }
+}
+
+/// Ruling X: the offset counts from the timeline's StartTime and stops at its EndTime, in 100 ns ticks.
+fn seek_ticks(ms: u64, start: i64, end: Option<i64>) -> Option<i64> {
+    let target = i64::try_from(ms).ok()?.checked_mul(10_000)?.checked_add(start)?;
+    Some(end.filter(|&end| end > start).map_or(target, |end| target.min(end)))
 }
 
 pub(crate) fn run_without_media_session(
@@ -589,9 +621,11 @@ fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant
         PlayerCmd::Next => session.TrySkipNextAsync(),
         PlayerCmd::Previous => session.TrySkipPreviousAsync(),
         PlayerCmd::Seek(ms) => {
-            let ticks = i64::try_from(ms).ok().and_then(|ms| ms.checked_mul(10_000))
-                .ok_or("Seek position is out of range")?;
-            session.TryChangePlaybackPositionAsync(ticks)
+            let timeline = session.GetTimelineProperties().ok();
+            let start = timeline.as_ref().and_then(|t| t.StartTime().ok()).map_or(0, |t| t.Duration);
+            let end = timeline.as_ref().and_then(|t| t.EndTime().ok()).map(|t| t.Duration);
+            let target = seek_ticks(ms, start, end).ok_or("Seek position is out of range")?;
+            session.TryChangePlaybackPositionAsync(target)
         }
         PlayerCmd::Shuffle => {
             let current = info.IsShuffleActive().and_then(|value| value.Value())
@@ -883,8 +917,8 @@ pub fn spawn_poller(tx: watch::Sender<LiveState>, wants: Arc<Wants>) -> thread::
                 LiveState::default()
             };
             next.foreground = foreground_exe();
+            // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
-            follow_media(&mut next);
             // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
             tx.send_if_modified(|current| {
                 let changed = *current != next;
@@ -1344,24 +1378,35 @@ mod tests {
         println!("media median: {median:.3} ms, max: {max:.3} ms, value present: {found}");
     }
 
-    fn session(aumid: &str, playing: bool, current: bool) -> SessionInfo {
-        SessionInfo { aumid: aumid.into(), playing, current }
+    const PLAYING: PlaybackStatus = PlaybackStatus::Playing;
+    const PAUSED: PlaybackStatus = PlaybackStatus::Paused;
+    const STOPPED: PlaybackStatus = PlaybackStatus::Stopped;
+
+    fn session(aumid: &str, status: PlaybackStatus, current: bool) -> SessionInfo {
+        SessionInfo { aumid: aumid.into(), status, current }
     }
 
     #[test]
     fn choose_session_order() {
         const STORE: &str = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
-        let cases: [(&[SessionInfo], Option<usize>); 6] = [
+        let cases: [(&[SessionInfo], Option<usize>); 11] = [
             // 1. a playing Spotify session beats a playing current one
-            (&[session("chrome", true, true), session(STORE, true, false)], Some(1)),
+            (&[session("chrome", PLAYING, true), session(STORE, PLAYING, false)], Some(1)),
             // 2. playing, Windows' current first
-            (&[session("a", true, false), session("b", true, true), session("Spotify.exe", false, false)], Some(1)),
-            (&[session("Spotify.exe", false, true), session("a", true, false)], Some(1)),
+            (&[session("a", PLAYING, false), session("b", PLAYING, true), session("Spotify.exe", PAUSED, false)], Some(1)),
+            (&[session("Spotify.exe", PAUSED, true), session("a", PLAYING, false)], Some(1)),
+            // two playing sessions of one app: the one that is Windows' current wins
+            (&[session("chrome", PLAYING, false), session("chrome", PLAYING, true)], Some(1)),
             // 3. paused Spotify beats a paused current one
-            (&[session("chrome", false, true), session("Spotify.exe", false, false)], Some(1)),
+            (&[session("chrome", PAUSED, true), session("Spotify.exe", PAUSED, false)], Some(1)),
+            (&[session("Spotify.exe", PAUSED, false), session("other", PAUSED, true)], Some(0)),
+            // a stopped (or closed, changing) Spotify is not paused: Windows' current one wins
+            (&[session("Spotify.exe", STOPPED, false), session("other", PAUSED, true)], Some(1)),
+            (&[session("Spotify.exe", PlaybackStatus::Changing, false), session("other", STOPPED, true)], Some(1)),
             // 4. Windows' current one
-            (&[session("a", false, false), session("b", false, true)], Some(1)),
-            (&[session("a", false, false)], None),
+            (&[session("a", PAUSED, false), session("b", PAUSED, true)], Some(1)),
+            (&[session("a", PAUSED, false)], None),
+            (&[session("Spotify.exe", PlaybackStatus::Closed, false)], None),
         ];
         for (i, (sessions, expected)) in cases.into_iter().enumerate() {
             assert_eq!(choose_session(sessions), expected, "case {i}");
@@ -1486,22 +1531,40 @@ mod tests {
     }
 
     #[test]
-    fn top_level_playing_follows_chosen_session() {
-        let mut state = LiveState {
-            playing: Some(false),
-            media: Some(Media { playing: true, ..Default::default() }),
-            ..Default::default()
-        };
-        follow_media(&mut state);
-        assert_eq!(state.playing, Some(true));
-        state.media.as_mut().unwrap().playing = false;
-        state.playing = None;
-        follow_media(&mut state);
-        assert_eq!(state.playing, Some(false));
-        // Without media (no session, or no media key on the deck) Windows' current session stays.
-        let mut state = LiveState { playing: Some(true), ..Default::default() };
-        follow_media(&mut state);
-        assert_eq!(state.playing, Some(true));
+    fn route_follows_ruling_v() {
+        use PlayerCmd::*;
+        let transport = [PlayPause, Next, Previous];
+        let others = [Seek(1_000), Shuffle, Repeat];
+        for cmd in transport.into_iter().chain(others) {
+            // A session found is commanded, shown or not.
+            assert_eq!(route(cmd, true, Ok(Some(7))), Ok(Some(7)), "{cmd:?}");
+            assert_eq!(route(cmd, false, Ok(Some(7))), Ok(Some(7)), "{cmd:?}");
+            // The shown session is gone: never another app.
+            assert_eq!(route::<u8>(cmd, true, Ok(None)), Err(PLAYER_CHANGED), "{cmd:?}");
+            // Nothing shown and no session: the media key (run_without_media_session refuses the rest).
+            assert_eq!(route::<u8>(cmd, false, Ok(None)), Ok(None), "{cmd:?}");
+        }
+        for failure in [MEDIA_SESSION_FAILED, MEDIA_COMMAND_UNAVAILABLE] {
+            for cmd in transport {
+                assert_eq!(route::<u8>(cmd, true, Err(failure)), Ok(None), "{cmd:?}");
+                assert_eq!(route::<u8>(cmd, false, Err(failure)), Ok(None), "{cmd:?}");
+            }
+            for cmd in others {
+                assert_eq!(route::<u8>(cmd, false, Err(failure)), Err(failure), "{cmd:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn seek_counts_from_start_time_and_stops_at_end_time() {
+        assert_eq!(seek_ticks(61_000, 0, Some(2_150_000_000)), Some(610_000_000));
+        assert_eq!(seek_ticks(1_000, 50_000_000, Some(2_150_000_000)), Some(60_000_000));
+        assert_eq!(seek_ticks(300_000, 50_000_000, Some(2_150_000_000)), Some(2_150_000_000));
+        // No usable end: no clamp.
+        assert_eq!(seek_ticks(300_000, 0, Some(0)), Some(3_000_000_000));
+        assert_eq!(seek_ticks(300_000, 0, None), Some(3_000_000_000));
+        assert_eq!(seek_ticks(u64::MAX, 0, None), None);
+        assert_eq!(seek_ticks(1, i64::MAX, None), None);
     }
 
     #[test]

@@ -380,14 +380,21 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
     let action = match (action, req.cmd.as_deref()) {
         (Action::Player { .. }, Some("volume")) => Action::Volume { level: None },
         (Action::Player { .. }, cmd) => {
-            let cmd = match parse_player_command(cmd, req.value.as_ref()) {
+            let duration = st.live.borrow().media.as_ref().and_then(|m| m.duration_ms);
+            let cmd = match parse_player_command(cmd, req.value.as_ref(), duration) {
                 Ok(cmd) => cmd,
-                Err(message) => return err(StatusCode::BAD_REQUEST, message),
+                Err(message) => {
+                    logln!("[press] rejected: {message} for {label}");
+                    return err(StatusCode::BAD_REQUEST, message);
+                }
             };
             logln!("[press] {label}");
             return press_result(&label, run_player_command(&st, cmd).await);
         }
-        (_, Some(_)) => return err(StatusCode::BAD_REQUEST, "This button takes no command"),
+        (_, Some(_)) => {
+            logln!("[press] rejected: command for {label}");
+            return err(StatusCode::BAD_REQUEST, "This button takes no command");
+        }
         (action, None) => action,
     };
     let action = match (action, req.value) {
@@ -421,15 +428,23 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
     press_result(&label, result)
 }
 
-fn parse_player_command(cmd: Option<&str>, value: Option<&serde_json::Value>) -> Result<PlayerCmd, &'static str> {
+/// `duration_ms`: the latest live track's, if known; a seek past it is refused (Ruling X).
+fn parse_player_command(
+    cmd: Option<&str>,
+    value: Option<&serde_json::Value>,
+    duration_ms: Option<u64>,
+) -> Result<PlayerCmd, &'static str> {
     let cmd = match cmd {
         None => return Err("Missing player command"),
         Some("seek") => {
             const MAX_SEEK_MS: u64 = 24 * 60 * 60 * 1_000;
-            return value.ok_or("Missing value")?.as_u64()
+            let ms = value.ok_or("Missing value")?.as_u64()
                 .filter(|&ms| ms <= MAX_SEEK_MS)
-                .map(PlayerCmd::Seek)
-                .ok_or("Value must be a whole number from 0 to 86400000");
+                .ok_or("Value must be a whole number from 0 to 86400000")?;
+            if duration_ms.is_some_and(|d| ms > d) {
+                return Err("Value is past the end of the track");
+            }
+            return Ok(PlayerCmd::Seek(ms));
         }
         Some("play_pause") => PlayerCmd::PlayPause,
         Some("next") => PlayerCmd::Next,
@@ -467,6 +482,7 @@ impl Failure {
     }
 }
 
+/// One deadline for the whole press: the queue and the WinRT calls get the same one, never a fresh budget.
 async fn run_player_command(st: &AppState, cmd: PlayerCmd) -> Result<(), Failure> {
     let control = st.media_control.clone();
     let deadline = Instant::now() + MEDIA_COMMAND_TIMEOUT;
@@ -474,7 +490,7 @@ async fn run_player_command(st: &AppState, cmd: PlayerCmd) -> Result<(), Failure
         if Instant::now() >= deadline {
             return Err(MEDIA_COMMAND_TIMED_OUT.into());
         }
-        control.run(cmd)
+        control.run(cmd, deadline)
     });
     let result = match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), &mut job).await {
         Ok(Ok(result)) => result,
@@ -1203,14 +1219,16 @@ mod tests {
 
     struct RecordingMedia {
         calls: Mutex<Vec<PlayerCmd>>,
+        deadlines: Mutex<Vec<Instant>>,
         // None models the worker finding no session.
         outcome: Mutex<Option<Result<(), String>>>,
         runner: Runner,
     }
 
     impl MediaControl for RecordingMedia {
-        fn run(&self, cmd: PlayerCmd) -> Result<(), String> {
+        fn run(&self, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
             self.calls.lock().unwrap().push(cmd);
+            self.deadlines.lock().unwrap().push(deadline);
             let outcome = self.outcome.lock().unwrap().clone();
             match outcome {
                 Some(result) => result,
@@ -1250,6 +1268,7 @@ mod tests {
         });
         let media_control = Arc::new(RecordingMedia {
             calls: Mutex::new(Vec::new()),
+            deadlines: Mutex::new(Vec::new()),
             outcome: Mutex::new(Some(Ok(()))),
             runner: runner.clone(),
         });
@@ -3525,6 +3544,44 @@ mod tests {
             PlayerCmd::Seek(61_000), PlayerCmd::Seek(0), PlayerCmd::Seek(86_400_000),
         ]);
         assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn seek_past_the_known_duration_is_400() {
+        let f = fx_tiles(PLAYER_TOML);
+        let media = crate::audio::Media { title: Some(MARK.into()), duration_ms: Some(215_000), ..Default::default() };
+        f.live_tx.send(crate::audio::LiveState { media: Some(media), ..Default::default() }).unwrap();
+        for value in [0, 215_000] {
+            let body = json!({ "id": 0, "cmd": "seek", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        }
+        let body = json!({ "id": 0, "cmd": "seek", "value": 215_001 });
+        assert_eq!(press_player_body(&f, body).await,
+            (StatusCode::BAD_REQUEST, json!({ "error": "Value is past the end of the track" })));
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::Seek(0), PlayerCmd::Seek(215_000)]);
+    }
+
+    #[test]
+    fn parse_player_command_checks_seek_against_duration() {
+        let v = |n: u64| json!(n);
+        assert_eq!(parse_player_command(Some("seek"), Some(&v(9_000)), Some(10_000)), Ok(PlayerCmd::Seek(9_000)));
+        assert_eq!(parse_player_command(Some("seek"), Some(&v(10_001)), Some(10_000)), Err("Value is past the end of the track"));
+        // Unknown duration: only the 24 h cap.
+        assert_eq!(parse_player_command(Some("seek"), Some(&v(86_400_000)), None), Ok(PlayerCmd::Seek(86_400_000)));
+        assert_eq!(parse_player_command(Some("next"), None, Some(0)), Ok(PlayerCmd::Next));
+    }
+
+    #[tokio::test]
+    async fn player_command_gets_the_handlers_one_deadline() {
+        let f = fx_tiles(PLAYER_TOML);
+        let token = pair(&f).await;
+        let rev = deck_rev(&f, &token).await;
+        let before = Instant::now();
+        let (status, _, _) = press_with_revision(&f, Some(&token), &json!({ "id": 0, "cmd": "next" }).to_string(), &rev).await;
+        let after = Instant::now();
+        assert_eq!(status, StatusCode::OK);
+        let deadline = f.media_control.deadlines.lock().unwrap()[0];
+        assert!(deadline >= before + MEDIA_COMMAND_TIMEOUT && deadline <= after + MEDIA_COMMAND_TIMEOUT);
     }
 
     #[tokio::test]

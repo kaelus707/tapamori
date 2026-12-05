@@ -891,7 +891,8 @@ function renderForm() {
   // A player takes no icon or image; its two layouts are its two presets.
   $("f-icon-row").hidden = $("f-image-row").hidden = k.action === "player";
   $("f-layout-row").hidden = k.action !== "player";
-  if (k.action === "player") $("f-layout").value = preset;
+  // From the layout, not the matched preset: an own label or an unknown layout would leave the select blank.
+  if (k.action === "player") $("f-layout").value = k.layout === "cover" ? "player-cover" : "player-compact";
   $("f-repeat").checked = k.repeat ?? REPEAT_DEFAULT.includes(k.action);
 }
 

@@ -7,6 +7,7 @@ var RECONNECT_MS = 3000;
 var HEARTBEAT_MS = 5000; // a stopped PC shows as offline without waiting for a tap
 var FETCH_MS = 4000;     // deadline for every request
 var MACRO_MS = 25000;    // deadline for a macro key: the PC may run it up to 20 s
+var MEDIA_MS = 7000;     // deadline for a media key: the PC answers within its own 5 s
 var MIN_KEY_W = 44; // Apple's minimum touch target, in CSS px (= pt)
 var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch into slabs
 var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
@@ -262,7 +263,8 @@ function repaint() { Array.prototype.forEach.call(grid.children, paintKey); plCl
 function paintKey(el) {
   var s = liveState || {}, k = el.kind;
   if (k === 'mute' || k === 'play_pause' || k === 'now_playing') {
-    var on = k === 'mute' ? s.muted : s.playing;
+    // A now_playing key with a session follows that session; play_pause follows Windows' current one, as its key does.
+    var on = k === 'mute' ? s.muted : k === 'now_playing' && s.media ? s.media.playing : s.playing;
     el.classList.toggle('is-on', on === true);
     if (on == null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
     if (k === 'now_playing') paintMedia(el, s);
@@ -301,7 +303,7 @@ function paintVolume(sl) {
 function paintMedia(el, s) {
   var m = s.media || null;
   el.classList.toggle('has-media', m !== null);
-  el.np.state.textContent = s.playing === true ? '\u275A\u275A' : '\u25B6';
+  el.np.state.textContent = (m ? m.playing : s.playing) === true ? '\u275A\u275A' : '\u25B6';
   el.np.title.textContent = m ? m.title || 'Unknown title' : '';
   el.np.artist.textContent = m && m.artist ? m.artist : '';
   el.np.artist.hidden = !(m && m.artist);
@@ -885,7 +887,7 @@ function trackKey(m) { return m ? [m.title, m.artist, m.album, m.dur].join('\n')
 
 function plPos(m) { return TapamoriPlayer.extrapolate(m.pos, m.at, Date.now(), m.playing, m.dur); }
 
-// The progress bar: a drag previews and sends one seek on release; arrow keys seek 5 s.
+// The progress bar: a drag previews and sends one seek on release; arrow keys seek 5 s, Home and End to either end.
 function seekInput(el) {
   var p = el.pl, bar = p.bar;
   var at = function (e) { var r = bar.getBoundingClientRect(); return (e.clientX - r.left) / r.width; };
@@ -906,11 +908,11 @@ function seekInput(el) {
   });
   ['pointercancel', 'lostpointercapture'].forEach(function (t) { bar.addEventListener(t, function (e) { if (mine(e)) endSeek(el); }); });
   bar.addEventListener('keydown', function (e) {
-    var d = { ArrowRight: 5000, ArrowUp: 5000, ArrowLeft: -5000, ArrowDown: -5000 }[e.key];
-    if (!d || p.seek) return;
-    e.preventDefault();
     var m = liveState && liveState.media;
-    if (bar.getAttribute('aria-disabled') !== 'true' && m) seekTo(el, Math.max(0, Math.min(m.dur, Math.round(plPos(m)) + d)));
+    var t = TapamoriPlayer.keySeek(e.key, m ? plPos(m) : 0, m && m.dur > 0 ? m.dur : 0);
+    if (t === null || p.seek) return;
+    e.preventDefault();
+    if (bar.getAttribute('aria-disabled') !== 'true' && m) seekTo(el, t);
   });
 }
 
@@ -963,13 +965,16 @@ function paintPlayer(el) {
   paintProgress(el);
 }
 
-function paintProgress(el) {
+// tick: the clock's repaint. It leaves the value text alone while the bar has focus and no drag runs,
+// so VoiceOver does not read it out every second; live news, seeks and drags still update it.
+function paintProgress(el, tick) {
   var p = el.pl, m = liveState && liveState.media, P = TapamoriPlayer;
   var dur = m && m.dur > 0 ? m.dur : null;
   var pos = !m ? null : p.seek && dur ? P.seekTarget(p.seek.f, dur) : plPos(m);
   p.pos.textContent = pos === null ? '' : P.fmt(pos);
   p.rem.textContent = pos === null ? '' : P.remaining(pos, dur);
   p.bar.fill.style.width = dur ? pos / dur * 100 + '%' : '0';
+  if (tick === true && !p.seek && document.activeElement === p.bar) return;
   p.bar.setAttribute('aria-valuemin', '0');
   p.bar.setAttribute('aria-valuemax', String(dur ? Math.round(dur / 1000) : 0));
   p.bar.setAttribute('aria-valuenow', String(pos === null ? 0 : Math.round(pos / 1000)));
@@ -1025,7 +1030,7 @@ function plClock() {
   if (on && !plTimer) {
     plTimer = setInterval(function () {
       plClock();
-      if (plTimer) Array.prototype.forEach.call(grid.querySelectorAll('.player'), paintProgress);
+      if (plTimer) Array.prototype.forEach.call(grid.querySelectorAll('.player'), function (el) { paintProgress(el, true); });
     }, 250);
   } else if (!on && plTimer) {
     clearInterval(plTimer);
@@ -1317,7 +1322,8 @@ async function send(btn, id, tap) {
   if (tap.sid !== session || tap.gen !== pressGen || pollTimer) { inflight--; endRunning(btn, tap.key); return null; }
   // The deck was redrawn meanwhile (a 409 or heartbeat): the id may mean another key now.
   if (tap.rev !== rev) { inflight--; endRunning(btn, tap.key); toast('Deck changed – tap again'); return false; }
-  var r = await api('POST', '/api/press', tap.body, tap.rev, btn.kind === 'multi' ? MACRO_MS : undefined);
+  var media = btn.kind === 'now_playing' || tap.body.cmd !== undefined; // only player commands carry a cmd here
+  var r = await api('POST', '/api/press', tap.body, tap.rev, btn.kind === 'multi' ? MACRO_MS : media ? MEDIA_MS : undefined);
   inflight--;
   endRunning(btn, tap.key);
   if (stale(r)) return null;

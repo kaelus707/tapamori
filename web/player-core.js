@@ -34,7 +34,17 @@ var TapamoriPlayer = (function () {
     return typeof dur === 'number' && dur > 0 ? fmt(pos) + ' of ' + fmt(dur) : fmt(pos);
   }
 
-  return { fmt: fmt, remaining: remaining, extrapolate: extrapolate, seekTarget: seekTarget, nextRepeat: nextRepeat, valueText: valueText };
+  // A key on the progress bar: arrows step 5 s, Home seeks to the start, End to 1 s before the end; other keys null.
+  function keySeek(key, pos, dur) {
+    var step = { ArrowRight: 5000, ArrowUp: 5000, ArrowLeft: -5000, ArrowDown: -5000 }[key];
+    var t = key === 'Home' ? 0 : key === 'End' ? dur - 1000 : step ? Math.round(pos) + step : null;
+    return t === null ? null : Math.max(0, Math.min(dur, t));
+  }
+
+  return {
+    fmt: fmt, remaining: remaining, extrapolate: extrapolate, seekTarget: seekTarget, nextRepeat: nextRepeat,
+    valueText: valueText, keySeek: keySeek
+  };
 }());
 
 if (typeof module !== 'undefined') module.exports = TapamoriPlayer;

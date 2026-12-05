@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { fmt, remaining, extrapolate, seekTarget, nextRepeat, valueText } = require('./player-core.js');
+const { fmt, remaining, extrapolate, seekTarget, nextRepeat, valueText, keySeek } = require('./player-core.js');
 
 test('fmt', () => {
   assert.equal(fmt(0), '0:00');
@@ -42,4 +42,17 @@ test('nextRepeat cycles off, list, track', () => {
 test('valueText', () => {
   assert.equal(valueText(83000, 215000), '1:23 of 3:35');
   assert.equal(valueText(83000, null), '1:23');
+});
+
+test('keySeek: arrows step 5 s, Home to the start, End to 1 s before the end', () => {
+  assert.equal(keySeek('ArrowRight', 10200, 200000), 15200);
+  assert.equal(keySeek('ArrowUp', 10200.4, 200000), 15200);
+  assert.equal(keySeek('ArrowLeft', 3000, 200000), 0);
+  assert.equal(keySeek('ArrowDown', 10000, 200000), 5000);
+  assert.equal(keySeek('ArrowRight', 198000, 200000), 200000);
+  assert.equal(keySeek('Home', 90000, 200000), 0);
+  assert.equal(keySeek('End', 90000, 200000), 199000);
+  assert.equal(keySeek('End', 0, 500), 0);
+  assert.equal(keySeek('Enter', 90000, 200000), null);
+  assert.equal(keySeek('a', 90000, 200000), null);
 });
