@@ -223,7 +223,15 @@ fn replace_deck(st: &AppState, deck: &mut Deck, new: Deck) {
 /// Colour family of a button's action (the `ipad` theme tints by it); no `_` arm, so a new action must pick one.
 fn category(a: &Action) -> &'static str {
     match a {
-        Action::PlayPause | Action::Next | Action::Previous | Action::Mute | Action::VolumeUp | Action::VolumeDown | Action::Volume { .. } | Action::NowPlaying => "media",
+        Action::PlayPause
+        | Action::Next
+        | Action::Previous
+        | Action::Mute
+        | Action::VolumeUp
+        | Action::VolumeDown
+        | Action::Volume { .. }
+        | Action::NowPlaying
+        | Action::Player { .. } => "media",
         Action::Launch { .. } | Action::Url { .. } => "app",
         Action::Hotkey { .. } | Action::Text { .. } | Action::Multi { .. } => "key",
         Action::Lock | Action::Page { .. } => "system",
@@ -281,12 +289,14 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::AdguardProtection => Some("adguard_protection"),
                         Action::Multi { .. } => Some("multi"),
                         Action::NowPlaying => Some("now_playing"),
+                        Action::Player { .. } => Some("player"),
                         Action::Stat { .. } => Some("stat"),
                         _ => None,
                     };
                     let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
                     match &b.action {
                         Action::Page { page } => button["page"] = json!(page),
+                        Action::Player { layout } => button["layout"] = json!(layout.as_str()),
                         Action::Stat { stat } => button["stat"] = json!(stat.as_str()),
                         // The UI lights these by name from the live state.
                         Action::ObsScene { scene: target } | Action::ObsMute { input: target } => button["target"] = json!(target),
@@ -2031,6 +2041,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn editor_put_rejects_invalid_player_layout() {
+        let f = fx_tiles(PLAIN_TOML);
+        let v = get_config(&f).await;
+        for (action, layout, message) in [
+            ("player", "big", "`layout` must be one of compact, cover"),
+            ("mute", "compact", "only `player` takes `layout`"),
+            ("mute", "cover", "only `player` takes `layout`"),
+        ] {
+            let mut config = v["config"].clone();
+            let button = &mut config["pages"][0]["buttons"][0];
+            button["action"] = json!(action);
+            button["layout"] = json!(layout);
+            if action == "player" {
+                button["icon"] = Value::Null;
+            }
+            let (status, response) = put_config(&f, &v["rev"], &config).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+            assert_eq!(response["error"], message);
+        }
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), PLAIN_TOML);
+    }
+
+    #[tokio::test]
     async fn editor_put_saves_an_empty_symbol_as_none() {
         let f = fx();
         let v = get_config(&f).await;
@@ -3249,6 +3282,7 @@ mod tests {
 [[page.button]]\nlabel='Time'\nicon='T'\naction='stat'\nstat='clock'\n\
 [[page.button]]\nlabel='Plain'\nicon='P'\naction='mute'\n";
     const PLAIN_TOML: &str = "[[page]]\nname='Main'\n[[page.button]]\nlabel='Plain'\nicon='P'\naction='mute'\n";
+    const PLAYER_TOML: &str = "[[button]]\nlabel='Music'\naction='player'\nlayout='cover'\n";
     const MARK: &str = "Mark-Title-7Q";
     const MARK_ARTIST: &str = "Mark-Artist-7Q";
 
@@ -3274,6 +3308,22 @@ mod tests {
         assert_eq!(kinds, ["now_playing", "stat", "stat", "mute"]);
         assert_eq!((b[1]["stat"].as_str(), b[2]["stat"].as_str()), (Some("cpu"), Some("clock")));
         assert!(b[0].get("stat").is_none() && b[3].get("stat").is_none());
+    }
+
+    #[tokio::test]
+    async fn deck_reports_player() {
+        let src = format!("{PLAYER_TOML}[[button]]\nlabel='Compact'\naction='player'\n[[button]]\nlabel='Mute'\naction='mute'\n");
+        let f = fx_tiles(&src);
+        let t = pair(&f).await;
+        let (status, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let buttons = &v["pages"][0]["buttons"];
+        for (index, layout) in [(0, "cover"), (1, "compact")] {
+            assert_eq!(buttons[index]["kind"], "player");
+            assert_eq!(buttons[index]["layout"], layout);
+            assert_eq!(buttons[index]["cat"], "media");
+        }
+        assert!(buttons[2].get("layout").is_none());
     }
 
     #[tokio::test]
@@ -3445,6 +3495,17 @@ mod tests {
         f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
         let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn live_carries_media_for_player() {
+        let f = fx_tiles(PLAYER_TOML);
+        let t = pair(&f).await;
+        f.live_tx.send(mark_state()).unwrap();
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!(v["media"], json!({ "title": MARK, "artist": MARK_ARTIST }));
     }
 
     #[tokio::test]
