@@ -206,11 +206,22 @@ function setLive(s) {
   repaint();
 }
 
-// { title, artist } of strings or null; anything else, or nothing to show, is null.
+// The session's state, or null without a title or artist. Strings or null; a malformed value counts as not supported.
+// `at`: when it arrived; position_ms was measured at sending, so the deck extrapolates from here.
 function liveMedia(m) {
   if (m === null || typeof m !== 'object') return null;
-  var t = typeof m.title === 'string' ? m.title : null, a = typeof m.artist === 'string' ? m.artist : null;
-  return t === null && a === null ? null : { title: t, artist: a };
+  var str = function (v) { return typeof v === 'string' ? v : null; };
+  var ms = function (v) { return typeof v === 'number' && isFinite(v) && v >= 0 ? v : null; };
+  var t = str(m.title), a = str(m.artist);
+  if (t === null && a === null) return null;
+  return {
+    title: t, artist: a, album: str(m.album), playing: m.playing === true, at: Date.now(),
+    pos: ms(m.position_ms) || 0, dur: ms(m.duration_ms),
+    canSeek: m.can_seek === true, canPrev: m.can_prev === true, canNext: m.can_next === true,
+    shuffle: typeof m.shuffle === 'boolean' ? m.shuffle : null,
+    repeat: ['off', 'list', 'track'].indexOf(m.repeat) >= 0 ? m.repeat : null,
+    cover: typeof m.cover === 'string' && /^[\w-]{1,128}$/.test(m.cover) ? m.cover : null // it goes into a URL path
+  };
 }
 
 // Only whole numbers in range survive (cpu/ram 0-100, clock minute of day 0-1439); the rest is null.
@@ -245,7 +256,7 @@ function integrationOn(kind, target, s) {
   return s.obs.inputs_muted[target] === true;
 }
 
-function repaint() { Array.prototype.forEach.call(grid.children, paintKey); }
+function repaint() { Array.prototype.forEach.call(grid.children, paintKey); plClock(); }
 
 // Shows the live state on a key that has one; unknown values and no socket look neutral.
 function paintKey(el) {
@@ -273,12 +284,17 @@ function paintKey(el) {
     el.level.firstChild.style.width = v + '%';
     el.setAttribute('aria-label', el.label + ', Volume ' + v + '%');
   } else if (k === 'volume') {
-    var sl = el.sl;
-    // Its own value stays until it is no longer being set and live news came after its last send or
-    // OPTIMISTIC_MS passed (until then the sent value is the best known one, also as the arrow-key baseline).
-    if (sl.value !== null && !busy(sl) && (sl.release || !liveState)) sl.value = null;
-    paintSlider(sl);
+    paintVolume(el.sl);
+  } else if (k === 'player') {
+    paintPlayer(el);
   }
+}
+
+function paintVolume(sl) {
+  // Its own value stays until it is no longer being set and live news came after its last send or
+  // OPTIMISTIC_MS passed (until then the sent value is the best known one, also as the arrow-key baseline).
+  if (sl.value !== null && !busy(sl) && (sl.release || !liveState)) sl.value = null;
+  paintSlider(sl);
 }
 
 // With a title or artist the key shows them instead of its face; otherwise its normal face and "Nothing playing".
@@ -409,6 +425,7 @@ function validDeck(d) {
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
             (b.kind === 'obs_scene' || b.kind === 'obs_mute' ? str(b.target) : b.target === undefined) &&
             (b.kind === 'stat' ? ['cpu', 'ram', 'clock'].indexOf(b.stat) >= 0 : b.stat === undefined) &&
+            (b.kind === 'player' ? ['compact', 'cover'].indexOf(b.layout) >= 0 : b.layout === undefined) &&
             (b.kind !== 'page' || (Number.isInteger(b.page) && b.page >= 0 && b.page < d.pages.length));
         });
     });
@@ -417,6 +434,7 @@ function validDeck(d) {
 function unpair() {
   stopHold();
   pruneImages([]);
+  dropCover();
   setToken(null);
   show('pair');
 }
@@ -465,10 +483,10 @@ function showPage(i, manual) {
   }
   columns = p.columns;
   buttonCount = p.buttons.length;
-  kinds = p.buttons.map(function (b) { return b.kind; });
+  kinds = p.buttons.map(function (b) { return b.kind === 'player' ? 'player:' + b.layout : b.kind; });
   grid.textContent = '';
   p.buttons.forEach(function (b) {
-    var el = b.kind === 'volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : makeKey(b);
+    var el = b.kind === 'volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : b.kind === 'player' ? makePlayer(b) : makeKey(b);
     grid.appendChild(el);
     paintKey(el); // live state applies on every page
   });
@@ -484,6 +502,7 @@ function showPage(i, manual) {
   grid.classList.remove('slide-next', 'slide-prev');
   if (dir) { void grid.offsetWidth; grid.classList.add(dir > 0 ? 'slide-next' : 'slide-prev'); } // reflow restarts the animation
   layout();
+  plClock();
 }
 
 function flip(dir) {
@@ -602,13 +621,7 @@ function face(el, b) {
   var f = faceOf(el, b);
   var ic = null;
   if (b.symbol) {
-    ic = document.createElementNS(SVG_NS, 'svg');
-    ic.setAttribute('class', 'icon sym');
-    ic.setAttribute('aria-hidden', 'true');
-    var use = document.createElementNS(SVG_NS, 'use');
-    use.setAttribute('href', '/icons.svg#' + b.symbol);
-    ic.appendChild(use);
-    f.appendChild(ic);
+    ic = f.appendChild(sym(b.symbol, 'icon sym'));
   } else if (b.icon) {
     // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
     ic = span(f, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon);
@@ -625,6 +638,17 @@ function face(el, b) {
     }
   }
   span(f, 'label', b.label);
+}
+
+// An Iconoir symbol from the sprite; its strokes take the text color.
+function sym(name, cls) {
+  var ic = document.createElementNS(SVG_NS, 'svg');
+  ic.setAttribute('class', cls);
+  ic.setAttribute('aria-hidden', 'true');
+  var use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', '/icons.svg#' + name);
+  ic.appendChild(use);
+  return ic;
 }
 
 // The symbol or icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
@@ -771,6 +795,283 @@ function makeTile(b) {
   return el;
 }
 
+// The media player: a full-width card of its own controls, each pressing the player key with its cmd.
+// el.pl holds its parts; el.sl is Compact's volume bar, run by the volume slider's code (same sender, cmd "volume").
+function makePlayer(b) {
+  var el = document.createElement('div'), cover = b.layout === 'cover';
+  el.className = 'key player pl-' + (cover ? 'cover' : 'compact');
+  el.setAttribute('role', 'group');
+  el.setAttribute('aria-label', b.label);
+  var f = faceOf(el, b);
+  var p = el.pl = { id: b.id, cover: cover, seek: null, img: null };
+  if (cover) {
+    p.art = span(f, 'pl-art');
+    p.art.appendChild(sym(b.symbol || 'music-double-note', 'pl-ph'));
+  }
+  var body = span(f, 'pl-body'), meta = span(body, 'pl-meta');
+  p.title = span(meta, 'pl-title');
+  p.artist = span(meta, 'pl-artist');
+  if (cover) p.album = span(meta, 'pl-album');
+  var prog = span(body, 'pl-prog');
+  p.pos = span(prog, 'pl-time');
+  p.bar = plBar(prog, 'Playback position');
+  p.rem = span(prog, 'pl-time pl-rem');
+  [p.pos, p.rem].forEach(function (t) { t.setAttribute('aria-hidden', 'true'); }); // the bar's value text says it
+  var ctrls = span(body, 'pl-ctrls');
+  if (cover) p.shuffle = plButton(ctrls, el, 'shuffle', 'Shuffle', 'shuffle');
+  p.prev = plButton(ctrls, el, 'previous', 'Previous track', 'skip-prev');
+  p.play = plButton(ctrls, el, 'play_pause', 'Play', 'play');
+  p.play.classList.add('pl-play');
+  p.next = plButton(ctrls, el, 'next', 'Next track', 'skip-next');
+  if (cover) p.repeat = plButton(ctrls, el, 'repeat', 'Repeat', 'repeat');
+  if (!cover) {
+    var vol = span(body, 'pl-vol');
+    vol.appendChild(sym('sound-low', 'pl-ic'));
+    var vb = plBar(vol, 'Volume');
+    vol.appendChild(sym('sound-high', 'pl-ic'));
+    vb.setAttribute('aria-valuemin', '0');
+    vb.setAttribute('aria-valuemax', '100');
+    el.sl = { el: vb, id: b.id, value: null, release: false, fill: vb.fill, cmd: 'volume' };
+    sliderInput(vb, el.sl);
+  }
+  seekInput(el);
+  return el;
+}
+
+function plBar(parent, label) {
+  var bar = span(parent, 'pl-bar pl-drag');
+  bar.tabIndex = 0;
+  bar.setAttribute('role', 'slider');
+  bar.setAttribute('aria-label', label);
+  bar.fill = span(span(bar, 'pl-track'), 'pl-fill');
+  return bar;
+}
+
+function plButton(parent, el, cmd, label, icon) {
+  var c = document.createElement('button');
+  c.type = 'button';
+  c.className = 'pl-btn';
+  c.setAttribute('aria-label', label);
+  c.appendChild(sym(icon, 'pl-ic'));
+  c.addEventListener('click', function () { plPress(el, c, cmd); });
+  parent.appendChild(c);
+  return c;
+}
+
+// Only on a change: a new href makes the browser revalidate the sprite (it is served no-cache).
+function setSym(c, name) {
+  var use = c.querySelector('use'), href = '/icons.svg#' + name;
+  if (use.getAttribute('href') !== href) use.setAttribute('href', href);
+}
+
+function able(c, on) { if (on) c.removeAttribute('aria-disabled'); else c.setAttribute('aria-disabled', 'true'); }
+
+// Shuffle and repeat show their new state as soon as the PC confirms; the live push follows.
+function plPress(el, c, cmd, value) {
+  if (c.getAttribute('aria-disabled') === 'true') return Promise.resolve(null);
+  var body = { id: el.pl.id, cmd: cmd }, m = liveState && liveState.media;
+  if (value != null) body.value = value;
+  return press(c, el.pl.id, false, body).then(function (ok) {
+    if (ok === true && m && liveState && liveState.media === m) {
+      if (cmd === 'shuffle' && m.shuffle !== null) { m.shuffle = !m.shuffle; repaint(); }
+      if (cmd === 'repeat' && m.repeat !== null) { m.repeat = TapamoriPlayer.nextRepeat(m.repeat); repaint(); }
+    }
+    return ok;
+  });
+}
+
+// What identifies the track: a seek dragged on one track must not land on the next.
+function trackKey(m) { return m ? [m.title, m.artist, m.album, m.dur].join('\n') : ''; }
+
+function plPos(m) { return TapamoriPlayer.extrapolate(m.pos, m.at, Date.now(), m.playing, m.dur); }
+
+// The progress bar: a drag previews and sends one seek on release; arrow keys seek 5 s.
+function seekInput(el) {
+  var p = el.pl, bar = p.bar;
+  var at = function (e) { var r = bar.getBoundingClientRect(); return (e.clientX - r.left) / r.width; };
+  var mine = function (e) { return p.seek !== null && p.seek.pointerId === e.pointerId; };
+  bar.addEventListener('pointerdown', function (e) {
+    if (e.button > 0 || p.seek || bar.getAttribute('aria-disabled') === 'true') return;
+    try { bar.setPointerCapture(e.pointerId); } catch (x) { /* moves outside the bar are lost, the release still lands */ }
+    p.seek = { pointerId: e.pointerId, f: at(e), track: trackKey(liveState.media) };
+    bar.classList.add('is-down');
+    paintProgress(el);
+  });
+  bar.addEventListener('pointermove', function (e) { if (mine(e)) { p.seek.f = at(e); paintProgress(el); } });
+  bar.addEventListener('pointerup', function (e) {
+    if (!mine(e)) return;
+    var track = p.seek.track, m = liveState && liveState.media;
+    endSeek(el);
+    if (m && m.canSeek && m.dur > 0 && trackKey(m) === track) seekTo(el, TapamoriPlayer.seekTarget(at(e), m.dur));
+  });
+  ['pointercancel', 'lostpointercapture'].forEach(function (t) { bar.addEventListener(t, function (e) { if (mine(e)) endSeek(el); }); });
+  bar.addEventListener('keydown', function (e) {
+    var d = { ArrowRight: 5000, ArrowUp: 5000, ArrowLeft: -5000, ArrowDown: -5000 }[e.key];
+    if (!d || p.seek) return;
+    e.preventDefault();
+    var m = liveState && liveState.media;
+    if (bar.getAttribute('aria-disabled') !== 'true' && m) seekTo(el, Math.max(0, Math.min(m.dur, Math.round(plPos(m)) + d)));
+  });
+}
+
+function endSeek(el) {
+  el.pl.seek = null;
+  el.pl.bar.classList.remove('is-down');
+  paintProgress(el);
+}
+
+// The bar jumps to the target at once (the PC pushes no news for a seek); a failed seek puts it back.
+function seekTo(el, target) {
+  var m = liveState.media, was = { pos: m.pos, at: m.at };
+  m.pos = target;
+  m.at = Date.now();
+  repaint();
+  plPress(el, el.pl.bar, 'seek', target).then(function (ok) {
+    if (ok === false && liveState && liveState.media === m) { m.pos = was.pos; m.at = was.at; repaint(); }
+  });
+}
+
+// Disabled controls stay in place, dimmed and aria-disabled. Without a session Play, Back and Forward send media keys.
+function paintPlayer(el) {
+  var p = el.pl, m = (liveState && liveState.media) || null;
+  if (p.seek && trackKey(m) !== p.seek.track) endSeek(el); // the track changed under the finger
+  el.classList.toggle('is-idle', !m);
+  p.title.textContent = m ? m.title || 'Unknown title' : 'Nothing playing';
+  p.artist.textContent = m && m.artist ? m.artist : '';
+  if (p.album) p.album.textContent = m && m.album ? m.album : '';
+  var playing = !!(m && m.playing);
+  setSym(p.play, playing ? 'pause' : 'play');
+  p.play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  able(p.prev, !m || m.canPrev);
+  able(p.next, !m || m.canNext);
+  able(p.bar, !!(m && m.canSeek && m.dur > 0));
+  if (p.shuffle) {
+    var sh = m ? m.shuffle : null;
+    able(p.shuffle, sh !== null);
+    p.shuffle.classList.toggle('is-on', sh === true);
+    if (sh === null) p.shuffle.removeAttribute('aria-pressed'); else p.shuffle.setAttribute('aria-pressed', String(sh));
+  }
+  if (p.repeat) {
+    var r = m ? m.repeat : null;
+    able(p.repeat, r !== null);
+    setSym(p.repeat, r === 'track' ? 'repeat-once' : 'repeat');
+    p.repeat.classList.toggle('is-on', r === 'list' || r === 'track');
+    p.repeat.setAttribute('aria-label', r === 'track' ? 'Repeat: one' : r === 'list' ? 'Repeat: all' : 'Repeat: off');
+  }
+  if (p.art) paintArt(el, m);
+  if (el.sl) paintVolume(el.sl);
+  paintProgress(el);
+}
+
+function paintProgress(el) {
+  var p = el.pl, m = liveState && liveState.media, P = TapamoriPlayer;
+  var dur = m && m.dur > 0 ? m.dur : null;
+  var pos = !m ? null : p.seek && dur ? P.seekTarget(p.seek.f, dur) : plPos(m);
+  p.pos.textContent = pos === null ? '' : P.fmt(pos);
+  p.rem.textContent = pos === null ? '' : P.remaining(pos, dur);
+  p.bar.fill.style.width = dur ? pos / dur * 100 + '%' : '0';
+  p.bar.setAttribute('aria-valuemin', '0');
+  p.bar.setAttribute('aria-valuemax', String(dur ? Math.round(dur / 1000) : 0));
+  p.bar.setAttribute('aria-valuenow', String(pos === null ? 0 : Math.round(pos / 1000)));
+  p.bar.setAttribute('aria-valuetext', pos === null ? 'Nothing playing' : P.valueText(pos, dur));
+}
+
+// The cover, or the player's symbol on a neutral square.
+function paintArt(el, m) {
+  var p = el.pl, src = m && m.cover ? coverSrc(m.cover) : null;
+  if (src && !p.img) {
+    p.img = document.createElement('img');
+    p.img.className = 'pl-img';
+    p.img.alt = '';
+    p.img.onerror = function () { this.hidden = true; }; // the symbol below shows instead of a broken image
+    p.art.appendChild(p.img);
+  }
+  if (src && p.img.getAttribute('src') !== src) { p.img.hidden = false; p.img.src = src; }
+  if (!src && p.img) { p.art.removeChild(p.img); p.img = null; }
+}
+
+// The one cover in use: its rev, its blob URL once loaded, and the one before, shown until then.
+var coverImg = { rev: null, src: null, old: null, failed: 0 };
+function coverSrc(r) {
+  if (coverImg.rev !== r || (coverImg.failed && Date.now() - coverImg.failed > 5000)) loadCover(r);
+  return coverImg.src || coverImg.old;
+}
+
+function loadCover(r) {
+  var c = coverImg = { rev: r, src: null, old: coverImg.src || coverImg.old, failed: 0 }, sid = session;
+  var ctl = new AbortController(), timer = setTimeout(function () { ctl.abort(); }, FETCH_MS);
+  var done = function (blob) {
+    clearTimeout(timer);
+    if (coverImg !== c || sid !== session) return;
+    if (blob) c.src = URL.createObjectURL(blob); else c.failed = Date.now();
+    if (c.old) { URL.revokeObjectURL(c.old); c.old = null; } // a failed one shows the symbol, not the last track's cover
+    repaint();
+  };
+  // Not no-store: a rev's bytes never change, so the browser cache may answer.
+  fetch('/api/cover/' + r, { headers: { Authorization: 'Bearer ' + token }, signal: ctl.signal })
+    .then(function (res) { return res.status === 200 ? res.blob() : null; })
+    .then(done, function () { done(null); });
+}
+
+function dropCover() {
+  [coverImg.src, coverImg.old].forEach(function (u) { if (u) URL.revokeObjectURL(u); });
+  coverImg = { rev: null, src: null, old: null, failed: 0 };
+}
+
+// Ticks the shown position four times a second, only while a player is on screen and something plays.
+var plTimer = 0;
+function plClock() {
+  var on = !document.hidden && !deck.hidden && !!(liveState && liveState.media && liveState.media.playing) && !!grid.querySelector('.player');
+  if (on && !plTimer) {
+    plTimer = setInterval(function () {
+      plClock();
+      if (plTimer) Array.prototype.forEach.call(grid.querySelectorAll('.player'), paintProgress);
+    }, 250);
+  } else if (!on && plTimer) {
+    clearInterval(plTimer);
+    plTimer = 0;
+  }
+}
+
+// Player heights in px, as app.css draws them: padding 16 (12 stacked), title + artist 48 (+16 album), progress 44 inline or
+// 48 with the times under the bar, controls 64, volume 44, and the margins between them. Roomy (pl-roomy) scales them up:
+// title + artist 68 (+20 album), progress 52 under the bar, controls 88, wider margins.
+function plNeed(cover, stack, w) {
+  var pad = stack ? 24 : 32;
+  if (!cover) return pad + (stack ? 48 + 8 + 48 + 4 + 64 + 4 + 44 : 64 + 8 + 44 + 4 + 44);
+  return stack ? pad + Math.round((w - pad) * 0.6) + 12 + 172 : pad + 188;
+}
+
+var PL_SIDE_MIN = 336, PL_ROOMY_W = 448; // the narrowest text column for five controls in a row, normal and roomy
+
+// Compact: one column (title, progress, controls, volume) on a phone or when it is tall; else title and controls share a row.
+// Cover: left at full height when the text column keeps PL_SIDE_MIN, else on top if it can still be 160 px, else a smaller
+// square left. Either grows roomy when the text column has the room.
+function plShape(el, stack, w, h) {
+  var pad = stack ? 24 : 32, iw = w - pad, ih = h - pad, col = stack, roomy = false, side, top, body;
+  if (!el.pl.cover) {
+    if (!stack) { col = roomy = ih >= 304 + 24; if (!roomy) roomy = ih >= 212 + 48; }
+  } else {
+    var info = stack ? 172 : 188;
+    if (stack) { side = Math.min(Math.round(iw * 0.6), ih - 12 - info); top = true; }
+    else if (iw - ih - 24 >= PL_SIDE_MIN) { side = ih; top = false; }
+    else if (ih - 12 - info >= 160) { side = Math.min(iw, ih - 12 - info); top = true; }
+    else { side = Math.max(80, Math.min(ih, iw - 24 - PL_SIDE_MIN)); top = false; }
+    body = top ? Math.max(side, Math.min(iw, 360)) : iw - side - 24;
+    if (!stack && top && Math.min(iw, ih - 12 - 264) >= 160 && iw >= PL_ROOMY_W) {
+      roomy = true;
+      side = Math.min(iw, ih - 12 - 264);
+      body = Math.max(side, PL_ROOMY_W);
+    } else if (!stack && !top && body >= PL_ROOMY_W && ih >= 264 + 48) roomy = true;
+    el.classList.toggle('pl-top', top);
+    el.style.setProperty('--pl-side', side + 'px');
+    el.style.setProperty('--pl-body', body + 'px');
+  }
+  el.classList.toggle('pl-stack', stack);
+  el.classList.toggle('pl-col', col);
+  el.classList.toggle('pl-roomy', roomy);
+}
+
 // A page key flips locally; the PC is never asked.
 function activate(btn, b) {
   if (b.kind === 'page') showPage(b.page, true); else press(btn, b.id);
@@ -834,7 +1135,12 @@ function makeSlider(b) {
   sl.pct = span(el.face, 'pct');
   sl.pct.setAttribute('aria-hidden', 'true');
   if (el.classList.contains('ink-dark')) sl.ink = span(sl.fill, 'ink'); // ipad: the dark copy of the row, see paintSlider
+  sliderInput(el, sl);
+  return el;
+}
 
+// Drag, tap and arrow keys of a volume slider; el is its hit area.
+function sliderInput(el, sl) {
   // Nothing is sent yet: the touch becomes a drag, a tap or a scroll (see the window listeners).
   el.addEventListener('pointerdown', function (e) {
     if (e.button > 0 || drag) return;
@@ -851,7 +1157,6 @@ function makeSlider(b) {
     if (cur == null) return; // no live value yet: a step from a guess would set a random volume
     slideTo({ sl: sl, sid: session, rev: rev, halt: null }, Math.max(0, Math.min(100, cur + d)));
   });
-  return el;
 }
 
 function valueAt(el, e) {
@@ -865,7 +1170,7 @@ function paintSlider(sl) {
   var v = shown(sl);
   sl.fill.hidden = v == null;
   sl.fill.style.width = v + '%';
-  sl.pct.textContent = v == null ? '–' : v + '%';
+  if (sl.pct) sl.pct.textContent = v == null ? '–' : v + '%';
   if (sl.ink) {
     // The light fill covers the white row; this dark copy inside it is clipped at the fill's exact edge.
     sl.ink.textContent = '';
@@ -948,7 +1253,7 @@ async function pump() {
   out.cur = w.g;
   out.last = Date.now();
   sl.release = false; // live news from before this send may predate it
-  var r = await api('POST', '/api/press', { id: sl.id, value: w.v }, w.g.rev);
+  var r = await api('POST', '/api/press', sl.cmd ? { id: sl.id, cmd: sl.cmd, value: w.v } : { id: sl.id, value: w.v }, w.g.rev);
   out.cur = null;
   if (!stale(r) && (r.net || r.status !== 200)) {
     sl.release = true; // the value did not (surely) take: show live again
@@ -973,9 +1278,10 @@ async function pump() {
 // Resolves true when the PC ran the action, false on failure, null when skipped or stale.
 // Taps queue in order and keep the deck revision they were made on (a changed deck answers 409);
 // hold ticks skip while anything is queued and retry next tick.
-function press(btn, id, hold) {
+// body: what to send, by default { id }.
+function press(btn, id, hold, body) {
   if (hold && inflight) return Promise.resolve(null);
-  var tap = { sid: session, gen: pressGen, rev: rev, key: rev + ' ' + id };
+  var tap = { sid: session, gen: pressGen, rev: rev, key: rev + ' ' + id, body: body || { id: id } };
   if (btn.kind === 'multi') {
     // The PC runs one macro at a time: any macro tap meanwhile would only earn a 429, or run twice once queued.
     if (pendingMacro) { toast('Macro is still running'); return Promise.resolve(null); }
@@ -1011,7 +1317,7 @@ async function send(btn, id, tap) {
   if (tap.sid !== session || tap.gen !== pressGen || pollTimer) { inflight--; endRunning(btn, tap.key); return null; }
   // The deck was redrawn meanwhile (a 409 or heartbeat): the id may mean another key now.
   if (tap.rev !== rev) { inflight--; endRunning(btn, tap.key); toast('Deck changed – tap again'); return false; }
-  var r = await api('POST', '/api/press', { id: id }, tap.rev, btn.kind === 'multi' ? MACRO_MS : undefined);
+  var r = await api('POST', '/api/press', tap.body, tap.rev, btn.kind === 'multi' ? MACRO_MS : undefined);
   inflight--;
   endRunning(btn, tap.key);
   if (stale(r)) return null;
@@ -1060,23 +1366,35 @@ function layout() {
   var width = grid.clientWidth;
   var cols = Math.max(1, Math.min(columns, Math.floor((width + gap) / (MIN_KEY_W + gap))));
   var min = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--key-min')) || 96;
-  // A slider takes a row of its own; keys before it leave their row short (sparse auto-placement).
+  // A slider (1 row) or player (2 or 4) spans the width; keys before it leave their row short (sparse auto-placement).
   var rows = 0, pos = cols;
   kinds.forEach(function (k) {
-    if (k === 'volume') { rows++; pos = cols; return; }
+    var n = fullRows(k);
+    if (n) { rows += n; pos = cols; return; }
     if (pos === cols) { rows++; pos = 0; }
     pos++;
   });
   var availH = deck.clientHeight - parseFloat(ds.paddingTop) - parseFloat(ds.paddingBottom);
   var colW = (width - gap * (cols - 1)) / cols;
-  var rowH = Math.max(min, Math.min(Math.floor(colW * KEY_ASPECT), Math.floor((availH - gap * (rows - 1)) / rows)));
-  // A slider spans every track, so with one the grid keeps all columns even when there are few keys.
-  grid.style.setProperty('--cols', kinds.indexOf('volume') >= 0 ? cols : Math.min(cols, buttonCount));
+  // Only full-width rows with a Cover player: no key to keep from stretching, so the cover takes the whole height.
+  var aspect = kinds.every(fullRows) && kinds.indexOf('player:cover') >= 0 ? Infinity : KEY_ASPECT;
+  var rowH = Math.max(min, Math.min(Math.floor(colW * aspect), Math.floor((availH - gap * (rows - 1)) / rows)));
+  // Rows grow until every player's content fits (a phone-width deck stacks it); the page scrolls if it must.
+  var players = Array.prototype.filter.call(grid.children, function (el) { return el.pl; }), stack = width < 500;
+  players.forEach(function (el) {
+    var n = el.pl.cover ? 4 : 2;
+    rowH = Math.max(rowH, Math.ceil((plNeed(el.pl.cover, stack, width) - gap * (n - 1)) / n));
+  });
+  players.forEach(function (el) { var n = el.pl.cover ? 4 : 2; plShape(el, stack, width, n * rowH + gap * (n - 1)); });
+  // A full-width key spans every track, so with one the grid keeps all columns even when there are few keys.
+  grid.style.setProperty('--cols', kinds.some(fullRows) ? cols : Math.min(cols, buttonCount));
   grid.style.setProperty('--col', colW + 'px');
   grid.style.setProperty('--row', rowH + 'px');
   grid.style.setProperty('--icon', Math.round(Math.max(22, Math.min(72, Math.min(rowH * 0.34, colW * 0.42)))) + 'px');
   Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) paintSlider(el.sl); }); // the dark copy follows the face width
 }
+
+function fullRows(k) { return k === 'volume' ? 1 : k === 'player:cover' ? 4 : k === 'player:compact' ? 2 : 0; }
 
 async function submitPair() {
   var code = codeInput.value.replace(/\D/g, '');
@@ -1111,7 +1429,7 @@ codeInput.addEventListener('input', function () {
 // Swipe: a mostly horizontal move of SWIPE_PX anywhere on the deck (not from a slider) flips one page.
 deck.addEventListener('pointerdown', function (e) {
   if (e.isPrimary && swipe && swipe.pointerType === e.pointerType) swipe = null; // a lost pointerup must not lock swiping
-  if (pages.length < 2 || e.button > 0 || swipe || e.target.closest('.slider')) return;
+  if (pages.length < 2 || e.button > 0 || swipe || e.target.closest('.slider, .pl-drag')) return;
   swipe = { pointerId: e.pointerId, pointerType: e.pointerType, x0: e.clientX, y0: e.clientY };
 });
 window.addEventListener('pointermove', function (e) {
@@ -1131,6 +1449,7 @@ window.addEventListener('resize', layout);
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) { endGesture(); endDrag(); swipe = null; }
   else if (token && !pollTimer) loadDeck();
+  plClock();
   keepAwake(!document.hidden && !deck.hidden && !pollTimer);
 });
 // Without a wake lock the video may only start from a gesture on iOS.
