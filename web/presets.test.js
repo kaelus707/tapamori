@@ -4,11 +4,11 @@ const { GROUPS, byId, normKeys, match, apply, describe } = require('./presets.js
 
 test('catalog matches spec', () => {
   assert.deepEqual(GROUPS.map(({ name, presets }) => [name, presets.length]), [
-    ['Open', 9], ['Shortcut', 11], ['Media', 7], ['System', 1],
+    ['Open', 9], ['Shortcut', 11], ['Media', 9], ['System', 1],
   ]);
   const presets = GROUPS.flatMap(group => group.presets);
-  assert.equal(presets.length, 28);
-  assert.equal(new Set(presets.map(preset => preset.id)).size, 28);
+  assert.equal(presets.length, 30);
+  assert.equal(new Set(presets.map(preset => preset.id)).size, 30);
   assert.equal(byId('screenshot').keys, 'win+shift+s');
   assert.equal(byId('screenshot').symbol, 'screenshot');
   assert.equal(byId('unknown'), null);
@@ -67,7 +67,7 @@ test('apply', () => {
   apply(button, 'calculator');
   assert.deepEqual(button, {
     action: 'launch', target: 'calc.exe', args: null, keys: null, text: null,
-    stat: null, steps: null, repeat: null, symbol: 'calculator', label: 'Calculator',
+    stat: null, steps: null, repeat: null, layout: null, symbol: 'calculator', label: 'Calculator',
   });
 
   const withIcon = { icon: '🧮' };
@@ -128,6 +128,7 @@ test('describe', () => {
   assert.equal(describe({ action: 'volume_down' }), 'Turns the volume down');
   assert.equal(describe({ action: 'volume' }), 'Shows a volume slider');
   assert.equal(describe({ action: 'lock' }), 'Locks the PC');
+  assert.equal(describe({ action: 'player' }), 'Shows what the PC plays and controls it');
   assert.equal(describe({ action: 'text', text: 'hi' }), '');
 });
 
@@ -140,4 +141,37 @@ test('apply ignores an unknown preset ID', () => {
 test('describe omits empty action fields', () => {
   assert.equal(describe({ action: 'launch', target: null }), '');
   assert.equal(describe({ action: 'hotkey', keys: ' ' }), '');
+});
+
+test('match player layouts', () => {
+  assert.equal(match({ action: 'player' }), 'player-compact');
+  assert.equal(match({ action: 'player', layout: null }), 'player-compact');
+  assert.equal(match({ action: 'player', layout: 'compact' }), 'player-compact');
+  assert.equal(match({ action: 'player', layout: 'cover' }), 'player-cover');
+  assert.equal(match({ action: 'player', layout: 'other' }), null);
+});
+
+test('apply clears layout when leaving player', () => {
+  const button = {};
+  apply(button, 'player-cover');
+  assert.equal(button.layout, 'cover');
+  apply(button, 'player-compact', 'player-cover');
+  assert.equal(button.layout, null);
+  apply(button, 'player-cover', 'player-compact');
+  apply(button, 'mute', 'player-cover');
+  assert.equal(button.action, 'mute');
+  assert.equal(button.layout, null);
+});
+
+test('player presets round-trip and drop the fields a player rejects', () => {
+  for (const [id, layout] of [['player-compact', null], ['player-cover', 'cover']]) {
+    const button = { label: 'Music', icon: 'M', image: 'cover.png', repeat: true, steps: [{ action: 'mute' }] };
+    apply(button, id);
+    assert.deepEqual(button, {
+      label: 'Music', icon: null, image: null, repeat: null, steps: null, action: 'player', target: null, args: null,
+      keys: null, text: null, stat: null, layout, symbol: 'music-double-note',
+    });
+    assert.equal(match(button), id);
+    assert.equal(describe(button), 'Shows what the PC plays and controls it');
+  }
 });

@@ -33,7 +33,9 @@ var TapamoriPresets = (function () {
       { id: 'mute', name: 'Mute', action: 'mute', symbol: 'sound-off' },
       { id: 'volume-up', name: 'Volume up', action: 'volume_up', symbol: 'sound-high' },
       { id: 'volume-down', name: 'Volume down', action: 'volume_down', symbol: 'sound-low' },
-      { id: 'volume-slider', name: 'Volume slider', action: 'volume', symbol: 'sound-min' }
+      { id: 'volume-slider', name: 'Volume slider', action: 'volume', symbol: 'sound-min' },
+      { id: 'player-compact', name: 'Player (compact)', action: 'player', symbol: 'music-double-note' },
+      { id: 'player-cover', name: 'Player (cover)', action: 'player', layout: 'cover', symbol: 'music-double-note' }
     ] },
     { name: 'System', presets: [
       { id: 'lock-pc', name: 'Lock PC', action: 'lock', symbol: 'lock' }
@@ -99,6 +101,7 @@ var TapamoriPresets = (function () {
       if (preset.action !== button.action) continue;
       if (preset.action === 'launch' && preset.target.toLowerCase() !== target) continue;
       if (preset.action === 'hotkey' && normKeys(preset.keys) !== keys) continue;
+      if (preset.action === 'player' && (preset.layout || 'compact') !== (button.layout || 'compact')) continue;
       return preset.id;
     }
     return null;
@@ -116,6 +119,12 @@ var TapamoriPresets = (function () {
     button.stat = null;
     button.steps = null;
     button.repeat = null;
+    button.layout = preset.layout || null;
+    if (preset.action === 'player') {
+      // The server rejects icon and image on a player.
+      button.icon = null;
+      button.image = null;
+    }
 
     var previous = byId(previousId);
     if ((!button.symbol && !button.icon && !button.image) || (previous && button.symbol === previous.symbol)) {
@@ -143,6 +152,7 @@ var TapamoriPresets = (function () {
       case 'volume_down': return 'Turns the volume down';
       case 'volume': return 'Shows a volume slider';
       case 'lock': return 'Locks the PC';
+      case 'player': return 'Shows what the PC plays and controls it';
       default: return '';
     }
   }
