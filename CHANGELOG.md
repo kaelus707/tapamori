@@ -2,7 +2,7 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-Only 0.1.0 is a final release. 0.2.0 to 0.10.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the 0.10.0 state once that test passes.
+Only 0.1.0 is a final release. 0.2.0 to 0.11.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
 
 ## [Unreleased]
 
@@ -10,6 +10,19 @@ Only 0.1.0 is a final release. 0.2.0 to 0.10.0 are published as release candidat
 
 - Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.11.0] - 2026-12-05
+
+Pre-release: v0.11.0-rc.1.
+
+### Added
+
+- The `player` action: a full-width media player for Spotify or any app Windows knows as a media session. It shows title, artist, position and, in the Cover layout, the cover, and controls play/pause, back, forward, seeking, shuffle and repeat. Choose `layout = "compact"` (default, with a Windows volume bar) or `layout = "cover"`. No login or internet needed.
+- The editor offers **Player (compact)** and **Player (cover)** in the Media group and a **Layout** menu for players.
+
+### Changed
+
+- `now_playing` now uses the same session as the player: a playing Spotify first, then any playing app, then a paused Spotify, then Windows' current session. Before, it always took Windows' current session. Tapping it now plays or pauses that session; with no session it still sends the media key.
 
 ## [0.10.0] - 2026-12-04
 
