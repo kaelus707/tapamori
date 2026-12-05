@@ -51,6 +51,11 @@ pub const SYMBOLS: &[&str] = &[
     "gamepad",
     "light-bulb",
     "log-out",
+    "pause",
+    "shuffle",
+    "repeat",
+    "repeat-once",
+    "music-double-note",
 ];
 
 pub fn is_symbol(name: &str) -> bool {
