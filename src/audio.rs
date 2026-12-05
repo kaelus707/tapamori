@@ -6,6 +6,7 @@ use std::{
     process, ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
+        mpsc,
         Arc,
     },
     thread,
@@ -46,6 +47,27 @@ use windows::{
         UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
     },
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerCmd {
+    PlayPause,
+    Next,
+    Previous,
+    Seek(u64),
+    Shuffle,
+    Repeat,
+}
+
+pub trait MediaControl: Send + Sync {
+    fn run(&self, cmd: PlayerCmd) -> Result<(), String>;
+}
+
+pub const MEDIA_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+pub const MEDIA_COMMAND_TIMED_OUT: &str = "Media command timed out";
+const MEDIA_COMMAND_UNAVAILABLE: &str = "Media command worker is unavailable";
+const MEDIA_SESSION_FAILED: &str = "Could not query the media session";
+const MEDIA_COMMAND_FAILED: &str = "Could not run the media command";
+const MEDIA_COMMAND_UNSUPPORTED: &str = "not supported by the player";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repeat {
@@ -110,6 +132,8 @@ pub struct Media {
     pub anchor: u32,
     /// When `position_ms` was measured; the live message advances it to the moment of sending.
     pub read_at: Option<Instant>,
+    /// Session that supplied this sample, used to target the app still shown on the deck.
+    pub(crate) session: Option<Arc<MediaSession>>,
 }
 
 impl Media {
@@ -391,14 +415,17 @@ impl Sources for WinSources {
     }
 }
 
-/// Waits for a WinRT async operation; a hung one is cancelled after 3 s and gives `None`.
+/// Waits for a WinRT async operation and cancels it on timeout (3 s by default).
 // A macro because the operation type (windows-future) is not re-exported by the windows crate.
 macro_rules! wait_async {
-    ($operation:expr) => {{
+    ($operation:expr) => {
+        wait_async!($operation, Duration::from_secs(3))
+    };
+    ($operation:expr, $timeout:expr) => {{
         const ASYNC_STARTED: i32 = 0;
         let operation = $operation;
         wait_for_media_properties(
-            Duration::from_secs(3),
+            $timeout,
             || operation.Status().map(|status| status.0 == ASYNC_STARTED),
             || {
                 let _ = operation.Cancel();
@@ -410,10 +437,30 @@ macro_rules! wait_async {
 
 /// Windows' sessions in the order of `choose_session`; a failed listing means a stale manager.
 fn chosen_session(manager: &SessionManager) -> WindowsResult<Option<MediaSession>> {
+    select_media_session(manager, None)
+}
+
+fn select_media_session(
+    manager: &SessionManager,
+    displayed: Option<&MediaSession>,
+) -> WindowsResult<Option<MediaSession>> {
     let aumid = |s: &MediaSession| s.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
+    let sessions: Vec<MediaSession> = manager.GetSessions()?.into_iter().collect();
+    if let Some(displayed) = displayed {
+        if let Some(session) = sessions.iter().find(|&session| session == displayed) {
+            return Ok(Some(session.clone()));
+        }
+        // The polling and command managers can return different objects for one app.
+        let id = aumid(displayed);
+        if !id.is_empty() {
+            let mut matching_app = sessions.iter().filter(|session| aumid(session) == id);
+            if let (Some(session), None) = (matching_app.next(), matching_app.next()) {
+                return Ok(Some(session.clone()));
+            }
+        }
+    }
     // shortcut: "current" matches by app id, so two sessions of one app (browser tabs) both count; compare session identity if that matters.
     let current = manager.GetCurrentSession().ok().map(|s| aumid(&s));
-    let sessions: Vec<MediaSession> = manager.GetSessions()?.into_iter().collect();
     let infos: Vec<SessionInfo> = sessions
         .iter()
         .map(|s| {
@@ -426,6 +473,153 @@ fn chosen_session(manager: &SessionManager) -> WindowsResult<Option<MediaSession
         })
         .collect();
     Ok(choose_session(&infos).map(|i| sessions[i].clone()))
+}
+
+struct MediaRequest {
+    cmd: PlayerCmd,
+    deadline: Instant,
+    reply: mpsc::Sender<Result<(), String>>,
+}
+
+struct WindowsMediaControl(mpsc::SyncSender<MediaRequest>);
+
+impl MediaControl for WindowsMediaControl {
+    fn run(&self, cmd: PlayerCmd) -> Result<(), String> {
+        let deadline = Instant::now() + MEDIA_COMMAND_TIMEOUT;
+        let (reply, result) = mpsc::channel();
+        self.0.try_send(MediaRequest { cmd, deadline, reply }).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => "Media command worker is busy".to_owned(),
+            mpsc::TrySendError::Disconnected(_) => MEDIA_COMMAND_UNAVAILABLE.to_owned(),
+        })?;
+        result.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|error| {
+            match error {
+                mpsc::RecvTimeoutError::Timeout => MEDIA_COMMAND_TIMED_OUT.to_owned(),
+                mpsc::RecvTimeoutError::Disconnected => MEDIA_COMMAND_UNAVAILABLE.to_owned(),
+            }
+        })?
+    }
+}
+
+pub fn spawn_media_control(live: watch::Receiver<LiveState>) -> Arc<dyn MediaControl> {
+    let (tx, rx) = mpsc::sync_channel::<MediaRequest>(16);
+    thread::spawn(move || {
+        let Ok(_apartment) = MediaApartment::initialize() else {
+            return;
+        };
+        let mut manager = None;
+        for MediaRequest { cmd, deadline, reply } in rx {
+            let displayed = live.borrow().media.as_ref().and_then(|media| media.session.clone());
+            let result = run_media_command(&mut manager, displayed.as_deref(), cmd, deadline);
+            let _ = reply.send(result);
+        }
+    });
+    Arc::new(WindowsMediaControl(tx))
+}
+
+fn media_command_time_left(deadline: Instant) -> Result<Duration, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(MEDIA_COMMAND_TIMED_OUT.into());
+    }
+    Ok(remaining)
+}
+
+fn run_media_command(
+    manager: &mut Option<SessionManager>,
+    displayed: Option<&MediaSession>,
+    cmd: PlayerCmd,
+    deadline: Instant,
+) -> Result<(), String> {
+    media_command_time_left(deadline)?;
+    let current_manager = match &mut *manager {
+        Some(manager) => manager,
+        slot @ None => {
+            let request = SessionManager::RequestAsync().map_err(|_| MEDIA_SESSION_FAILED)?;
+            let manager = wait_async!(request, deadline.saturating_duration_since(Instant::now()));
+            media_command_time_left(deadline)?;
+            slot.insert(manager.ok_or(MEDIA_SESSION_FAILED)?)
+        }
+    };
+    let session = select_media_session(current_manager, displayed).map_err(|_| {
+        *manager = None;
+        MEDIA_SESSION_FAILED
+    })?;
+    media_command_time_left(deadline)?;
+    match session {
+        Some(session) => run_session_command(&session, cmd, deadline),
+        None => run_without_media_session(cmd, crate::actions::run),
+    }
+}
+
+pub(crate) fn run_without_media_session(
+    cmd: PlayerCmd,
+    run: impl FnOnce(&crate::config::Action) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::config::Action;
+    let action = match cmd {
+        PlayerCmd::PlayPause => Action::PlayPause,
+        PlayerCmd::Next => Action::Next,
+        PlayerCmd::Previous => Action::Previous,
+        PlayerCmd::Seek(_) | PlayerCmd::Shuffle | PlayerCmd::Repeat => {
+            return Err(MEDIA_COMMAND_UNSUPPORTED.into());
+        }
+    };
+    run(&action)
+}
+
+fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
+    let failed = |_| MEDIA_COMMAND_FAILED;
+    let info = session.GetPlaybackInfo().map_err(failed)?;
+    let controls = info.Controls().map_err(failed)?;
+    let enabled = match cmd {
+        PlayerCmd::PlayPause => controls.IsPlayPauseToggleEnabled(),
+        PlayerCmd::Next => controls.IsNextEnabled(),
+        PlayerCmd::Previous => controls.IsPreviousEnabled(),
+        PlayerCmd::Seek(_) => controls.IsPlaybackPositionEnabled(),
+        PlayerCmd::Shuffle => controls.IsShuffleEnabled(),
+        PlayerCmd::Repeat => controls.IsRepeatEnabled(),
+    };
+    if !enabled.map_err(failed)? {
+        return Err(MEDIA_COMMAND_UNSUPPORTED.into());
+    }
+
+    media_command_time_left(deadline)?;
+    let operation = match cmd {
+        PlayerCmd::PlayPause => session.TryTogglePlayPauseAsync(),
+        PlayerCmd::Next => session.TrySkipNextAsync(),
+        PlayerCmd::Previous => session.TrySkipPreviousAsync(),
+        PlayerCmd::Seek(ms) => {
+            let ticks = i64::try_from(ms).ok().and_then(|ms| ms.checked_mul(10_000))
+                .ok_or("Seek position is out of range")?;
+            session.TryChangePlaybackPositionAsync(ticks)
+        }
+        PlayerCmd::Shuffle => {
+            let current = info.IsShuffleActive().and_then(|value| value.Value())
+                .map_err(|_| MEDIA_COMMAND_UNSUPPORTED)?;
+            media_command_time_left(deadline)?;
+            session.TryChangeShuffleActiveAsync(!current)
+        }
+        PlayerCmd::Repeat => {
+            use windows::Media::MediaPlaybackAutoRepeatMode as Mode;
+            let current = info.AutoRepeatMode().and_then(|value| value.Value())
+                .map_err(|_| MEDIA_COMMAND_UNSUPPORTED)?;
+            let next = match current {
+                Mode::None => Mode::List,
+                Mode::List => Mode::Track,
+                Mode::Track => Mode::None,
+                _ => return Err(MEDIA_COMMAND_UNSUPPORTED.into()),
+            };
+            media_command_time_left(deadline)?;
+            session.TryChangeAutoRepeatModeAsync(next)
+        }
+    }.map_err(failed)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match wait_async!(operation, remaining) {
+        Some(true) => Ok(()),
+        Some(false) => Err(MEDIA_COMMAND_UNSUPPORTED.into()),
+        None if Instant::now() >= deadline => Err(MEDIA_COMMAND_TIMED_OUT.into()),
+        None => Err(MEDIA_COMMAND_FAILED.into()),
+    }
 }
 
 /// Lives on the media worker thread and keeps the chosen session between polls.
@@ -500,6 +694,7 @@ impl MediaReader {
             spotify,
             anchor: 0,
             read_at: Some(Instant::now()),
+            session: Some(Arc::new(session.clone())),
         })
     }
 }

@@ -1,6 +1,6 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::adguard::{self, AdguardError};
-use crate::audio::{LiveState, Repeat};
+use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIMED_OUT, MEDIA_COMMAND_TIMEOUT};
 use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
@@ -37,6 +37,7 @@ pub struct AppState {
     pub deck: Mutex<Deck>,
     pub pairing: Mutex<Pairing>,
     pub runner: Runner,
+    pub media_control: Arc<dyn MediaControl>,
     /// Last config error printed, so reloads do not repeat the same console line.
     pub last_error: Mutex<Option<String>>,
     /// Listening port; `/connect` only answers a `Host` naming it.
@@ -322,7 +323,9 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct PressReq {
     id: usize,
-    /// Slider position; only a `volume` button takes it, and it must be an integer 0-100.
+    #[serde(default, deserialize_with = "present_cmd")]
+    cmd: Option<String>,
+    /// An integer for volume or seek.
     /// `None` = omitted; an explicit `null` is `Some(Null)`, so it is rejected like any other bad value.
     #[serde(default, deserialize_with = "present")]
     value: Option<serde_json::Value>,
@@ -330,6 +333,12 @@ struct PressReq {
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
     serde_json::Value::deserialize(d).map(Some)
+}
+
+fn present_cmd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    // Keep an invalid, supplied command distinguishable from an omitted one.
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(Some(value.as_str().unwrap_or_default().to_owned()))
 }
 
 async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -> Response {
@@ -368,6 +377,19 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         // The handles follow the deck under this lock, so they hold the settings this rev approved.
         (button.label.clone(), button.action.clone(), (st.obs.settings(), st.adguard.settings()))
     };
+    let action = match (action, req.cmd.as_deref()) {
+        (Action::Player { .. }, Some("volume")) => Action::Volume { level: None },
+        (Action::Player { .. }, cmd) => {
+            let cmd = match parse_player_command(cmd, req.value.as_ref()) {
+                Ok(cmd) => cmd,
+                Err(message) => return err(StatusCode::BAD_REQUEST, message),
+            };
+            logln!("[press] {label}");
+            return press_result(&label, run_player_command(&st, cmd).await);
+        }
+        (_, Some(_)) => return err(StatusCode::BAD_REQUEST, "This button takes no command"),
+        (action, None) => action,
+    };
     let action = match (action, req.value) {
         (Action::Volume { .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
             Some(level) => Action::Volume { level: Some(level as u8) },
@@ -390,9 +412,40 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         let token = bearer(&headers).unwrap_or_default().to_owned();
         return press_macro(st, label, steps, approved, token).await;
     }
-    let action = if action == Action::NowPlaying { Action::PlayPause } else { action };
     logln!("[press] {label}");
-    match run_action(&st, action, None).await {
+    let result = if action == Action::NowPlaying {
+        run_player_command(&st, PlayerCmd::PlayPause).await
+    } else {
+        run_action(&st, action, None).await
+    };
+    press_result(&label, result)
+}
+
+fn parse_player_command(cmd: Option<&str>, value: Option<&serde_json::Value>) -> Result<PlayerCmd, &'static str> {
+    let cmd = match cmd {
+        None => return Err("Missing player command"),
+        Some("seek") => {
+            const MAX_SEEK_MS: u64 = 24 * 60 * 60 * 1_000;
+            return value.ok_or("Missing value")?.as_u64()
+                .filter(|&ms| ms <= MAX_SEEK_MS)
+                .map(PlayerCmd::Seek)
+                .ok_or("Value must be a whole number from 0 to 86400000");
+        }
+        Some("play_pause") => PlayerCmd::PlayPause,
+        Some("next") => PlayerCmd::Next,
+        Some("previous") => PlayerCmd::Previous,
+        Some("shuffle") => PlayerCmd::Shuffle,
+        Some("repeat") => PlayerCmd::Repeat,
+        Some(_) => return Err("Unknown player command"),
+    };
+    if value.is_some() {
+        return Err("This player command takes no value");
+    }
+    Ok(cmd)
+}
+
+fn press_result(label: &str, result: Result<(), Failure>) -> Response {
+    match result {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(f) => {
             logln!("[press] {label} failed: {}", f.log);
@@ -412,6 +465,26 @@ impl Failure {
     fn new(status: StatusCode, text: &str) -> Self {
         Failure { status, reply: text.to_owned(), log: text.to_owned() }
     }
+}
+
+async fn run_player_command(st: &AppState, cmd: PlayerCmd) -> Result<(), Failure> {
+    let control = st.media_control.clone();
+    let deadline = Instant::now() + MEDIA_COMMAND_TIMEOUT;
+    let mut job = tokio::task::spawn_blocking(move || {
+        if Instant::now() >= deadline {
+            return Err(MEDIA_COMMAND_TIMED_OUT.into());
+        }
+        control.run(cmd)
+    });
+    let result = match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), &mut job).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("Media command panicked".into()),
+        Err(_) => {
+            job.abort();
+            Err(MEDIA_COMMAND_TIMED_OUT.into())
+        }
+    };
+    result.map_err(|message| Failure::new(StatusCode::BAD_GATEWAY, &message))
 }
 
 fn is_integration(action: &Action) -> bool {
@@ -1128,10 +1201,29 @@ mod tests {
     use serde_json::Value;
     use tower::ServiceExt;
 
+    struct RecordingMedia {
+        calls: Mutex<Vec<PlayerCmd>>,
+        // None models the worker finding no session.
+        outcome: Mutex<Option<Result<(), String>>>,
+        runner: Runner,
+    }
+
+    impl MediaControl for RecordingMedia {
+        fn run(&self, cmd: PlayerCmd) -> Result<(), String> {
+            self.calls.lock().unwrap().push(cmd);
+            let outcome = self.outcome.lock().unwrap().clone();
+            match outcome {
+                Some(result) => result,
+                None => crate::audio::run_without_media_session(cmd, |action| (self.runner)(action)),
+            }
+        }
+    }
+
     struct Fx {
         app: Router,
         state: Arc<AppState>,
         calls: Arc<Mutex<Vec<Action>>>,
+        media_control: Arc<RecordingMedia>,
         cfg: PathBuf,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
         // Keeps `send` working before any socket subscribes.
@@ -1156,6 +1248,11 @@ mod tests {
             rec.lock().unwrap().push(a.clone());
             outcome(a)
         });
+        let media_control = Arc::new(RecordingMedia {
+            calls: Mutex::new(Vec::new()),
+            outcome: Mutex::new(Some(Ok(()))),
+            runner: runner.clone(),
+        });
         let (live_tx, live_rx) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
         let state = Arc::new(AppState {
@@ -1166,6 +1263,7 @@ mod tests {
             deck: Mutex::new(deck),
             pairing: Mutex::new(pairing),
             runner,
+            media_control: media_control.clone(),
             last_error: Mutex::new(None),
             live: live_tx.clone(),
             editor_secret: crate::pairing::random_hex(),
@@ -1177,7 +1275,7 @@ mod tests {
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, cfg, live_tx, _live_rx: live_rx, obs: test_obs }
+        Fx { app, state, calls, media_control, cfg, live_tx, _live_rx: live_rx, obs: test_obs }
     }
 
     fn fx() -> Fx {
@@ -1268,6 +1366,7 @@ mod tests {
             deck: Mutex::new(config::parse(config::DEFAULT_TOML).unwrap()),
             pairing: Mutex::new(Pairing::load_or_create(&f.cfg.with_file_name("s2.json")).unwrap().0),
             runner,
+            media_control: f.media_control.clone(),
             last_error: Mutex::new(None),
             port: 7878,
             config_port: 7878,
@@ -3353,11 +3452,160 @@ mod tests {
     #[tokio::test]
     async fn press_now_playing_runs_play_pause() {
         let f = fx_tiles(TILES_TOML);
+        *f.media_control.outcome.lock().unwrap() = None;
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
         let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, &rev).await;
         assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
         assert_eq!(*f.calls.lock().unwrap(), [Action::PlayPause]);
+    }
+
+    #[tokio::test]
+    async fn press_now_playing_controls_the_media_session() {
+        let f = fx_tiles(TILES_TOML);
+        f.live_tx.send(mark_state()).unwrap();
+        assert_eq!(
+            press_player_body(&f, json!({ "id": 0 })).await,
+            (StatusCode::OK, json!({ "ok": true })),
+        );
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::PlayPause]);
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    async fn press_player_body(f: &Fx, body: Value) -> (StatusCode, Value) {
+        let token = pair(f).await;
+        let rev = deck_rev(f, &token).await;
+        let (status, reply, _) = press_with_revision(f, Some(&token), &body.to_string(), &rev).await;
+        (status, reply)
+    }
+
+    async fn assert_player_command(cmd: &str, expected: PlayerCmd) {
+        let f = fx_tiles(PLAYER_TOML);
+        let (status, reply) = press_player_body(&f, json!({ "id": 0, "cmd": cmd })).await;
+        assert_eq!((status, reply), (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [expected]);
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_cmd_play_pause() {
+        assert_player_command("play_pause", PlayerCmd::PlayPause).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_next() {
+        assert_player_command("next", PlayerCmd::Next).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_previous() {
+        assert_player_command("previous", PlayerCmd::Previous).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_shuffle_and_repeat() {
+        assert_player_command("shuffle", PlayerCmd::Shuffle).await;
+        assert_player_command("repeat", PlayerCmd::Repeat).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_seek_value() {
+        let f = fx_tiles(PLAYER_TOML);
+        for value in [61_000, 0, 86_400_000] {
+            let body = json!({ "id": 0, "cmd": "seek", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        }
+        let missing = json!({ "id": 0, "cmd": "seek" });
+        assert_eq!(press_player_body(&f, missing).await.0, StatusCode::BAD_REQUEST);
+        for value in [json!(-1), json!(1.5), json!(86_400_001), json!(null), json!("61000")] {
+            let body = json!({ "id": 0, "cmd": "seek", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [
+            PlayerCmd::Seek(61_000), PlayerCmd::Seek(0), PlayerCmd::Seek(86_400_000),
+        ]);
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_cmd_volume() {
+        let f = fx_tiles(PLAYER_TOML);
+        for value in [0, 42, 100] {
+            let body = json!({ "id": 0, "cmd": "volume", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        }
+        let missing = json!({ "id": 0, "cmd": "volume" });
+        assert_eq!(press_player_body(&f, missing).await.0, StatusCode::BAD_REQUEST);
+        for value in [json!(-1), json!(101), json!(1.5), json!(null), json!("42")] {
+            let body = json!({ "id": 0, "cmd": "volume", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(*f.calls.lock().unwrap(), [
+            Action::Volume { level: Some(0) },
+            Action::Volume { level: Some(42) },
+            Action::Volume { level: Some(100) },
+        ]);
+        assert!(f.media_control.calls.lock().unwrap().is_empty());
+    }
+
+    async fn assert_press_rejected(toml: &str, body: Value) {
+        let f = fx_tiles(toml);
+        let (status, _) = press_player_body(&f, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(f.media_control.calls.lock().unwrap().is_empty());
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_cmd_unknown_is_400() {
+        assert_press_rejected(PLAYER_TOML, json!({ "id": 0, "cmd": "stop" })).await;
+        assert_press_rejected(PLAYER_TOML, json!({ "id": 0, "cmd": 123 })).await;
+    }
+
+    #[tokio::test]
+    async fn cmd_on_non_player_is_400() {
+        assert_press_rejected(PLAIN_TOML, json!({ "id": 0, "cmd": "play_pause" })).await;
+        assert_press_rejected(PLAIN_TOML, json!({ "id": 0, "cmd": null })).await;
+    }
+
+    #[tokio::test]
+    async fn player_without_cmd_is_400() {
+        assert_press_rejected(PLAYER_TOML, json!({ "id": 0 })).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_without_value_rejects_extra_value() {
+        assert_press_rejected(PLAYER_TOML, json!({ "id": 0, "cmd": "next", "value": null })).await;
+    }
+
+    #[tokio::test]
+    async fn command_unsupported_is_error() {
+        let f = fx_tiles(PLAYER_TOML);
+        let message = "not supported by the player";
+        *f.media_control.outcome.lock().unwrap() = Some(Err(message.into()));
+        let body = json!({ "id": 0, "cmd": "shuffle" });
+        assert_eq!(press_player_body(&f, body).await, (StatusCode::BAD_GATEWAY, json!({ "error": message })));
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::Shuffle]);
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_commands_without_a_session_use_only_transport_keys() {
+        let f = fx_tiles(PLAYER_TOML);
+        *f.media_control.outcome.lock().unwrap() = None;
+        for cmd in ["play_pause", "next", "previous"] {
+            let body = json!({ "id": 0, "cmd": cmd });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        }
+        for body in [
+            json!({ "id": 0, "cmd": "seek", "value": 61_000 }),
+            json!({ "id": 0, "cmd": "shuffle" }),
+            json!({ "id": 0, "cmd": "repeat" }),
+        ] {
+            assert_eq!(press_player_body(&f, body).await,
+                (StatusCode::BAD_GATEWAY, json!({ "error": "not supported by the player" })));
+        }
+        assert_eq!(*f.calls.lock().unwrap(), [Action::PlayPause, Action::Next, Action::Previous]);
     }
 
     #[tokio::test]
@@ -3404,7 +3652,7 @@ mod tests {
             cover: crate::audio::Cover::new(COVER_PNG.to_vec()).map(Arc::new),
             spotify: true,
             anchor: 3,
-            read_at: None,
+            ..Default::default()
         };
         crate::audio::LiveState { media: Some(media), ..Default::default() }
     }
