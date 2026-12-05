@@ -167,6 +167,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         deck: Mutex::new(deck),
         pairing: Mutex::new(pairing),
         runner: Arc::new(actions::run),
+        media_control: audio::spawn_media_control(live_tx.subscribe()),
         last_error: Mutex::new(last_error),
         port,
         config_port,

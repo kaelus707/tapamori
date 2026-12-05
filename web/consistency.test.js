@@ -32,7 +32,8 @@ test('ownInk is the same in app.js and editor.js', () => {
 test("the editor's categories match the server's", () => {
   const fn = between(read('../src/server.rs'), 'fn category(a: &Action)', '\n}\n');
   const server = {};
-  for (const [, variants, cat] of fn.matchAll(/^\s*(Action::.+?)\s*=>\s*"(\w+)",$/gm)) {
+  // An arm may span lines once rustfmt wraps it.
+  for (const [, variants, cat] of fn.matchAll(/((?:\s*\|?\s*Action::\w+(?: \{ \.\. \})?)+)\s*=>\s*"(\w+)",/g)) {
     for (const [, name] of variants.matchAll(/Action::(\w+)/g)) {
       server[name.replace(/(?<=.)([A-Z])/g, '_$1').toLowerCase()] = cat;
     }

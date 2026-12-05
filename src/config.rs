@@ -28,6 +28,22 @@ impl StatKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayerLayout {
+    #[default]
+    Compact,
+    Cover,
+}
+
+impl PlayerLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Cover => "cover",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Launch {
@@ -73,6 +89,9 @@ pub enum Action {
     },
     /// Display button: shows the current title and acts as play/pause.
     NowPlaying,
+    Player {
+        layout: PlayerLayout,
+    },
     /// Display tile: shows a live value, does nothing when pressed.
     Stat {
         stat: StatKind,
@@ -248,9 +267,10 @@ impl Deck {
         })
     }
 
-    /// True if any button is `now_playing`.
+    /// True if any button is `now_playing` or `player`.
     pub fn shows_media(&self) -> bool {
-        self.buttons().any(|b| b.action == Action::NowPlaying)
+        self.buttons()
+            .any(|b| matches!(b.action, Action::NowPlaying | Action::Player { .. }))
     }
 
     /// The `stat` of every `stat` tile, sorted and without duplicates.
@@ -438,6 +458,8 @@ pub struct EditButton {
     pub text: Option<String>,
     #[serde(default)]
     pub stat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
     /// Last: the TOML writer emits sub-tables after the plain values.
     #[serde(default)]
     pub steps: Option<Vec<EditStep>>,
@@ -544,8 +566,9 @@ struct RawButton {
     keys: Option<Spanned<String>>,
     repeat: Option<bool>,
     text: RawField,
-    // Untyped, so every wrong type gives the same message.
+    // Untyped, so an invalid stat or layout gets the same error regardless of type.
     stat: RawField,
+    layout: RawField,
     // Untyped, so a wrong type is reported with its step number (toml would only give a line).
     wait: RawField,
     steps: Option<Vec<Spanned<RawButton>>>,
@@ -938,6 +961,28 @@ fn parse_action(
             Action::Url { url }
         }
         "now_playing" => Action::NowPlaying,
+        "player" => {
+            if b.icon.is_some() {
+                return Err(err(span, "`player` does not take `icon`".into()));
+            }
+            if b.image.is_some() {
+                return Err(err(span, "`player` does not take `image`".into()));
+            }
+            let layout = match &b.layout {
+                None => PlayerLayout::default(),
+                Some(field) => match field.get_ref().as_str() {
+                    Some("compact") => PlayerLayout::Compact,
+                    Some("cover") => PlayerLayout::Cover,
+                    _ => {
+                        return Err(err(
+                            field.span(),
+                            "`layout` must be one of compact, cover".into(),
+                        ));
+                    }
+                },
+            };
+            Action::Player { layout }
+        }
         "stat" => {
             let stat = match b.stat.as_ref().map(|f| f.get_ref()) {
                 Some(toml::Value::String(v)) if v == "cpu" => StatKind::Cpu,
@@ -969,8 +1014,9 @@ fn parse_step(
         ("color", s.color.is_some()),
         ("repeat", s.repeat.is_some()),
         ("steps", s.steps.is_some()),
-        // A tile step says `cannot be a step` below instead.
+        // A stat or player step says `cannot be a step` below instead.
         ("stat", s.stat.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "stat")),
+        ("layout", s.layout.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "player")),
     ];
     if let Some((name, _)) = forbidden.iter().find(|(_, present)| *present) {
         return Err(err(format!("steps do not take `{name}`")));
@@ -1002,7 +1048,10 @@ fn parse_step(
         }
         (Some(act), None) => {
             let name = act.get_ref();
-            if matches!(name.as_str(), "multi" | "page" | "volume" | "now_playing" | "stat") {
+            if matches!(
+                name.as_str(),
+                "multi" | "page" | "volume" | "now_playing" | "stat" | "player"
+            ) {
                 return Err(err(format!("`{name}` cannot be a step")));
             }
             let action = parse_action(src, span.clone(), &s, ctx, &prefix)?;
@@ -1041,6 +1090,9 @@ fn parse_button(
     }
     if b.stat.is_some() && act.get_ref() != "stat" {
         return Err(err(span, "only `stat` takes `stat`".into()));
+    }
+    if b.layout.is_some() && act.get_ref() != "player" {
+        return Err(err(span, "only `player` takes `layout`".into()));
     }
     if multi && b.repeat.is_some() {
         return Err(err(span, "`multi` does not take `repeat`".into()));
@@ -1117,6 +1169,7 @@ fn parse_button(
                 | Action::Text { .. }
                 | Action::Url { .. }
                 | Action::NowPlaying
+                | Action::Player { .. }
                 | Action::Stat { .. }
         )
     {
@@ -1138,6 +1191,7 @@ fn parse_button(
         repeat: b.repeat,
         text: raw_string(src, &span, &b.text, "text", "")?,
         stat: raw_string(src, &span, &b.stat, "stat", "")?,
+        layout: raw_string(src, &span, &b.layout, "layout", "")?,
         steps: edit_steps,
     };
     let button = Button {
@@ -1189,8 +1243,8 @@ struct TomlPage<'a> {
     columns: Option<u32>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     apps: &'a [String],
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    button: &'a [EditButton],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    button: Vec<EditButton>,
 }
 
 pub fn to_toml(c: &EditConfig) -> Result<String, String> {
@@ -1214,7 +1268,20 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
                 name: &page.name,
                 columns: page.columns,
                 apps: &page.apps,
-                button: &page.buttons,
+                button: page
+                    .buttons
+                    .iter()
+                    .cloned()
+                    .map(|mut button| {
+                        // Keep invalid fields so the editor PUT's parse can report them.
+                        if button.action == "player"
+                            && button.layout.as_deref() == Some(PlayerLayout::Compact.as_str())
+                        {
+                            button.layout = None;
+                        }
+                        button
+                    })
+                    .collect(),
             })
             .collect(),
     };
@@ -1309,6 +1376,98 @@ mod tests {
         c.theme = Some("ipad".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("theme = \"ipad\"")); assert_eq!(parse(&t).unwrap().theme, Theme::Ipad);
     }
     #[test] fn edit_round_trip_keeps_symbol() { let c = parse_edit("[[button]]\nlabel='x'\nsymbol='cpu'\naction='stat'\nstat='cpu'\n").unwrap(); assert_eq!(c.pages[0].buttons[0].symbol.as_deref(), Some("cpu")); assert!(to_toml(&c).unwrap().contains("symbol = \"cpu\"")); }
+
+    #[test]
+    fn player_parses_layouts() {
+        for (fields, layout) in [
+            ("", PlayerLayout::Compact),
+            ("layout='compact'\n", PlayerLayout::Compact),
+            ("layout='cover'\n", PlayerLayout::Cover),
+        ] {
+            let deck = parse(&format!(
+                "[[button]]\nlabel='Music'\naction='player'\nsymbol='folder'\ncolor='#38bdf8'\n{fields}"
+            ))
+            .unwrap();
+            let button = deck.button(0).unwrap();
+            assert_eq!(button.action, Action::Player { layout });
+            assert_eq!(button.label, "Music");
+            assert_eq!(button.symbol.as_deref(), Some("folder"));
+            assert_eq!(button.color.as_deref(), Some("#38bdf8"));
+            assert!(!button.repeat);
+        }
+    }
+
+    #[test]
+    fn player_layout_error() {
+        for value in ["'big'", "1"] {
+            let src = format!("[[button]]\nlabel='Music'\naction='player'\nlayout={value}\n");
+            assert_eq!(
+                parse(&src).unwrap_err(),
+                "line 4: `layout` must be one of compact, cover"
+            );
+        }
+    }
+
+    #[test]
+    fn layout_only_on_player() {
+        let src = "[[button]]\nlabel='Mute'\naction='mute'\nlayout='compact'\n";
+        assert_eq!(parse(src).unwrap_err(), "line 1: only `player` takes `layout`");
+    }
+
+    #[test]
+    fn player_rejects_fields() {
+        for (field, message) in [
+            ("icon=''", "`player` does not take `icon`"),
+            ("image='cover.png'", "`player` does not take `image`"),
+            ("repeat=true", "`player` does not take `repeat`"),
+            ("repeat=false", "`player` does not take `repeat`"),
+            ("steps=[{ action='mute' }]", "only `multi` takes `steps`"),
+        ] {
+            let src = format!("[[button]]\nlabel='Music'\naction='player'\n{field}\n");
+            let error = parse(&src).unwrap_err();
+            assert!(error.ends_with(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn player_not_a_step() {
+        let head = "[[button]]\nlabel='Macro'\naction='multi'\n[[button.steps]]\n";
+        for fields in ["action='player'\n", "action='player'\nlayout='cover'\n"] {
+            let error = parse(&format!("{head}{fields}")).unwrap_err();
+            assert!(error.ends_with("step 1: `player` cannot be a step"), "{error}");
+        }
+        let error = parse(&format!("{head}action='mute'\nlayout='compact'\n")).unwrap_err();
+        assert!(error.ends_with("step 1: steps do not take `layout`"), "{error}");
+    }
+
+    #[test]
+    fn player_round_trip() {
+        for layout in [None, Some("compact"), Some("cover")] {
+            let mut src = "[[button]]\nlabel='Music'\naction='player'\n".to_owned();
+            if let Some(value) = layout {
+                src.push_str(&format!("layout='{value}'\n"));
+            }
+            let edit = parse_edit(&src).unwrap();
+            let button = serde_json::to_value(&edit.pages[0].buttons[0]).unwrap();
+            assert_eq!(
+                button.get("layout").and_then(serde_json::Value::as_str),
+                layout
+            );
+            assert_eq!(button.get("layout").is_some(), layout.is_some());
+
+            let written = to_toml(&edit).unwrap();
+            let layouts: Vec<_> = written
+                .lines()
+                .filter(|line| line.starts_with("layout"))
+                .collect();
+            if layout == Some("cover") {
+                assert_eq!(layouts, ["layout = \"cover\""]);
+            } else {
+                assert!(layouts.is_empty(), "{written}");
+            }
+            assert_eq!(parse(&written).unwrap(), parse(&src).unwrap());
+        }
+    }
 
     #[test]
     fn v09_file_round_trips_byte_equal() {

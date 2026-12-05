@@ -1,6 +1,6 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::adguard::{self, AdguardError};
-use crate::audio::LiveState;
+use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIMED_OUT, MEDIA_COMMAND_TIMEOUT};
 use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
@@ -37,6 +37,7 @@ pub struct AppState {
     pub deck: Mutex<Deck>,
     pub pairing: Mutex<Pairing>,
     pub runner: Runner,
+    pub media_control: Arc<dyn MediaControl>,
     /// Last config error printed, so reloads do not repeat the same console line.
     pub last_error: Mutex<Option<String>>,
     /// Listening port; `/connect` only answers a `Host` naming it.
@@ -223,7 +224,15 @@ fn replace_deck(st: &AppState, deck: &mut Deck, new: Deck) {
 /// Colour family of a button's action (the `ipad` theme tints by it); no `_` arm, so a new action must pick one.
 fn category(a: &Action) -> &'static str {
     match a {
-        Action::PlayPause | Action::Next | Action::Previous | Action::Mute | Action::VolumeUp | Action::VolumeDown | Action::Volume { .. } | Action::NowPlaying => "media",
+        Action::PlayPause
+        | Action::Next
+        | Action::Previous
+        | Action::Mute
+        | Action::VolumeUp
+        | Action::VolumeDown
+        | Action::Volume { .. }
+        | Action::NowPlaying
+        | Action::Player { .. } => "media",
         Action::Launch { .. } | Action::Url { .. } => "app",
         Action::Hotkey { .. } | Action::Text { .. } | Action::Multi { .. } => "key",
         Action::Lock | Action::Page { .. } => "system",
@@ -281,12 +290,14 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::AdguardProtection => Some("adguard_protection"),
                         Action::Multi { .. } => Some("multi"),
                         Action::NowPlaying => Some("now_playing"),
+                        Action::Player { .. } => Some("player"),
                         Action::Stat { .. } => Some("stat"),
                         _ => None,
                     };
                     let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
                     match &b.action {
                         Action::Page { page } => button["page"] = json!(page),
+                        Action::Player { layout } => button["layout"] = json!(layout.as_str()),
                         Action::Stat { stat } => button["stat"] = json!(stat.as_str()),
                         // The UI lights these by name from the live state.
                         Action::ObsScene { scene: target } | Action::ObsMute { input: target } => button["target"] = json!(target),
@@ -312,7 +323,9 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
 #[derive(Deserialize)]
 struct PressReq {
     id: usize,
-    /// Slider position; only a `volume` button takes it, and it must be an integer 0-100.
+    #[serde(default, deserialize_with = "present_cmd")]
+    cmd: Option<String>,
+    /// An integer for volume or seek.
     /// `None` = omitted; an explicit `null` is `Some(Null)`, so it is rejected like any other bad value.
     #[serde(default, deserialize_with = "present")]
     value: Option<serde_json::Value>,
@@ -320,6 +333,12 @@ struct PressReq {
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
     serde_json::Value::deserialize(d).map(Some)
+}
+
+fn present_cmd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    // Keep an invalid, supplied command distinguishable from an omitted one.
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(Some(value.as_str().unwrap_or_default().to_owned()))
 }
 
 async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -> Response {
@@ -358,6 +377,26 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         // The handles follow the deck under this lock, so they hold the settings this rev approved.
         (button.label.clone(), button.action.clone(), (st.obs.settings(), st.adguard.settings()))
     };
+    let action = match (action, req.cmd.as_deref()) {
+        (Action::Player { .. }, Some("volume")) => Action::Volume { level: None },
+        (Action::Player { .. }, cmd) => {
+            let duration = st.live.borrow().media.as_ref().and_then(|m| m.duration_ms);
+            let cmd = match parse_player_command(cmd, req.value.as_ref(), duration) {
+                Ok(cmd) => cmd,
+                Err(message) => {
+                    logln!("[press] rejected: {message} for {label}");
+                    return err(StatusCode::BAD_REQUEST, message);
+                }
+            };
+            logln!("[press] {label}");
+            return press_result(&label, run_player_command(&st, cmd).await);
+        }
+        (_, Some(_)) => {
+            logln!("[press] rejected: command for {label}");
+            return err(StatusCode::BAD_REQUEST, "This button takes no command");
+        }
+        (action, None) => action,
+    };
     let action = match (action, req.value) {
         (Action::Volume { .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
             Some(level) => Action::Volume { level: Some(level as u8) },
@@ -380,9 +419,48 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         let token = bearer(&headers).unwrap_or_default().to_owned();
         return press_macro(st, label, steps, approved, token).await;
     }
-    let action = if action == Action::NowPlaying { Action::PlayPause } else { action };
     logln!("[press] {label}");
-    match run_action(&st, action, None).await {
+    let result = if action == Action::NowPlaying {
+        run_player_command(&st, PlayerCmd::PlayPause).await
+    } else {
+        run_action(&st, action, None).await
+    };
+    press_result(&label, result)
+}
+
+/// `duration_ms`: the latest live track's, if known; a seek past it is refused (Ruling X).
+fn parse_player_command(
+    cmd: Option<&str>,
+    value: Option<&serde_json::Value>,
+    duration_ms: Option<u64>,
+) -> Result<PlayerCmd, &'static str> {
+    let cmd = match cmd {
+        None => return Err("Missing player command"),
+        Some("seek") => {
+            const MAX_SEEK_MS: u64 = 24 * 60 * 60 * 1_000;
+            let ms = value.ok_or("Missing value")?.as_u64()
+                .filter(|&ms| ms <= MAX_SEEK_MS)
+                .ok_or("Value must be a whole number from 0 to 86400000")?;
+            if duration_ms.is_some_and(|d| ms > d) {
+                return Err("Value is past the end of the track");
+            }
+            return Ok(PlayerCmd::Seek(ms));
+        }
+        Some("play_pause") => PlayerCmd::PlayPause,
+        Some("next") => PlayerCmd::Next,
+        Some("previous") => PlayerCmd::Previous,
+        Some("shuffle") => PlayerCmd::Shuffle,
+        Some("repeat") => PlayerCmd::Repeat,
+        Some(_) => return Err("Unknown player command"),
+    };
+    if value.is_some() {
+        return Err("This player command takes no value");
+    }
+    Ok(cmd)
+}
+
+fn press_result(label: &str, result: Result<(), Failure>) -> Response {
+    match result {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(f) => {
             logln!("[press] {label} failed: {}", f.log);
@@ -402,6 +480,27 @@ impl Failure {
     fn new(status: StatusCode, text: &str) -> Self {
         Failure { status, reply: text.to_owned(), log: text.to_owned() }
     }
+}
+
+/// One deadline for the whole press: the queue and the WinRT calls get the same one, never a fresh budget.
+async fn run_player_command(st: &AppState, cmd: PlayerCmd) -> Result<(), Failure> {
+    let control = st.media_control.clone();
+    let deadline = Instant::now() + MEDIA_COMMAND_TIMEOUT;
+    let mut job = tokio::task::spawn_blocking(move || {
+        if Instant::now() >= deadline {
+            return Err(MEDIA_COMMAND_TIMED_OUT.into());
+        }
+        control.run(cmd, deadline)
+    });
+    let result = match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), &mut job).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("Media command panicked".into()),
+        Err(_) => {
+            job.abort();
+            Err(MEDIA_COMMAND_TIMED_OUT.into())
+        }
+    };
+    result.map_err(|message| Failure::new(StatusCode::BAD_GATEWAY, &message))
 }
 
 fn is_integration(action: &Action) -> bool {
@@ -720,7 +819,23 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     });
     let adguard = deck.adguard.as_ref().map(|_| json!({ "protection": st.adguard.current() }));
     let kinds = deck.stat_kinds();
-    let media = s.media.as_ref().filter(|_| deck.shows_media()).map(|m| json!({ "title": m.title, "artist": m.artist }));
+    let media = s.media.as_ref().filter(|_| deck.shows_media()).map(|m| {
+        json!({
+            "title": m.title,
+            "artist": m.artist,
+            "album": m.album,
+            "playing": m.playing,
+            "position_ms": m.position_at(Instant::now()),
+            "duration_ms": m.duration_ms,
+            "can_seek": m.can_seek,
+            "can_prev": m.can_prev,
+            "can_next": m.can_next,
+            "shuffle": m.shuffle,
+            "repeat": m.repeat.map(Repeat::as_str),
+            "cover": m.cover.as_ref().map(|c| &c.rev),
+            "app": if m.spotify { "spotify" } else { "other" },
+        })
+    });
     let stats = (!kinds.is_empty()).then(|| {
         let mut o = serde_json::Map::new();
         for kind in kinds {
@@ -935,6 +1050,26 @@ async fn get_image(State(st): State<Shared>, UrlPath(name): UrlPath<String>, hea
     image_response(&st.images_dir, &name, "private, max-age=31536000")
 }
 
+/// Only the current cover, for paired devices; an older revision is gone, so 404.
+async fn get_cover(State(st): State<Shared>, UrlPath(rev): UrlPath<String>, headers: HeaderMap) -> Response {
+    if !authorized(&st, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "Not paired");
+    }
+    let cover = st.live.borrow().media.as_ref().and_then(|m| m.cover.clone()).filter(|c| c.rev == rev);
+    match cover {
+        Some(c) => (
+            [
+                (header::CONTENT_TYPE, c.mime),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
+            ],
+            c.bytes.clone(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn editor_list_images(State(st): State<Shared>) -> Response {
     Json(json!({ "images": images::list(&st.images_dir) })).into_response()
 }
@@ -1054,6 +1189,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/icon-512.png", get(|| async { asset("image/png", include_bytes!("../web/icon-512.png")) }))
         .route("/icons.svg", get(|| async { asset("image/svg+xml", include_bytes!("../web/icons.svg")) }))
         .route("/presets.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/presets.js")) }))
+        .route("/player-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/player-core.js")) }))
         .route("/keepawake.mp4", get(keepawake))
         .route("/editor.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/editor.css")) }))
         .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
@@ -1063,6 +1199,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/deck", get(get_deck))
         .route("/api/press", post(press).layer(DefaultBodyLimit::max(4096)))
         .route("/api/image/{name}", get(get_image))
+        .route("/api/cover/{rev}", get(get_cover))
         .route("/connect", get(connect))
         .route("/api/live", get(live).layer(Extension(PendingLive::default())))
         .with_state(state)
@@ -1080,10 +1217,31 @@ mod tests {
     use serde_json::Value;
     use tower::ServiceExt;
 
+    struct RecordingMedia {
+        calls: Mutex<Vec<PlayerCmd>>,
+        deadlines: Mutex<Vec<Instant>>,
+        // None models the worker finding no session.
+        outcome: Mutex<Option<Result<(), String>>>,
+        runner: Runner,
+    }
+
+    impl MediaControl for RecordingMedia {
+        fn run(&self, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
+            self.calls.lock().unwrap().push(cmd);
+            self.deadlines.lock().unwrap().push(deadline);
+            let outcome = self.outcome.lock().unwrap().clone();
+            match outcome {
+                Some(result) => result,
+                None => crate::audio::run_without_media_session(cmd, |action| (self.runner)(action)),
+            }
+        }
+    }
+
     struct Fx {
         app: Router,
         state: Arc<AppState>,
         calls: Arc<Mutex<Vec<Action>>>,
+        media_control: Arc<RecordingMedia>,
         cfg: PathBuf,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
         // Keeps `send` working before any socket subscribes.
@@ -1108,6 +1266,12 @@ mod tests {
             rec.lock().unwrap().push(a.clone());
             outcome(a)
         });
+        let media_control = Arc::new(RecordingMedia {
+            calls: Mutex::new(Vec::new()),
+            deadlines: Mutex::new(Vec::new()),
+            outcome: Mutex::new(Some(Ok(()))),
+            runner: runner.clone(),
+        });
         let (live_tx, live_rx) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
         let state = Arc::new(AppState {
@@ -1118,6 +1282,7 @@ mod tests {
             deck: Mutex::new(deck),
             pairing: Mutex::new(pairing),
             runner,
+            media_control: media_control.clone(),
             last_error: Mutex::new(None),
             live: live_tx.clone(),
             editor_secret: crate::pairing::random_hex(),
@@ -1129,7 +1294,7 @@ mod tests {
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, cfg, live_tx, _live_rx: live_rx, obs: test_obs }
+        Fx { app, state, calls, media_control, cfg, live_tx, _live_rx: live_rx, obs: test_obs }
     }
 
     fn fx() -> Fx {
@@ -1220,6 +1385,7 @@ mod tests {
             deck: Mutex::new(config::parse(config::DEFAULT_TOML).unwrap()),
             pairing: Mutex::new(Pairing::load_or_create(&f.cfg.with_file_name("s2.json")).unwrap().0),
             runner,
+            media_control: f.media_control.clone(),
             last_error: Mutex::new(None),
             port: 7878,
             config_port: 7878,
@@ -1977,6 +2143,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn player_core_js_is_served() {
+        let f = fx();
+        let (s, h, body) = send_raw(&f, LOCAL, Request::builder().uri("/player-core.js").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache");
+        assert!(String::from_utf8(body).unwrap().contains("var TapamoriPlayer"));
+    }
+
+    #[tokio::test]
     async fn editor_config_lists_symbols() {
         let f = fx();
         assert_eq!(get_config(&f).await["symbols"], json!(crate::symbols::SYMBOLS));
@@ -1991,6 +2167,29 @@ mod tests {
         let (s, r) = put_config(&f, &v["rev"], &config).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
         assert!(r["error"].as_str().unwrap().contains("unknown symbol"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn editor_put_rejects_invalid_player_layout() {
+        let f = fx_tiles(PLAIN_TOML);
+        let v = get_config(&f).await;
+        for (action, layout, message) in [
+            ("player", "big", "`layout` must be one of compact, cover"),
+            ("mute", "compact", "only `player` takes `layout`"),
+            ("mute", "cover", "only `player` takes `layout`"),
+        ] {
+            let mut config = v["config"].clone();
+            let button = &mut config["pages"][0]["buttons"][0];
+            button["action"] = json!(action);
+            button["layout"] = json!(layout);
+            if action == "player" {
+                button["icon"] = Value::Null;
+            }
+            let (status, response) = put_config(&f, &v["rev"], &config).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+            assert_eq!(response["error"], message);
+        }
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), PLAIN_TOML);
     }
 
     #[tokio::test]
@@ -3212,6 +3411,7 @@ mod tests {
 [[page.button]]\nlabel='Time'\nicon='T'\naction='stat'\nstat='clock'\n\
 [[page.button]]\nlabel='Plain'\nicon='P'\naction='mute'\n";
     const PLAIN_TOML: &str = "[[page]]\nname='Main'\n[[page.button]]\nlabel='Plain'\nicon='P'\naction='mute'\n";
+    const PLAYER_TOML: &str = "[[button]]\nlabel='Music'\naction='player'\nlayout='cover'\n";
     const MARK: &str = "Mark-Title-7Q";
     const MARK_ARTIST: &str = "Mark-Artist-7Q";
 
@@ -3221,7 +3421,7 @@ mod tests {
 
     fn mark_state() -> crate::audio::LiveState {
         crate::audio::LiveState {
-            media: Some(crate::audio::Media { title: Some(MARK.into()), artist: Some(MARK_ARTIST.into()) }),
+            media: Some(crate::audio::Media { title: Some(MARK.into()), artist: Some(MARK_ARTIST.into()), ..Default::default() }),
             stats: crate::audio::Stats { cpu: Some(37), ram: Some(50), clock: Some(605) },
             ..Default::default()
         }
@@ -3240,6 +3440,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deck_reports_player() {
+        let src = format!("{PLAYER_TOML}[[button]]\nlabel='Compact'\naction='player'\n[[button]]\nlabel='Mute'\naction='mute'\n");
+        let f = fx_tiles(&src);
+        let t = pair(&f).await;
+        let (status, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let buttons = &v["pages"][0]["buttons"];
+        for (index, layout) in [(0, "cover"), (1, "compact")] {
+            assert_eq!(buttons[index]["kind"], "player");
+            assert_eq!(buttons[index]["layout"], layout);
+            assert_eq!(buttons[index]["cat"], "media");
+        }
+        assert!(buttons[2].get("layout").is_none());
+    }
+
+    #[tokio::test]
     async fn press_stat_is_400_and_runs_nothing() {
         let f = fx_tiles(TILES_TOML);
         let t = pair(&f).await;
@@ -3255,11 +3471,198 @@ mod tests {
     #[tokio::test]
     async fn press_now_playing_runs_play_pause() {
         let f = fx_tiles(TILES_TOML);
+        *f.media_control.outcome.lock().unwrap() = None;
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
         let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":0}"#, &rev).await;
         assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
         assert_eq!(*f.calls.lock().unwrap(), [Action::PlayPause]);
+    }
+
+    #[tokio::test]
+    async fn press_now_playing_controls_the_media_session() {
+        let f = fx_tiles(TILES_TOML);
+        f.live_tx.send(mark_state()).unwrap();
+        assert_eq!(
+            press_player_body(&f, json!({ "id": 0 })).await,
+            (StatusCode::OK, json!({ "ok": true })),
+        );
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::PlayPause]);
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    async fn press_player_body(f: &Fx, body: Value) -> (StatusCode, Value) {
+        let token = pair(f).await;
+        let rev = deck_rev(f, &token).await;
+        let (status, reply, _) = press_with_revision(f, Some(&token), &body.to_string(), &rev).await;
+        (status, reply)
+    }
+
+    async fn assert_player_command(cmd: &str, expected: PlayerCmd) {
+        let f = fx_tiles(PLAYER_TOML);
+        let (status, reply) = press_player_body(&f, json!({ "id": 0, "cmd": cmd })).await;
+        assert_eq!((status, reply), (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [expected]);
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_cmd_play_pause() {
+        assert_player_command("play_pause", PlayerCmd::PlayPause).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_next() {
+        assert_player_command("next", PlayerCmd::Next).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_previous() {
+        assert_player_command("previous", PlayerCmd::Previous).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_shuffle_and_repeat() {
+        assert_player_command("shuffle", PlayerCmd::Shuffle).await;
+        assert_player_command("repeat", PlayerCmd::Repeat).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_seek_value() {
+        let f = fx_tiles(PLAYER_TOML);
+        for value in [61_000, 0, 86_400_000] {
+            let body = json!({ "id": 0, "cmd": "seek", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        }
+        let missing = json!({ "id": 0, "cmd": "seek" });
+        assert_eq!(press_player_body(&f, missing).await.0, StatusCode::BAD_REQUEST);
+        for value in [json!(-1), json!(1.5), json!(86_400_001), json!(null), json!("61000")] {
+            let body = json!({ "id": 0, "cmd": "seek", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [
+            PlayerCmd::Seek(61_000), PlayerCmd::Seek(0), PlayerCmd::Seek(86_400_000),
+        ]);
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn seek_past_the_known_duration_is_400() {
+        let f = fx_tiles(PLAYER_TOML);
+        let media = crate::audio::Media { title: Some(MARK.into()), duration_ms: Some(215_000), ..Default::default() };
+        f.live_tx.send(crate::audio::LiveState { media: Some(media), ..Default::default() }).unwrap();
+        for value in [0, 215_000] {
+            let body = json!({ "id": 0, "cmd": "seek", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        }
+        let body = json!({ "id": 0, "cmd": "seek", "value": 215_001 });
+        assert_eq!(press_player_body(&f, body).await,
+            (StatusCode::BAD_REQUEST, json!({ "error": "Value is past the end of the track" })));
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::Seek(0), PlayerCmd::Seek(215_000)]);
+    }
+
+    #[test]
+    fn parse_player_command_checks_seek_against_duration() {
+        let v = |n: u64| json!(n);
+        assert_eq!(parse_player_command(Some("seek"), Some(&v(9_000)), Some(10_000)), Ok(PlayerCmd::Seek(9_000)));
+        assert_eq!(parse_player_command(Some("seek"), Some(&v(10_001)), Some(10_000)), Err("Value is past the end of the track"));
+        // Unknown duration: only the 24 h cap.
+        assert_eq!(parse_player_command(Some("seek"), Some(&v(86_400_000)), None), Ok(PlayerCmd::Seek(86_400_000)));
+        assert_eq!(parse_player_command(Some("next"), None, Some(0)), Ok(PlayerCmd::Next));
+    }
+
+    #[tokio::test]
+    async fn player_command_gets_the_handlers_one_deadline() {
+        let f = fx_tiles(PLAYER_TOML);
+        let token = pair(&f).await;
+        let rev = deck_rev(&f, &token).await;
+        let before = Instant::now();
+        let (status, _, _) = press_with_revision(&f, Some(&token), &json!({ "id": 0, "cmd": "next" }).to_string(), &rev).await;
+        let after = Instant::now();
+        assert_eq!(status, StatusCode::OK);
+        let deadline = f.media_control.deadlines.lock().unwrap()[0];
+        assert!(deadline >= before + MEDIA_COMMAND_TIMEOUT && deadline <= after + MEDIA_COMMAND_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn player_cmd_volume() {
+        let f = fx_tiles(PLAYER_TOML);
+        for value in [0, 42, 100] {
+            let body = json!({ "id": 0, "cmd": "volume", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        }
+        let missing = json!({ "id": 0, "cmd": "volume" });
+        assert_eq!(press_player_body(&f, missing).await.0, StatusCode::BAD_REQUEST);
+        for value in [json!(-1), json!(101), json!(1.5), json!(null), json!("42")] {
+            let body = json!({ "id": 0, "cmd": "volume", "value": value });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(*f.calls.lock().unwrap(), [
+            Action::Volume { level: Some(0) },
+            Action::Volume { level: Some(42) },
+            Action::Volume { level: Some(100) },
+        ]);
+        assert!(f.media_control.calls.lock().unwrap().is_empty());
+    }
+
+    async fn assert_press_rejected(toml: &str, body: Value) {
+        let f = fx_tiles(toml);
+        let (status, _) = press_player_body(&f, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(f.media_control.calls.lock().unwrap().is_empty());
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_cmd_unknown_is_400() {
+        assert_press_rejected(PLAYER_TOML, json!({ "id": 0, "cmd": "stop" })).await;
+        assert_press_rejected(PLAYER_TOML, json!({ "id": 0, "cmd": 123 })).await;
+    }
+
+    #[tokio::test]
+    async fn cmd_on_non_player_is_400() {
+        assert_press_rejected(PLAIN_TOML, json!({ "id": 0, "cmd": "play_pause" })).await;
+        assert_press_rejected(PLAIN_TOML, json!({ "id": 0, "cmd": null })).await;
+    }
+
+    #[tokio::test]
+    async fn player_without_cmd_is_400() {
+        assert_press_rejected(PLAYER_TOML, json!({ "id": 0 })).await;
+    }
+
+    #[tokio::test]
+    async fn player_cmd_without_value_rejects_extra_value() {
+        assert_press_rejected(PLAYER_TOML, json!({ "id": 0, "cmd": "next", "value": null })).await;
+    }
+
+    #[tokio::test]
+    async fn command_unsupported_is_error() {
+        let f = fx_tiles(PLAYER_TOML);
+        let message = "not supported by the player";
+        *f.media_control.outcome.lock().unwrap() = Some(Err(message.into()));
+        let body = json!({ "id": 0, "cmd": "shuffle" });
+        assert_eq!(press_player_body(&f, body).await, (StatusCode::BAD_GATEWAY, json!({ "error": message })));
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::Shuffle]);
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_commands_without_a_session_use_only_transport_keys() {
+        let f = fx_tiles(PLAYER_TOML);
+        *f.media_control.outcome.lock().unwrap() = None;
+        for cmd in ["play_pause", "next", "previous"] {
+            let body = json!({ "id": 0, "cmd": cmd });
+            assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        }
+        for body in [
+            json!({ "id": 0, "cmd": "seek", "value": 61_000 }),
+            json!({ "id": 0, "cmd": "shuffle" }),
+            json!({ "id": 0, "cmd": "repeat" }),
+        ] {
+            assert_eq!(press_player_body(&f, body).await,
+                (StatusCode::BAD_GATEWAY, json!({ "error": "not supported by the player" })));
+        }
+        assert_eq!(*f.calls.lock().unwrap(), [Action::PlayPause, Action::Next, Action::Previous]);
     }
 
     #[tokio::test]
@@ -3284,8 +3687,141 @@ mod tests {
         live_json(next_msg(&mut ws).await);
         f.live_tx.send(mark_state()).unwrap();
         let v = live_json(next_msg(&mut ws).await);
-        assert_eq!(v["media"], json!({ "title": MARK, "artist": MARK_ARTIST }));
+        assert_eq!((&v["media"]["title"], &v["media"]["artist"]), (&json!(MARK), &json!(MARK_ARTIST)));
         assert_eq!(v["stats"], json!({ "cpu": 37, "clock": 605 }));
+    }
+
+    const COVER_PNG: &[u8] = b"\x89PNG\r\n\x1a\ncover";
+
+    fn cover_state() -> crate::audio::LiveState {
+        let media = crate::audio::Media {
+            title: Some(MARK.into()),
+            artist: Some(MARK_ARTIST.into()),
+            album: Some("Album".into()),
+            playing: true,
+            position_ms: 42_000,
+            duration_ms: Some(215_000),
+            can_seek: true,
+            can_prev: false,
+            can_next: true,
+            shuffle: Some(false),
+            repeat: Some(Repeat::List),
+            cover: crate::audio::Cover::new(COVER_PNG.to_vec()).map(Arc::new),
+            spotify: true,
+            anchor: 3,
+            ..Default::default()
+        };
+        crate::audio::LiveState { media: Some(media), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn live_media_object_shape() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        let state = cover_state();
+        let rev = state.media.as_ref().unwrap().cover.as_ref().unwrap().rev.clone();
+        f.live_tx.send(state).unwrap();
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!(
+            v["media"],
+            json!({
+                "title": MARK, "artist": MARK_ARTIST, "album": "Album", "playing": true,
+                "position_ms": 42_000, "duration_ms": 215_000, "can_seek": true, "can_prev": false, "can_next": true,
+                "shuffle": false, "repeat": "list", "cover": rev, "app": "spotify",
+            })
+        );
+        f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!(
+            v["media"],
+            json!({
+                "title": null, "artist": null, "album": null, "playing": false,
+                "position_ms": 0, "duration_ms": null, "can_seek": false, "can_prev": false, "can_next": false,
+                "shuffle": null, "repeat": null, "cover": null, "app": "other",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn live_position_is_advanced_to_send_time() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        let read_at = Some(Instant::now() - Duration::from_secs(2));
+        let media = |playing: bool, duration_ms: u64| crate::audio::Media {
+            title: Some(MARK.into()),
+            playing,
+            position_ms: 10_000,
+            duration_ms: Some(duration_ms),
+            read_at,
+            ..Default::default()
+        };
+        // Playing: about 2 s on; paused: unchanged; never past the duration.
+        for (m, expected) in [(media(true, 600_000), 12_000..17_000), (media(false, 600_000), 10_000..10_001), (media(true, 11_000), 11_000..11_001)] {
+            f.live_tx.send(crate::audio::LiveState { media: Some(m), ..Default::default() }).unwrap();
+            let position = live_json(next_msg(&mut ws).await)["media"]["position_ms"].as_u64().unwrap();
+            assert!(expected.contains(&position), "{position} not in {expected:?}");
+        }
+    }
+
+    fn cover_req(uri: &str, token: Option<&str>) -> Request<Body> {
+        let mut b = Request::builder().uri(uri).header("host", "192.168.1.2:7878");
+        if let Some(token) = token {
+            b = b.header("authorization", format!("Bearer {token}"));
+        }
+        b.body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn cover_route_auth_and_rev() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let state = cover_state();
+        let uri = format!("/api/cover/{}", state.media.as_ref().unwrap().cover.as_ref().unwrap().rev);
+        f.live_tx.send(state).unwrap();
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&"0".repeat(64)))).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        for wrong in ["/api/cover/0123456789abcdef", "/api/cover/..%5Ctapamori.toml"] {
+            let (s, _, _) = send_raw(&f, REMOTE, cover_req(wrong, Some(&t))).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{wrong}");
+        }
+        let (s, h, body) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, COVER_PNG);
+        assert_eq!(h["content-type"], "image/png");
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["cache-control"], "private, max-age=31536000, immutable");
+    }
+
+    #[tokio::test]
+    async fn cover_route_404_without_cover() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let state = cover_state();
+        let uri = format!("/api/cover/{}", state.media.as_ref().unwrap().cover.as_ref().unwrap().rev);
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn live_carries_media_for_player() {
+        let f = fx_tiles(PLAYER_TOML);
+        let t = pair(&f).await;
+        f.live_tx.send(mark_state()).unwrap();
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!((&v["media"]["title"], &v["media"]["artist"]), (&json!(MARK), &json!(MARK_ARTIST)));
     }
 
     #[tokio::test]

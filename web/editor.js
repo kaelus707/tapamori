@@ -13,10 +13,10 @@ const ACTIONS = {
   text: ["text"], url: ["target"], multi: ["steps"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
   obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [], adguard_protection: [],
-  now_playing: [], stat: ["stat"],
+  now_playing: [], stat: ["stat"], player: [],
 };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection", "text", "url", "multi", "now_playing", "stat"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection", "text", "url", "multi", "now_playing", "stat", "player"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
@@ -29,7 +29,7 @@ const STEP_NAMES = { launch: "Launch a program, file or URL", hotkey: "Hotkey" }
 const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"];
 // ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
 const CAT = {
-  play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media",
+  play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
 const catOf = (a) => CAT[a] || (a.startsWith("obs_") || a === "adguard_protection" ? "plugin" : "system");
@@ -654,7 +654,8 @@ function renderGrid() {
   pg.buttons.forEach((k, i) => {
     const el = document.createElement("button");
     el.type = "button";
-    el.className = "key" + (k.action === "volume" ? " slider" : "") + (i === sel.b ? " is-sel" : "");
+    const player = k.action === "player";
+    el.className = "key" + (k.action === "volume" ? " slider" : "") + (player ? " player pl-" + (k.layout === "cover" ? "cover" : "compact") : "") + (i === sel.b ? " is-sel" : "");
     el.setAttribute("aria-pressed", String(i === sel.b));
     el.dataset.cat = catOf(k.action);
     if (k.color) {
@@ -664,8 +665,8 @@ function renderGrid() {
     // As on the deck: image before symbol before icon; a stat tile shows none of them.
     let icon = null;
     const tile = k.action === "stat";
-    if (tile) {
-      // the reading takes the icon's place, as in makeTile
+    if (tile || player) {
+      // a tile's reading (as in makeTile) or the player's face takes the icon's place
     } else if (k.symbol) {
       icon = symEl(k.symbol, "icon sym");
       el.append(icon);
@@ -689,8 +690,9 @@ function renderGrid() {
       d.setAttribute("aria-hidden", "true");
       el.append(d);
     });
-    el.append(label);
-    if (k.image && !tile) showImage(el, k.image, icon);
+    if (player) playerFace(el, k, label);
+    else el.append(label);
+    if (k.image && !tile && !player) showImage(el, k.image, icon);
     grid.append(el);
   });
   const add = document.createElement("button");
@@ -708,6 +710,33 @@ function renderGrid() {
   };
   grid.append(add);
   if (refocus) grid.children[sel.b >= 0 ? sel.b : grid.children.length - 1].focus();
+}
+
+/** The player's placeholder face, as laid out on the deck: Cover adds the cover square, Compact the volume bar. */
+function playerFace(el, k, label) {
+  const cover = k.layout === "cover";
+  const span = (parent, cls, text) => {
+    const s = document.createElement("span");
+    s.className = cls;
+    if (text) s.textContent = text;
+    parent.append(s);
+    return s;
+  };
+  if (cover) span(el, "pl-art").append(symEl(k.symbol || "music-double-note", "pl-glyph"));
+  const body = span(el, "pl-body");
+  const meta = span(body, "pl-meta");
+  meta.append(label);
+  span(meta, "ph", "Song title");
+  span(meta, "ph ph-sub", "Artist");
+  const bars = [span(body, "pl-bar pl-prog")];
+  const ctrls = span(body, "pl-ctrls");
+  ctrls.append(symEl("skip-prev", "pl-ic"));
+  span(ctrls, "pl-play").append(symEl("play", "pl-ic"));
+  ctrls.append(symEl("skip-next", "pl-ic"));
+  if (!cover) bars.push(span(body, "pl-bar pl-vol"));
+  bars.forEach((b) => span(b, "pl-fill"));
+  [...body.children].forEach((c) => { if (c !== meta) c.setAttribute("aria-hidden", "true"); });
+  meta.querySelectorAll(".ph").forEach((c) => c.setAttribute("aria-hidden", "true"));
 }
 
 /** Selects a preview key without rebuilding the grid, so focus and a starting drag keep their element. */
@@ -859,6 +888,11 @@ function renderForm() {
   if (k.action === "page") pick.value = linked >= 0 ? String(linked) : "";
 
   $("f-repeat-row").hidden = NO_REPEAT.includes(k.action);
+  // A player takes no icon or image; its two layouts are its two presets.
+  $("f-icon-row").hidden = $("f-image-row").hidden = k.action === "player";
+  $("f-layout-row").hidden = k.action !== "player";
+  // From the layout, not the matched preset: an own label or an unknown layout would leave the select blank.
+  if (k.action === "player") $("f-layout").value = k.layout === "cover" ? "player-cover" : "player-compact";
   $("f-repeat").checked = k.repeat ?? REPEAT_DEFAULT.includes(k.action);
 }
 
@@ -1395,11 +1429,17 @@ function wire() {
       changed();
       return;
     }
-    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null });
+    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
     formPreset = null;
     changed();
   });
   $("f-stat").addEventListener("change", (e) => { button().stat = e.target.value; changed(); });
+  // Same as picking the other player preset, so a default label or symbol follows it.
+  $("f-layout").addEventListener("change", (e) => {
+    TapamoriPresets.apply(button(), e.target.value, formPreset);
+    formPreset = e.target.value;
+    changed();
+  });
   $("f-page").addEventListener("change", (e) => {
     const pg = cfg.pages[e.target.value];
     if (pg) linkOf.set(button(), pg); else linkOf.delete(button());

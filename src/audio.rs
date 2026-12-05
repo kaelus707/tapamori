@@ -6,19 +6,27 @@ use std::{
     process, ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
+        mpsc,
         Arc,
     },
     thread,
     time::{Duration, Instant},
 };
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use windows::{
     core::{Error, Result as WindowsResult, PWSTR},
-    Media::Control::{
-        GlobalSystemMediaTransportControlsSession as MediaSession,
-        GlobalSystemMediaTransportControlsSessionManager as SessionManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+    Foundation::TimeSpan,
+    Media::{
+        Control::{
+            GlobalSystemMediaTransportControlsSession as MediaSession,
+            GlobalSystemMediaTransportControlsSessionManager as SessionManager,
+            GlobalSystemMediaTransportControlsSessionMediaProperties as MediaProperties,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
+        },
+        MediaPlaybackAutoRepeatMode,
     },
+    Storage::Streams::DataReader,
     Win32::{
         Foundation::{CloseHandle, FILETIME, RPC_E_CHANGED_MODE},
         Media::Audio::{
@@ -29,7 +37,7 @@ use windows::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
             },
-            SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX},
+            SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{
                 GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
                 PROCESS_QUERY_LIMITED_INFORMATION,
@@ -40,10 +48,202 @@ use windows::{
     },
 };
 
-#[derive(Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerCmd {
+    PlayPause,
+    Next,
+    Previous,
+    Seek(u64),
+    Shuffle,
+    Repeat,
+}
+
+pub trait MediaControl: Send + Sync {
+    /// `deadline` is the press's one deadline: a command still queued then is dropped.
+    fn run(&self, cmd: PlayerCmd, deadline: Instant) -> Result<(), String>;
+}
+
+pub const MEDIA_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+pub const MEDIA_COMMAND_TIMED_OUT: &str = "Media command timed out";
+const MEDIA_COMMAND_UNAVAILABLE: &str = "Media command worker is unavailable";
+const MEDIA_SESSION_FAILED: &str = "Could not query the media session";
+const MEDIA_COMMAND_FAILED: &str = "Could not run the media command";
+const MEDIA_COMMAND_UNSUPPORTED: &str = "not supported by the player";
+const PLAYER_CHANGED: &str = "the player changed, try again";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    List,
+    Track,
+}
+
+impl Repeat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Repeat::Off => "off",
+            Repeat::List => "list",
+            Repeat::Track => "track",
+        }
+    }
+}
+
+pub const MAX_COVER_BYTES: usize = 2 * 1_048_576;
+
+pub struct Cover {
+    /// 16 hex of a SHA-256 of the bytes, so the URL can be cached for good.
+    pub rev: String,
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+impl Cover {
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        let mime = sniff_cover(&bytes)?;
+        let rev = Sha256::digest(&bytes)[..8].iter().map(|b| format!("{b:02x}")).collect();
+        Some(Self { rev, mime, bytes })
+    }
+}
+
+/// JPEG or PNG by magic bytes, at most `MAX_COVER_BYTES`; anything else is no cover.
+pub fn sniff_cover(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() > MAX_COVER_BYTES {
+        return None;
+    }
+    crate::images::sniff(bytes)
+        .map(|(_, mime)| mime)
+        .filter(|&mime| mime != "image/webp")
+}
+
+#[derive(Clone, Default)]
 pub struct Media {
     pub title: Option<String>,
     pub artist: Option<String>,
+    pub album: Option<String>,
+    pub playing: bool,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub can_seek: bool,
+    pub can_prev: bool,
+    pub can_next: bool,
+    pub shuffle: Option<bool>,
+    pub repeat: Option<Repeat>,
+    pub cover: Option<Arc<Cover>>,
+    pub spotify: bool,
+    /// Bumped on a seek and every 5 s while playing, so the position is pushed then.
+    pub anchor: u32,
+    /// When `position_ms` was measured; the live message advances it to the moment of sending.
+    pub read_at: Option<Instant>,
+    /// Session that supplied this sample, used to target the app still shown on the deck.
+    pub(crate) session: Option<Arc<MediaSession>>,
+}
+
+impl Media {
+    /// `position_ms` advanced from `read_at` to `now`, while playing and never past the duration.
+    pub fn position_at(&self, now: Instant) -> u64 {
+        let ago = self.read_at.map_or(0, |at| now.saturating_duration_since(at).as_millis() as u64);
+        position_now(self.position_ms, ago, self.playing, self.duration_ms)
+    }
+}
+
+type Track = (Option<String>, Option<String>, Option<String>);
+
+/// The current track's cover. A thumbnail can arrive after the title, so after a track change it is
+/// read again on the next 3 polls, until one differs from the previous track's cover.
+#[derive(Default)]
+struct CoverTracker {
+    track: Option<Track>,
+    cover: Option<Arc<Cover>>,
+    previous: Option<String>,
+    reads_left: u8,
+}
+
+impl CoverTracker {
+    fn update(&mut self, track: Track, read: impl FnOnce() -> Option<Arc<Cover>>) -> Option<Arc<Cover>> {
+        if self.track.as_ref() != Some(&track) {
+            self.track = Some(track);
+            self.previous = self.cover.as_ref().map(|c| c.rev.clone());
+            self.reads_left = 4;
+        }
+        if self.reads_left > 0 {
+            self.reads_left -= 1;
+            self.cover = read();
+            if self.cover.as_ref().is_some_and(|c| Some(&c.rev) != self.previous.as_ref()) {
+                self.reads_left = 0;
+            }
+        }
+        self.cover.clone()
+    }
+}
+
+/// The position runs on by itself; only `anchor` decides when it is worth a push.
+impl PartialEq for Media {
+    fn eq(&self, other: &Self) -> bool {
+        fn key(m: &Media) -> impl PartialEq + '_ {
+            (
+                (&m.title, &m.artist, &m.album, m.playing, m.duration_ms, m.can_seek),
+                (m.can_prev, m.can_next, m.shuffle, m.repeat, m.cover.as_ref().map(|c| &c.rev), m.spotify, m.anchor),
+            )
+        }
+        key(self) == key(other)
+    }
+}
+
+pub struct SessionInfo {
+    pub aumid: String,
+    pub status: PlaybackStatus,
+    pub current: bool,
+}
+
+/// Spotify's installer and Store builds.
+pub fn is_spotify(aumid: &str) -> bool {
+    aumid.eq_ignore_ascii_case("Spotify.exe") || aumid.starts_with("SpotifyAB.SpotifyMusic")
+}
+
+/// Playing Spotify, then playing (Windows' current first), then paused Spotify, then current.
+/// Only Paused counts as paused: a stopped, closed or changing Spotify ranks below Windows' current session.
+pub fn choose_session(c: &[SessionInfo]) -> Option<usize> {
+    let find = |rule: &dyn Fn(&SessionInfo) -> bool| c.iter().position(rule);
+    let playing = |s: &SessionInfo| s.status == PlaybackStatus::Playing;
+    find(&|s| playing(s) && is_spotify(&s.aumid))
+        .or_else(|| find(&|s| playing(s) && s.current))
+        .or_else(|| find(&playing))
+        .or_else(|| find(&|s| s.status == PlaybackStatus::Paused && is_spotify(&s.aumid)))
+        .or_else(|| find(&|s| s.current))
+}
+
+/// The position now, from one measured `updated_ms_ago`; never past the duration.
+pub fn position_now(pos_ms: u64, updated_ms_ago: u64, playing: bool, duration_ms: Option<u64>) -> u64 {
+    let pos = if playing { pos_ms.saturating_add(updated_ms_ago) } else { pos_ms };
+    duration_ms.map_or(pos, |d| pos.min(d))
+}
+
+/// Gives `Media::anchor`: a new value after a seek or 5 s of playing.
+#[derive(Default)]
+struct AnchorClock {
+    anchor: u32,
+    bumped: Option<Instant>,
+    last: Option<(u64, bool, Instant)>,
+}
+
+impl AnchorClock {
+    fn stamp(&mut self, media: &mut Option<Media>, now: Instant) {
+        let Some(m) = media else {
+            self.last = None;
+            return;
+        };
+        let jumped = self.last.is_some_and(|(pos, playing, at)| {
+            let ago = now.saturating_duration_since(at).as_millis() as u64;
+            position_now(pos, ago, playing, m.duration_ms).abs_diff(m.position_ms) > 1500
+        });
+        let due = m.playing && self.bumped.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(5));
+        if jumped || due {
+            self.anchor = self.anchor.wrapping_add(1);
+            self.bumped = Some(now);
+        }
+        self.last = Some((m.position_ms, m.playing, now));
+        m.anchor = self.anchor;
+    }
 }
 
 impl fmt::Debug for Media {
@@ -212,20 +412,336 @@ impl Sources for WinSources {
     }
 }
 
-fn read_media(session: WindowsResult<MediaSession>) -> Option<Media> {
-    const ASYNC_STARTED: i32 = 0;
-    let operation = session.ok()?.TryGetMediaPropertiesAsync().ok()?;
-    wait_for_media_properties(
-        Duration::from_secs(3),
-        || operation.Status().map(|status| status.0 == ASYNC_STARTED),
-        || {
-            let _ = operation.Cancel();
-        },
-    )?;
-    let properties = operation.GetResults().ok()?;
-    let title = clean_media_text(&properties.Title().ok()?.to_string_lossy());
-    let artist = clean_media_text(&properties.Artist().ok()?.to_string_lossy());
-    (title.is_some() || artist.is_some()).then_some(Media { title, artist })
+/// Waits for a WinRT async operation and cancels it on timeout (3 s by default).
+// A macro because the operation type (windows-future) is not re-exported by the windows crate.
+macro_rules! wait_async {
+    ($operation:expr) => {
+        wait_async!($operation, Duration::from_secs(3))
+    };
+    ($operation:expr, $timeout:expr) => {{
+        const ASYNC_STARTED: i32 = 0;
+        let operation = $operation;
+        wait_for_media_properties(
+            $timeout,
+            || operation.Status().map(|status| status.0 == ASYNC_STARTED),
+            || {
+                let _ = operation.Cancel();
+            },
+        )
+        .and_then(|()| operation.GetResults().ok())
+    }};
+}
+
+/// Windows' sessions in the order of `choose_session`; a failed listing means a stale manager.
+fn chosen_session(manager: &SessionManager) -> WindowsResult<Option<MediaSession>> {
+    select_media_session(manager, None)
+}
+
+/// With a displayed session: that session, or None once it is gone (never another app, Ruling V).
+/// Without one: the choice of `choose_session`.
+fn select_media_session(
+    manager: &SessionManager,
+    displayed: Option<&MediaSession>,
+) -> WindowsResult<Option<MediaSession>> {
+    let aumid = |s: &MediaSession| s.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
+    let mut sessions: Vec<MediaSession> = manager.GetSessions()?.into_iter().collect();
+    if let Some(displayed) = displayed {
+        // `==` on WinRT objects is COM identity.
+        if let Some(session) = sessions.iter().find(|&session| session == displayed) {
+            return Ok(Some(session.clone()));
+        }
+        // The polling and command managers can return different objects for one session: rank its app's sessions only.
+        let id = aumid(displayed);
+        sessions.retain(|session| !id.is_empty() && aumid(session) == id);
+    }
+    let current = manager.GetCurrentSession().ok();
+    // Windows' current session by identity; by app id only when no listed object is the same one.
+    let same_object = current.as_ref().is_some_and(|c| sessions.contains(c));
+    let current_id = current.as_ref().map(aumid);
+    let infos: Vec<SessionInfo> = sessions
+        .iter()
+        .map(|s| {
+            let aumid = aumid(s);
+            SessionInfo {
+                status: s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).unwrap_or(PlaybackStatus::Closed),
+                current: if same_object { current.as_ref() == Some(s) } else { current_id.as_ref() == Some(&aumid) },
+                aumid,
+            }
+        })
+        .collect();
+    // The displayed app is still there but none of its sessions ranks: take its first.
+    let fallback = displayed.and(Some(0)).filter(|_| !sessions.is_empty());
+    Ok(choose_session(&infos).or(fallback).map(|i| sessions[i].clone()))
+}
+
+struct MediaRequest {
+    cmd: PlayerCmd,
+    /// The session the deck showed when the press arrived.
+    displayed: Option<Arc<MediaSession>>,
+    deadline: Instant,
+    reply: mpsc::Sender<Result<(), String>>,
+}
+
+struct WindowsMediaControl {
+    tx: mpsc::SyncSender<MediaRequest>,
+    live: watch::Receiver<LiveState>,
+}
+
+impl MediaControl for WindowsMediaControl {
+    fn run(&self, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
+        let displayed = self.live.borrow().media.as_ref().and_then(|media| media.session.clone());
+        let (reply, result) = mpsc::channel();
+        match self.tx.try_send(MediaRequest { cmd, displayed, deadline, reply }) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => return Err("Media command worker is busy".to_owned()),
+            // The worker never started (no apartment) or has died: the command did not run.
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                route::<()>(cmd, false, Err(MEDIA_COMMAND_UNAVAILABLE))?;
+                return run_without_media_session(cmd, crate::actions::run);
+            }
+        }
+        result.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|error| {
+            match error {
+                mpsc::RecvTimeoutError::Timeout => MEDIA_COMMAND_TIMED_OUT.to_owned(),
+                mpsc::RecvTimeoutError::Disconnected => MEDIA_COMMAND_UNAVAILABLE.to_owned(),
+            }
+        })?
+    }
+}
+
+pub fn spawn_media_control(live: watch::Receiver<LiveState>) -> Arc<dyn MediaControl> {
+    let (tx, rx) = mpsc::sync_channel::<MediaRequest>(16);
+    thread::spawn(move || {
+        let Ok(_apartment) = MediaApartment::initialize() else {
+            return;
+        };
+        let mut manager = None;
+        for MediaRequest { cmd, displayed, deadline, reply } in rx {
+            let result = run_media_command(&mut manager, displayed.as_deref(), cmd, deadline);
+            let _ = reply.send(result);
+        }
+    });
+    Arc::new(WindowsMediaControl { tx, live })
+}
+
+fn media_command_time_left(deadline: Instant) -> Result<Duration, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(MEDIA_COMMAND_TIMED_OUT.into());
+    }
+    Ok(remaining)
+}
+
+fn run_media_command(
+    manager: &mut Option<SessionManager>,
+    displayed: Option<&MediaSession>,
+    cmd: PlayerCmd,
+    deadline: Instant,
+) -> Result<(), String> {
+    media_command_time_left(deadline)?;
+    let session = find_media_session(manager, displayed, deadline);
+    media_command_time_left(deadline)?;
+    match route(cmd, displayed.is_some(), session)? {
+        Some(session) => run_session_command(&session, cmd, deadline),
+        None => run_without_media_session(cmd, crate::actions::run),
+    }
+}
+
+fn find_media_session(
+    manager: &mut Option<SessionManager>,
+    displayed: Option<&MediaSession>,
+    deadline: Instant,
+) -> Result<Option<MediaSession>, &'static str> {
+    let current_manager = match &mut *manager {
+        Some(manager) => manager,
+        slot @ None => {
+            let request = SessionManager::RequestAsync().map_err(|_| MEDIA_SESSION_FAILED)?;
+            // At most 3 s, so a hung request still leaves time for the media key.
+            let wait = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));
+            slot.insert(wait_async!(request, wait).ok_or(MEDIA_SESSION_FAILED)?)
+        }
+    };
+    select_media_session(current_manager, displayed).map_err(|_| {
+        *manager = None;
+        MEDIA_SESSION_FAILED
+    })
+}
+
+/// Where a command goes (Ruling V): `Ok(Some)` to that session, `Ok(None)` to the media key.
+/// A displayed session that is gone is an error; a failed query or worker sends play/next/previous as media keys.
+fn route<S>(cmd: PlayerCmd, displayed: bool, session: Result<Option<S>, &'static str>) -> Result<Option<S>, &'static str> {
+    match session {
+        Ok(None) if displayed => Err(PLAYER_CHANGED),
+        Err(_) if matches!(cmd, PlayerCmd::PlayPause | PlayerCmd::Next | PlayerCmd::Previous) => Ok(None),
+        other => other,
+    }
+}
+
+/// Ruling X: the offset counts from the timeline's StartTime and stops at its EndTime, in 100 ns ticks.
+fn seek_ticks(ms: u64, start: i64, end: Option<i64>) -> Option<i64> {
+    let target = i64::try_from(ms).ok()?.checked_mul(10_000)?.checked_add(start)?;
+    Some(end.filter(|&end| end > start).map_or(target, |end| target.min(end)))
+}
+
+pub(crate) fn run_without_media_session(
+    cmd: PlayerCmd,
+    run: impl FnOnce(&crate::config::Action) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::config::Action;
+    let action = match cmd {
+        PlayerCmd::PlayPause => Action::PlayPause,
+        PlayerCmd::Next => Action::Next,
+        PlayerCmd::Previous => Action::Previous,
+        PlayerCmd::Seek(_) | PlayerCmd::Shuffle | PlayerCmd::Repeat => {
+            return Err(MEDIA_COMMAND_UNSUPPORTED.into());
+        }
+    };
+    run(&action)
+}
+
+fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
+    let failed = |_| MEDIA_COMMAND_FAILED;
+    let info = session.GetPlaybackInfo().map_err(failed)?;
+    let controls = info.Controls().map_err(failed)?;
+    let enabled = match cmd {
+        PlayerCmd::PlayPause => controls.IsPlayPauseToggleEnabled(),
+        PlayerCmd::Next => controls.IsNextEnabled(),
+        PlayerCmd::Previous => controls.IsPreviousEnabled(),
+        PlayerCmd::Seek(_) => controls.IsPlaybackPositionEnabled(),
+        PlayerCmd::Shuffle => controls.IsShuffleEnabled(),
+        PlayerCmd::Repeat => controls.IsRepeatEnabled(),
+    };
+    if !enabled.map_err(failed)? {
+        return Err(MEDIA_COMMAND_UNSUPPORTED.into());
+    }
+
+    media_command_time_left(deadline)?;
+    let operation = match cmd {
+        PlayerCmd::PlayPause => session.TryTogglePlayPauseAsync(),
+        PlayerCmd::Next => session.TrySkipNextAsync(),
+        PlayerCmd::Previous => session.TrySkipPreviousAsync(),
+        PlayerCmd::Seek(ms) => {
+            let timeline = session.GetTimelineProperties().ok();
+            let start = timeline.as_ref().and_then(|t| t.StartTime().ok()).map_or(0, |t| t.Duration);
+            let end = timeline.as_ref().and_then(|t| t.EndTime().ok()).map(|t| t.Duration);
+            let target = seek_ticks(ms, start, end).ok_or("Seek position is out of range")?;
+            session.TryChangePlaybackPositionAsync(target)
+        }
+        PlayerCmd::Shuffle => {
+            let current = info.IsShuffleActive().and_then(|value| value.Value())
+                .map_err(|_| MEDIA_COMMAND_UNSUPPORTED)?;
+            media_command_time_left(deadline)?;
+            session.TryChangeShuffleActiveAsync(!current)
+        }
+        PlayerCmd::Repeat => {
+            use windows::Media::MediaPlaybackAutoRepeatMode as Mode;
+            let current = info.AutoRepeatMode().and_then(|value| value.Value())
+                .map_err(|_| MEDIA_COMMAND_UNSUPPORTED)?;
+            let next = match current {
+                Mode::None => Mode::List,
+                Mode::List => Mode::Track,
+                Mode::Track => Mode::None,
+                _ => return Err(MEDIA_COMMAND_UNSUPPORTED.into()),
+            };
+            media_command_time_left(deadline)?;
+            session.TryChangeAutoRepeatModeAsync(next)
+        }
+    }.map_err(failed)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match wait_async!(operation, remaining) {
+        Some(true) => Ok(()),
+        Some(false) => Err(MEDIA_COMMAND_UNSUPPORTED.into()),
+        None if Instant::now() >= deadline => Err(MEDIA_COMMAND_TIMED_OUT.into()),
+        None => Err(MEDIA_COMMAND_FAILED.into()),
+    }
+}
+
+/// Lives on the media worker thread and keeps the chosen session between polls.
+#[derive(Default)]
+struct MediaReader {
+    session: Option<MediaSession>,
+    covers: CoverTracker,
+}
+
+impl MediaReader {
+    fn read(&mut self, session: Option<MediaSession>) -> Option<Media> {
+        let Some(session) = session else {
+            // Only the current track's cover is kept.
+            *self = Self::default();
+            return None;
+        };
+        let spotify = session.SourceAppUserModelId().is_ok_and(|a| is_spotify(&a.to_string_lossy()));
+        let session = &*self.session.insert(session);
+        let properties = wait_async!(session.TryGetMediaPropertiesAsync().ok()?)?;
+        let text = |value: WindowsResult<windows::core::HSTRING>| value.ok().and_then(|v| clean_media_text(&v.to_string_lossy()));
+        let (title, artist) = (text(properties.Title()), text(properties.Artist()));
+        if title.is_none() && artist.is_none() {
+            return None;
+        }
+        let album = text(properties.AlbumTitle());
+        let cover = self.covers.update((title.clone(), artist.clone(), album.clone()), || read_cover(&properties));
+
+        let info = session.GetPlaybackInfo().ok();
+        let playing = info.as_ref().and_then(|i| i.PlaybackStatus().ok()) == Some(PlaybackStatus::Playing);
+        let controls = info.as_ref().and_then(|i| i.Controls().ok());
+        let allowed = |flag: fn(&_) -> WindowsResult<bool>| controls.as_ref().is_some_and(|c| flag(c).unwrap_or(false));
+        let shuffle = allowed(|c| c.IsShuffleEnabled())
+            .then(|| info.as_ref()?.IsShuffleActive().ok()?.Value().ok())
+            .flatten();
+        let repeat = allowed(|c| c.IsRepeatEnabled())
+            .then(|| match info.as_ref()?.AutoRepeatMode().ok()?.Value().ok()? {
+                MediaPlaybackAutoRepeatMode::Track => Some(Repeat::Track),
+                MediaPlaybackAutoRepeatMode::List => Some(Repeat::List),
+                _ => Some(Repeat::Off),
+            })
+            .flatten();
+
+        let (mut position_ms, mut duration_ms) = (0, None);
+        if let Ok(timeline) = session.GetTimelineProperties() {
+            let ms = |t: WindowsResult<TimeSpan>| t.map_or(0, |t| t.Duration / 10_000);
+            let start = ms(timeline.StartTime());
+            duration_ms = u64::try_from(ms(timeline.EndTime()) - start).ok().filter(|&d| d > 0);
+            let position = u64::try_from(ms(timeline.Position()) - start).unwrap_or(0);
+            let now = file_time_ticks(unsafe { GetSystemTimeAsFileTime() });
+            let ago = timeline
+                .LastUpdatedTime()
+                .ok()
+                .and_then(|t| u64::try_from(t.UniversalTime).ok())
+                .filter(|&t| t > 0)
+                .map_or(0, |t| now.saturating_sub(t) / 10_000);
+            position_ms = position_now(position, ago, playing, duration_ms);
+        }
+
+        Some(Media {
+            title,
+            artist,
+            album,
+            playing,
+            position_ms,
+            duration_ms,
+            can_seek: allowed(|c| c.IsPlaybackPositionEnabled()),
+            can_prev: allowed(|c| c.IsPreviousEnabled()),
+            can_next: allowed(|c| c.IsNextEnabled()),
+            shuffle,
+            repeat,
+            cover,
+            spotify,
+            anchor: 0,
+            read_at: Some(Instant::now()),
+            session: Some(Arc::new(session.clone())),
+        })
+    }
+}
+
+/// The session's thumbnail if it is a JPEG or PNG of at most `MAX_COVER_BYTES`.
+fn read_cover(properties: &MediaProperties) -> Option<Arc<Cover>> {
+    let stream = wait_async!(properties.Thumbnail().ok()?.OpenReadAsync().ok()?)?;
+    let size = stream.Size().ok().filter(|&n| n > 0 && n <= MAX_COVER_BYTES as u64)? as u32;
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+    let loaded = wait_async!(reader.LoadAsync(size).ok()?)?;
+    let mut bytes = vec![0; loaded as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    Cover::new(bytes).map(Arc::new)
 }
 
 fn wait_for_media_properties(
@@ -254,6 +770,7 @@ fn spawn_media_worker(wants: Arc<Wants>) -> watch::Receiver<Option<Media>> {
     thread::spawn(move || {
         let mut apartment = None;
         let mut manager = None;
+        let mut reader = MediaReader::default();
         run_media_worker(&wants, tx, || {
             if apartment.is_none() {
                 apartment = Some(MediaApartment::initialize()?);
@@ -266,11 +783,11 @@ fn spawn_media_worker(wants: Arc<Wants>) -> watch::Receiver<Option<Media>> {
                 return Ok(None);
             }
 
-            let session = current_manager.GetCurrentSession();
-            if matches!(&session, Err(error) if *error != Error::empty()) {
+            let session = chosen_session(current_manager).unwrap_or_else(|_| {
                 manager = None;
-            }
-            Ok(read_media(session))
+                None
+            });
+            Ok(reader.read(session))
         });
     });
     media
@@ -282,6 +799,7 @@ fn run_media_worker(
     mut read: impl FnMut() -> WindowsResult<Option<Media>>,
 ) {
     let mut retry_at = Instant::now();
+    let mut clock = AnchorClock::default();
     while !tx.is_closed() {
         if !wants.media.load(Ordering::Relaxed) {
             tx.send_if_modified(|media| media.take().is_some());
@@ -294,11 +812,12 @@ fn run_media_worker(
                     None
                 }
             };
-            let media = if wants.media.load(Ordering::Relaxed) {
+            let mut media = if wants.media.load(Ordering::Relaxed) {
                 media
             } else {
                 None
             };
+            clock.stamp(&mut media, Instant::now());
             tx.send_replace(media);
         }
         thread::sleep(Duration::from_secs(1));
@@ -398,17 +917,14 @@ pub fn spawn_poller(tx: watch::Sender<LiveState>, wants: Arc<Wants>) -> thread::
                 LiveState::default()
             };
             next.foreground = foreground_exe();
+            // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
-            let changed = *tx.borrow() != next;
-            if changed {
-                tx.send_if_modified(|current| {
-                    if *current == next {
-                        return false;
-                    }
-                    *current = next;
-                    true
-                });
-            }
+            // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
+            tx.send_if_modified(|current| {
+                let changed = *current != next;
+                *current = next;
+                changed
+            });
             thread::sleep(Duration::from_millis(250));
         }
     })
@@ -780,7 +1296,7 @@ mod tests {
         let state = LiveState {
             media: Some(Media {
                 title: Some("Song".into()),
-                artist: None,
+                ..Default::default()
             }),
             stats: Stats {
                 cpu: Some(67),
@@ -801,6 +1317,7 @@ mod tests {
             media: Some(Media {
                 title: Some("MARK".into()),
                 artist: Some("ARTIST".into()),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -826,26 +1343,262 @@ mod tests {
         let manager =
             request_session_manager().expect("could not initialize the media session manager");
         let mut samples = [Duration::ZERO; 20];
-        let mut found = false;
+        let mut reader = MediaReader::default();
+        let mut last = None;
         for sample in &mut samples {
             let start = Instant::now();
-            found |= read_media(manager.GetCurrentSession()).is_some();
+            last = reader.read(chosen_session(&manager).expect("could not list the media sessions"));
             *sample = start.elapsed();
         }
-        if !found {
-            match manager.GetCurrentSession() {
-                Err(error) if error == Error::empty() => {
-                    println!("no session, not measured");
-                    return;
-                }
-                Err(error) => panic!("could not determine whether a media session exists: {error}"),
-                Ok(_) => {}
+        let found = last.is_some();
+        match &last {
+            None => {
+                println!("no session, not measured");
+                return;
             }
+            // Shape only; titles stay off the console.
+            Some(m) => println!(
+                "spotify {} playing {} position {} duration {:?} seek/prev/next {}/{}/{} shuffle {:?} repeat {:?} album {} cover {:?}",
+                m.spotify,
+                m.playing,
+                m.position_ms,
+                m.duration_ms,
+                m.can_seek,
+                m.can_prev,
+                m.can_next,
+                m.shuffle,
+                m.repeat,
+                m.album.is_some(),
+                m.cover.as_ref().map(|c| (c.mime, c.bytes.len(), c.rev.clone())),
+            ),
         }
         samples.sort_unstable();
         let median = (samples[9].as_secs_f64() + samples[10].as_secs_f64()) * 500.0;
         let max = samples[19].as_secs_f64() * 1000.0;
         println!("media median: {median:.3} ms, max: {max:.3} ms, value present: {found}");
+    }
+
+    const PLAYING: PlaybackStatus = PlaybackStatus::Playing;
+    const PAUSED: PlaybackStatus = PlaybackStatus::Paused;
+    const STOPPED: PlaybackStatus = PlaybackStatus::Stopped;
+
+    fn session(aumid: &str, status: PlaybackStatus, current: bool) -> SessionInfo {
+        SessionInfo { aumid: aumid.into(), status, current }
+    }
+
+    #[test]
+    fn choose_session_order() {
+        const STORE: &str = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
+        let cases: [(&[SessionInfo], Option<usize>); 11] = [
+            // 1. a playing Spotify session beats a playing current one
+            (&[session("chrome", PLAYING, true), session(STORE, PLAYING, false)], Some(1)),
+            // 2. playing, Windows' current first
+            (&[session("a", PLAYING, false), session("b", PLAYING, true), session("Spotify.exe", PAUSED, false)], Some(1)),
+            (&[session("Spotify.exe", PAUSED, true), session("a", PLAYING, false)], Some(1)),
+            // two playing sessions of one app: the one that is Windows' current wins
+            (&[session("chrome", PLAYING, false), session("chrome", PLAYING, true)], Some(1)),
+            // 3. paused Spotify beats a paused current one
+            (&[session("chrome", PAUSED, true), session("Spotify.exe", PAUSED, false)], Some(1)),
+            (&[session("Spotify.exe", PAUSED, false), session("other", PAUSED, true)], Some(0)),
+            // a stopped (or closed, changing) Spotify is not paused: Windows' current one wins
+            (&[session("Spotify.exe", STOPPED, false), session("other", PAUSED, true)], Some(1)),
+            (&[session("Spotify.exe", PlaybackStatus::Changing, false), session("other", STOPPED, true)], Some(1)),
+            // 4. Windows' current one
+            (&[session("a", PAUSED, false), session("b", PAUSED, true)], Some(1)),
+            (&[session("a", PAUSED, false)], None),
+            (&[session("Spotify.exe", PlaybackStatus::Closed, false)], None),
+        ];
+        for (i, (sessions, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(choose_session(sessions), expected, "case {i}");
+        }
+        assert_eq!(choose_session(&[]), None);
+    }
+
+    #[test]
+    fn is_spotify_ids() {
+        assert!(is_spotify("Spotify.exe"));
+        assert!(is_spotify("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        for other in ["", "chrome", "Spotify", "MSEdge", "xSpotifyAB.SpotifyMusic", "Spotify.exe.bak"] {
+            assert!(!is_spotify(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn position_now_extrapolates_and_clamps() {
+        assert_eq!(position_now(1_000, 500, true, Some(10_000)), 1_500);
+        assert_eq!(position_now(1_000, 500, false, Some(10_000)), 1_000);
+        assert_eq!(position_now(9_000, 5_000, true, Some(10_000)), 10_000);
+        assert_eq!(position_now(12_000, 0, false, Some(10_000)), 10_000);
+        assert_eq!(position_now(1_000, 5_000, true, None), 6_000);
+        assert_eq!(position_now(u64::MAX, 5, true, None), u64::MAX);
+    }
+
+    const JPEG: &[u8] = b"\xff\xd8\xff\xe0jpeg";
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\npng";
+
+    #[test]
+    fn cover_rejects_big_or_unknown() {
+        assert_eq!(sniff_cover(JPEG), Some("image/jpeg"));
+        assert_eq!(sniff_cover(PNG), Some("image/png"));
+        let mut big = PNG.to_vec();
+        big.resize(MAX_COVER_BYTES, 0);
+        assert_eq!(sniff_cover(&big), Some("image/png"));
+        big.push(0);
+        assert_eq!(sniff_cover(&big), None);
+        for bad in [&b"GIF89a"[..], b"", b"RIFF\0\0\0\0WEBPVP8 "] {
+            assert_eq!(sniff_cover(bad), None);
+        }
+        let cover = Cover::new(PNG.to_vec()).unwrap();
+        assert_eq!((cover.mime, cover.rev.len()), ("image/png", 16));
+        assert!(cover.rev.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(Cover::new(JPEG.to_vec()).unwrap().rev, cover.rev);
+        assert!(Cover::new(b"GIF89a".to_vec()).is_none());
+    }
+
+    #[test]
+    fn media_eq_ignores_position() {
+        let a = Media {
+            title: Some("A".into()),
+            playing: true,
+            position_ms: 1_000,
+            cover: Cover::new(PNG.to_vec()).map(Arc::new),
+            ..Default::default()
+        };
+        assert_eq!(a, Media { position_ms: 99_000, ..a.clone() });
+        assert_ne!(a, Media { anchor: 1, ..a.clone() });
+        assert_ne!(a, Media { playing: false, ..a.clone() });
+        assert_ne!(a, Media { repeat: Some(Repeat::Off), ..a.clone() });
+        assert_ne!(a, Media { cover: Cover::new(JPEG.to_vec()).map(Arc::new), ..a.clone() });
+        assert_ne!(a, Media { cover: None, ..a.clone() });
+        // Same bytes, another Arc: still the same cover.
+        assert_eq!(a, Media { cover: Cover::new(PNG.to_vec()).map(Arc::new), ..a.clone() });
+    }
+
+    #[test]
+    fn media_none_when_session_gone() {
+        let a = Some(Media {
+            title: Some("A".into()),
+            playing: true,
+            ..Default::default()
+        });
+        let mut src = FakeSources {
+            media: [a.clone(), None].into(),
+            ..Default::default()
+        };
+        let mut extras = Extras::default();
+        let wants = Wants::default();
+        wants.set(true, false, false, false);
+        let seen: Vec<_> = (0..5).map(|_| extras.poll(&wants, &mut src).0).collect();
+        assert_eq!(seen, [a.clone(), a.clone(), a.clone(), a, None]);
+    }
+
+    #[test]
+    fn anchor_bumps_on_seek_and_every_5s_while_playing() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut clock = AnchorClock::default();
+        let mut stamp = |playing: bool, position_ms: u64, now: Instant| {
+            let mut media = Some(Media { playing, position_ms, duration_ms: Some(600_000), ..Default::default() });
+            clock.stamp(&mut media, now);
+            media.unwrap().anchor
+        };
+        assert_eq!(stamp(true, 0, at(0)), 1);
+        assert_eq!(stamp(true, 1_000, at(1_000)), 1);
+        assert_eq!(stamp(true, 4_900, at(4_900)), 1);
+        assert_eq!(stamp(true, 5_000, at(5_000)), 2);
+        // A seek: 60 s instead of the expected 6 s.
+        assert_eq!(stamp(true, 60_000, at(6_000)), 3);
+        // Within 1.5 s of the expected position is no seek.
+        assert_eq!(stamp(true, 62_400, at(7_000)), 3);
+        // Paused: no timer, but a seek still counts.
+        assert_eq!(stamp(false, 63_400, at(8_000)), 3);
+        assert_eq!(stamp(false, 63_400, at(20_000)), 3);
+        assert_eq!(stamp(false, 10_000, at(21_000)), 4);
+    }
+
+    #[test]
+    fn media_position_at_advances_to_send_time() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let m = Media { playing: true, position_ms: 1_000, duration_ms: Some(3_000), read_at: Some(t0), ..Default::default() };
+        assert_eq!(m.position_at(at(1_250)), 2_250);
+        assert_eq!(m.position_at(at(9_000)), 3_000);
+        assert_eq!(Media { playing: false, ..m.clone() }.position_at(at(1_250)), 1_000);
+        assert_eq!(Media { read_at: None, ..m.clone() }.position_at(at(1_250)), 1_000);
+        // An instant before the read never moves it back.
+        assert_eq!(Media { read_at: Some(at(5)), ..m.clone() }.position_at(t0), 1_000);
+        assert_eq!(m, Media { read_at: Some(at(500)), ..m.clone() });
+    }
+
+    #[test]
+    fn route_follows_ruling_v() {
+        use PlayerCmd::*;
+        let transport = [PlayPause, Next, Previous];
+        let others = [Seek(1_000), Shuffle, Repeat];
+        for cmd in transport.into_iter().chain(others) {
+            // A session found is commanded, shown or not.
+            assert_eq!(route(cmd, true, Ok(Some(7))), Ok(Some(7)), "{cmd:?}");
+            assert_eq!(route(cmd, false, Ok(Some(7))), Ok(Some(7)), "{cmd:?}");
+            // The shown session is gone: never another app.
+            assert_eq!(route::<u8>(cmd, true, Ok(None)), Err(PLAYER_CHANGED), "{cmd:?}");
+            // Nothing shown and no session: the media key (run_without_media_session refuses the rest).
+            assert_eq!(route::<u8>(cmd, false, Ok(None)), Ok(None), "{cmd:?}");
+        }
+        for failure in [MEDIA_SESSION_FAILED, MEDIA_COMMAND_UNAVAILABLE] {
+            for cmd in transport {
+                assert_eq!(route::<u8>(cmd, true, Err(failure)), Ok(None), "{cmd:?}");
+                assert_eq!(route::<u8>(cmd, false, Err(failure)), Ok(None), "{cmd:?}");
+            }
+            for cmd in others {
+                assert_eq!(route::<u8>(cmd, false, Err(failure)), Err(failure), "{cmd:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn seek_counts_from_start_time_and_stops_at_end_time() {
+        assert_eq!(seek_ticks(61_000, 0, Some(2_150_000_000)), Some(610_000_000));
+        assert_eq!(seek_ticks(1_000, 50_000_000, Some(2_150_000_000)), Some(60_000_000));
+        assert_eq!(seek_ticks(300_000, 50_000_000, Some(2_150_000_000)), Some(2_150_000_000));
+        // No usable end: no clamp.
+        assert_eq!(seek_ticks(300_000, 0, Some(0)), Some(3_000_000_000));
+        assert_eq!(seek_ticks(300_000, 0, None), Some(3_000_000_000));
+        assert_eq!(seek_ticks(u64::MAX, 0, None), None);
+        assert_eq!(seek_ticks(1, i64::MAX, None), None);
+    }
+
+    #[test]
+    fn cover_reread_after_track_change() {
+        use std::cell::Cell;
+        let track = |t: &str| (Some(t.to_owned()), None, None);
+        let cover = |bytes: &[u8]| Cover::new([PNG, bytes].concat()).map(Arc::new);
+        let rev = |c: Option<Arc<Cover>>| c.map(|c| c.rev.clone());
+        let (a, b) = (cover(b"a"), cover(b"b"));
+        let mut covers = CoverTracker::default();
+        let reads = Cell::new(0);
+        let mut poll = |t: &str, read: Option<Arc<Cover>>| {
+            covers.update(track(t), || {
+                reads.set(reads.get() + 1);
+                read
+            })
+        };
+
+        // Track A: its cover at once, then no more reads.
+        assert_eq!(rev(poll("A", a.clone())), rev(a.clone()));
+        assert_eq!(rev(poll("A", b.clone())), rev(a.clone()));
+        assert_eq!(reads.get(), 1);
+        // Track B: the old cover, then none, then the new one; reading stops there.
+        assert_eq!(rev(poll("B", a.clone())), rev(a.clone()));
+        assert_eq!(rev(poll("B", None)), None);
+        assert_eq!(rev(poll("B", b.clone())), rev(b.clone()));
+        assert_eq!(rev(poll("B", a.clone())), rev(b.clone()));
+        assert_eq!(reads.get(), 4);
+        // Track C never gets a new cover: one read plus 3 more, then it keeps the last.
+        for _ in 0..6 {
+            poll("C", b.clone());
+        }
+        assert_eq!(reads.get(), 8);
+        assert_eq!(rev(poll("C", None)), rev(b));
     }
 
     #[test]

@@ -63,8 +63,8 @@
         <span id="f-symbol-h" aria-hidden="true">Symbol</span>
         <button class="btn sym-btn" id="f-symbol" type="button" aria-haspopup="dialog"><span class="sr-only">Symbol: </span><span id="f-symbol-name"></span><span class="sym-act">Choose…</span></button>
       </div>
-      <label class="field">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
-      <fieldset class="field image">
+      <label class="field" id="f-icon-row">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
+      <fieldset class="field image" id="f-image-row">
         <legend>Image</legend>
         <div class="img-row"><span class="img-view" id="f-img-view"></span><span class="img-name" id="f-img-name"></span></div>
         <div class="row">
@@ -127,6 +127,10 @@
         <option value="clock">Clock</option>
       </select></label>
       <label class="field" data-field="page">Page <select id="f-page"></select></label>
+      <label class="field" id="f-layout-row">Layout <select id="f-layout">
+        <option value="player-compact">Compact</option>
+        <option value="player-cover">Cover</option>
+      </select></label>
       <label class="check" id="f-repeat-row"><input id="f-repeat" type="checkbox"> Repeat while held</label>
       <div class="row">
         <button class="btn" id="b-dup" type="button">Duplicate</button>

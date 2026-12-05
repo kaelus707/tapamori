@@ -116,7 +116,7 @@ Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button, 
 | `image` | File name of a picture in the `images\` folder. Optional. See Images. |
 | `color` | Accent color as `#rgb` or `#rrggbb`. Optional. |
 | `action` | What the button does. Required. See Actions. |
-| `target`, `args`, `keys`, `text`, `stat`, `steps` | Depend on the action. See Actions. |
+| `target`, `args`, `keys`, `text`, `stat`, `steps`, `layout` | Depend on the action. See Actions. |
 | `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Only the actions marked in the Actions table take it. |
 
 The button shows a loaded `image` first. While the image loads or if it is missing, the button shows `symbol` if set, then falls back to `icon`. Use `symbol = "<name>"` on a button (`[[button]]` or `[[page.button]]`). Macro steps have their own fields, listed below.
@@ -170,6 +170,7 @@ You can also add `theme = "ipad"` at the top level of `tapamori.toml`, before an
 | `obs_mute` | Mute or unmute an OBS audio source. | `target` (source name, required) | no |
 | `adguard_protection` | Toggle AdGuard Home protection. | | no |
 | `now_playing` | Show the current media title. See Live tiles. | | no |
+| `player` | A full-width media player for Spotify or any player on the PC. See Media player. | `layout` (`compact` or `cover`, optional) | no |
 | `stat` | Show CPU, RAM or the clock. See Live tiles. | `stat` (`cpu`, `ram` or `clock`, required) | no |
 
 The OBS and AdGuard actions each need their `[obs]` or `[adguard]` section. See Integrations.
@@ -224,7 +225,7 @@ text = "We are live!\n"
 **`multi`**
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
-- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS and AdGuard actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
+- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS and AdGuard actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
@@ -342,7 +343,7 @@ Changes to these sections apply without restarting Tapamori. In the editor, open
 
 ## Live tiles
 
-`now_playing` shows the title and artist of the current media session. Tapping it works like `play_pause` on the session Windows reports as current. No album art is shown.
+`now_playing` shows the title and artist of the media session the player uses (see Media player). Tapping it plays or pauses that session; with no session it sends the play/pause media key. No album art is shown.
 
 `stat` is a display tile that shows `cpu`, `ram` or `clock`. Tapping it does nothing. The clock shows the PC's time in the iPad's time format.
 
@@ -365,7 +366,36 @@ action = "stat"
 stat = "clock"
 ```
 
-`now_playing` and `stat` are not allowed as `multi` macro steps. Use `play_pause` in a macro. The PC reads media titles on a separate background thread about once per second, so a media app that hangs cannot freeze volume or live updates. Titles and stats are read only while a deck shows such a tile.
+`now_playing` and `stat` are not allowed as `multi` macro steps. Use `play_pause` in a macro. The PC reads media titles on a separate background thread about once per second, so a media app that hangs cannot freeze volume or live updates. Titles and stats are read only while a deck shows such a tile or a player.
+
+## Media player
+
+`player` shows what plays on the PC and controls it from the iPad: Spotify, or any other app that Windows knows as a media session (browsers, Windows Media Player, and others). It needs no login, no Spotify account settings and no internet.
+
+There are two layouts:
+
+- **Compact** (the default): title, artist, a progress bar with times, back / play / forward and a volume bar. Two key rows tall.
+- **Cover**: a large cover, title, artist, album where there is room, a progress bar with times, and shuffle / back / play / forward / repeat. Four key rows tall. The cover sits on the left in landscape and on top in portrait.
+
+The player always spans the full width of the page. Drag the progress bar to seek. Repeat cycles off, list, track. Controls the app does not allow are dimmed. With nothing playing, the player shows "Nothing playing", and play, back and forward send the media keys, so play starts the last player.
+
+```toml
+[[page]]
+name = "Music"
+
+[[page.button]]
+label = "Music"
+action = "player"
+layout = "cover"
+```
+
+- `layout` is `compact` or `cover`. Leave it out for Compact; the editor does not write `layout = "compact"`.
+- `label` is the player's accessible name, and `color` tints its bars and play button (Control Center keeps them white, like its volume slider). `icon`, `image`, `repeat` and `steps` are not allowed on a player.
+- The volume bar sets the Windows volume, like the `volume` slider, not Spotify's own volume.
+- Likes, the queue, lyrics, devices and playlists are not available: Windows does not provide them.
+- If several apps have a media session, the player uses a playing Spotify first, then any playing app (Windows' current one first), then a paused Spotify, then Windows' current session. `now_playing` uses the same choice.
+
+The cover is sent only to paired devices, only as JPEG or PNG up to 2 MB.
 
 ## Devices
 
@@ -417,7 +447,7 @@ The text of `text` buttons, the links of `url` buttons, `launch` targets and arg
 
 The iPad gets what the deck shows: labels, icons, colors, images and page names. OBS scene and source names are the one exception to the rule above: the scene and source names of your own buttons go to the iPad, so it can light the right keys, and OBS's error explanations, which may name scenes or sources, go to the log. Other OBS names do not reach the iPad. The log also names the OBS address when it connects.
 
-With a `now_playing` button, every paired device sees the title and artist of whatever plays on the PC. Titles never appear in the log or in the deck data, and without that button they are not read at all.
+With a `now_playing` or `player` button, every paired device sees the title, artist, album and cover of whatever plays on the PC. Titles never appear in the log or in the deck data, and without such a button they are not read at all.
 
 OBS and AdGuard passwords never leave the PC, and the editor never shows them.
 

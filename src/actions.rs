@@ -105,6 +105,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::Url { url } => shell_open(url, None)
             .map_err(|reason| format!("Could not open the link ({reason})")),
         Action::Multi { .. } => Err("macros are run by the server".into()),
+        Action::Player { .. } => Err("player buttons need a player command".into()),
         Action::Stat { .. } => Err("Display tiles do nothing".into()),
         Action::Lock => unsafe { LockWorkStation() }
             .map_err(|error| format!("could not lock workstation: {error}")),

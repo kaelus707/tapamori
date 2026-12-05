@@ -525,6 +525,138 @@ body {
   opacity: var(--fill);
 }
 
+/* Media player: a full-width card (the design's own key face) holding its own controls. Compact: title and
+   controls, progress, volume. Cover: the cover beside (or above) title, progress and controls. app.js sets
+   --pl-side (the cover square), --pl-body, and pl-top (cover above) / pl-stack (phone width); plNeed and plShape
+   in app.js mirror the heights here, so rows grow until the card fits. The fill carries a bar's value at 3:1 or
+   more on the card (own-dim colors fall back to the text color); the track under it is decorative, like a key's
+   resting outline. Title 22, artist 15, album and times 12: the deck's own type scale. */
+.player { grid-column: 1 / -1; grid-row: span 2; cursor: default; --pl-track: rgba(255, 255, 255, .14); --pl-well: rgba(255, 255, 255, .06); --pl-press: rgba(255, 255, 255, .1); }
+.player.pl-cover { grid-row: span 4; }
+.player > .face { flex-direction: row; align-items: center; justify-content: center; padding: 16px; pointer-events: auto; text-align: left; }
+.player.pl-stack > .face { padding: 12px; }
+@media (hover: hover) { .player:hover > .face::before { opacity: var(--edge-rest); } }
+.pl-art {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--pl-side, 160px);
+  height: var(--pl-side, 160px);
+  margin-right: 24px;
+  overflow: hidden;
+  border-radius: calc(var(--radius) * .7);
+  background: var(--pl-well);
+  color: var(--muted);
+}
+.pl-ph { width: 24%; height: 24%; } /* the sprite fixes the stroke at 1.5 of 24, so a big glyph would turn heavy */
+.pl-img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+.pl-body { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; }
+.player.pl-top > .face { flex-direction: column; }
+.pl-top .pl-art { margin: 0 0 12px; }
+.pl-top .pl-body { flex: none; width: var(--pl-body, 100%); max-width: 100%; }
+
+.pl-meta { display: block; min-width: 0; }
+.pl-title, .pl-artist, .pl-album { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pl-title { font-size: 22px; line-height: 28px; font-weight: 700; letter-spacing: -.01em; color: var(--text); }
+.pl-artist { min-height: 20px; font-size: 15px; line-height: 20px; font-weight: 600; color: var(--label); }
+.pl-album { min-height: 16px; font-size: 12px; line-height: 16px; color: var(--muted); }
+.pl-stack .pl-album { display: none; }
+.player.is-idle .pl-title { color: var(--muted); font-weight: 600; }
+
+.pl-prog { display: flex; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.pl-time { flex: none; min-width: 3.5em; font-size: 12px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pl-rem { text-align: right; }
+/* The hit area is 44px tall; the drawn track sits in its middle and thickens while it is held. */
+.pl-bar { flex: 1 1 0; position: relative; min-width: 0; height: 44px; margin: 0 12px; border-radius: 8px; cursor: pointer; touch-action: none; }
+.pl-track {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 4px;
+  margin-top: -2px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--pl-track);
+  transition: height var(--dur) ease-out, margin-top var(--dur) ease-out;
+}
+.pl-fill { display: block; height: 100%; background: var(--accent); }
+.player.own-dim .pl-fill { background: var(--text); }
+.pl-bar.is-down .pl-track { height: 8px; margin-top: -4px; border-radius: 4px; transition-duration: var(--dur-in); }
+.pl-bar[aria-disabled="true"] { cursor: default; }
+.pl-bar[aria-disabled="true"] .pl-fill { opacity: 0; }
+.pl-bar.is-err .pl-track { background: var(--err); }
+.pl-bar.is-err .pl-fill { opacity: 0; }
+/* Cover and one column: the bar runs the full width with the times under it. */
+.pl-cover .pl-prog > .pl-bar, .pl-col .pl-prog > .pl-bar { order: -1; flex: 0 0 100%; margin: 0; }
+.pl-cover .pl-prog > .pl-time, .pl-col .pl-prog > .pl-time { margin-top: -12px; }
+.pl-cover .pl-prog > .pl-rem, .pl-col .pl-prog > .pl-rem { margin-left: auto; }
+
+.pl-ctrls { display: flex; align-items: center; justify-content: center; margin-top: 4px; }
+.pl-btn {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  margin: 0 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform var(--dur) cubic-bezier(.2, .8, .2, 1), background-color var(--dur) ease-out, box-shadow var(--dur) ease-out, color var(--dur) ease-out;
+}
+.pl-ic { flex: none; width: 28px; height: 28px; }
+.pl-btn:active { background: var(--pl-press); transform: scale(.92); transition-duration: var(--dur-in); }
+.pl-btn[aria-disabled="true"] { opacity: .38; cursor: default; }
+.pl-btn[aria-disabled="true"]:active { background: transparent; transform: none; }
+/* Shuffle or repeat on: the accent and a dot under the glyph, so it is not told by color alone. */
+.pl-btn.is-on { color: var(--accent); }
+.pl-btn.is-on::after { content: ""; position: absolute; bottom: 5px; left: 50%; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; }
+.player.own-dim .pl-btn.is-on { color: var(--text); }
+.pl-play { width: 64px; height: 64px; margin: 0 12px; }
+.pl-play .pl-ic { width: 30px; height: 30px; }
+/* matte: the play disc is a latched key in miniature, a full accent edge over a faint accent wash. */
+.pl-play { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.pl-play::before { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; border-radius: 50%; background: var(--accent); opacity: .14; }
+.pl-play > .pl-ic { position: relative; }
+.player.own-dim .pl-play { box-shadow: inset 0 0 0 1.5px var(--text); }
+.pl-stack .pl-btn { width: 46px; height: 46px; margin: 0 2px; }
+.pl-stack .pl-play { width: 64px; height: 64px; margin: 0 10px; }
+
+.pl-vol { display: flex; align-items: center; margin-top: 4px; color: var(--muted); }
+.pl-vol .pl-ic { width: 22px; height: 22px; }
+.pl-vol .pl-bar { margin: 0 14px; }
+
+/* Compact, wide and short: title and controls share the first row; progress (times beside the bar) and volume follow. */
+.pl-compact:not(.pl-col) .pl-body { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.pl-compact:not(.pl-col) .pl-meta { flex: 1 1 0; order: 1; margin-right: 16px; }
+.pl-compact:not(.pl-col) .pl-ctrls { order: 2; margin: 0 -4px 0 0; }
+.pl-compact:not(.pl-col) .pl-prog { order: 3; flex: 0 0 100%; }
+.pl-compact:not(.pl-col) .pl-vol { order: 4; flex: 0 0 100%; }
+
+/* Roomy: a tall card (alone on a page) scales its type and controls up instead of floating small in the middle. */
+.pl-roomy .pl-title { font-size: 34px; line-height: 40px; }
+.pl-roomy .pl-artist { min-height: 28px; font-size: 22px; line-height: 28px; }
+.pl-roomy .pl-album { min-height: 20px; font-size: 15px; line-height: 20px; }
+.pl-roomy .pl-prog { margin-top: 20px; }
+.pl-roomy .pl-time { font-size: 15px; line-height: 20px; }
+.pl-roomy .pl-ctrls { margin-top: 16px; }
+.pl-roomy .pl-btn { width: 64px; height: 64px; margin: 0 8px; }
+.pl-roomy .pl-ic { width: 32px; height: 32px; }
+.pl-roomy .pl-play { width: 88px; height: 88px; margin: 0 20px; }
+.pl-roomy .pl-play .pl-ic { width: 40px; height: 40px; }
+.pl-roomy .pl-vol { margin-top: 16px; }
+.pl-roomy .pl-vol .pl-ic { width: 26px; height: 26px; }
+.pl-roomy.pl-compact:not(.pl-col) .pl-ctrls { margin-top: 0; }
+
 .empty {
   max-width: 36ch;
   margin: 18vh auto 0;
@@ -703,6 +835,10 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="neon"] .pages > button:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); } /* beats the hairline above */
 :root[data-theme="neon"] .pages > button[aria-current="page"]::before { box-shadow: 0 0 12px -2px var(--accent-default); }
 :root[data-theme="neon"] .pair-go { border-radius: 999px; background: var(--face); }
+/* The player's play disc is a glass key whose edge glows in the accent; the wells are dark glass. */
+:root[data-theme="neon"] .player { --pl-track: rgba(195, 208, 220, .14); --pl-well: rgba(0, 0, 0, .35); }
+:root[data-theme="neon"] .pl-play { background: var(--face); box-shadow: inset 0 0 0 1px var(--accent), 0 0 18px -3px var(--accent); }
+:root[data-theme="neon"] .pl-play::before { display: none; }
 :root[data-theme="neon"] .pair-go:active { box-shadow: 0 0 18px -3px var(--accent-default); }
 
 /* Design: ipad, own rules. Each key's icon sits on a square in its category color, or the button's own;
@@ -764,7 +900,13 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="ipad"] .key.is-ok > .face::after, :root[data-theme="ipad"] .key.is-err > .face::after { transition: opacity .1s ease-out; }
 :root[data-theme="ipad"] .slider.ink-dark .ink { display: flex; position: absolute; top: 0; bottom: 0; left: 0; z-index: 1; align-items: center; color: var(--ink-dark); }
 :root[data-theme="ipad"] .slider .ink > * { color: inherit; }
-@media (hover: hover) { :root[data-theme="ipad"] .key:not(.tile):hover > .face { background: #242426; } }
+@media (hover: hover) { :root[data-theme="ipad"] .key:not(.tile):not(.player):hover > .face { background: #242426; } }
+/* The player after the iPad's own: white bars and a white play disc (a button's own color takes both), grey wells. */
+:root[data-theme="ipad"] .player { --accent: var(--own, #fff); --pl-track: rgba(235, 235, 245, .18); --pl-well: #2c2c2e; --pl-press: rgba(235, 235, 245, .12); }
+:root[data-theme="ipad"] .pl-play { background: var(--own-square, var(--own, #fff)); color: var(--ink-dark); box-shadow: none; }
+:root[data-theme="ipad"] .player.ink-light .pl-play { color: #fff; }
+:root[data-theme="ipad"] .pl-play::before { display: none; }
+:root[data-theme="ipad"] .pl-btn.is-on { background: var(--pl-press); }
 
 /* Design: control, own rules */
 :root[data-theme="control"] .face > .icon { color: var(--own, var(--text)); } /* the button's color shows on its icon */
@@ -784,6 +926,11 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="control"] .slider .label,
 :root[data-theme="control"] .slider .pct,
 :root[data-theme="control"] .slider .icon { color: #fff; mix-blend-mode: difference; }
+/* The player as Control Center draws it: white bars, a white play disc with a dark glyph, glass wells. */
+:root[data-theme="control"] .player { --accent: #fff; --pl-track: rgba(255, 255, 255, .22); --pl-well: rgba(255, 255, 255, .12); --pl-press: rgba(255, 255, 255, .18); }
+:root[data-theme="control"] .pl-play { background: rgba(255, 255, 255, .92); color: var(--on-ink); box-shadow: none; }
+:root[data-theme="control"] .pl-play::before { display: none; }
+:root[data-theme="control"] .pl-btn.is-on { background: var(--pl-press); }
 :root[data-theme="control"] .pair-go { border: 0; border-radius: 999px; background: rgba(255, 255, 255, .92); color: #111; }
 :root[data-theme="control"] .pair-go:active { background: #fff; }
 
@@ -810,6 +957,10 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="control"] .pages > button[aria-current="page"]:focus-visible { box-shadow: inset 0 0 0 2px var(--on-ink); } /* a white ring vanishes on the white pill */
 :root[data-theme="ipad"] .pair-go { border-radius: 999px; }
 
+/* Every design: a player control flashes ok or error on its own edge (after the designs' play discs, so it wins). */
+:root .pl-btn.is-ok { box-shadow: inset 0 0 0 2px var(--ok); }
+:root .pl-btn.is-err { box-shadow: inset 0 0 0 2px var(--err); color: var(--err); }
+
 @media (max-width: 600px) {
   :root { --gap: 8px; --radius: calc(var(--r) * .78); --key-min: 88px; }
   .face { padding: 8px 2px; }
@@ -831,6 +982,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   :root[data-theme="neon"] { --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45); --edge-rest: 0; --tile-edge: 0; }
   :root[data-theme="ipad"] { --face-shadow: inset 0 0 0 1px #8e8e93; --edge-rest: 0; --tile-edge: 0; }
   :root[data-theme="control"] { --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .6); --edge-rest: 0; --tile-edge: 0; }
+  :root .player, :root[data-theme] .player { --pl-track: rgba(255, 255, 255, .4); }
 }
 
 /* Glass turns solid. */
@@ -843,7 +995,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
-  .key.is-down > .face, .pair-go:active { transform: none; }
+  .key.is-down > .face, .pair-go:active, .pl-btn:active { transform: none; }
   .toast { transform: translate(-50%, 0); }
 }
 
