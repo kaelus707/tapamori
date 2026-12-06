@@ -8,9 +8,23 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Tapamori">
 <meta name="theme-color" content="#0b0c0e">
+<meta name="color-scheme" content="dark light">
 <meta name="format-detection" content="telephone=no">
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
+<script>
+// Before the first paint: the last design and mode (app.js stores them under these keys), so nothing flashes, and
+// iOS, which reads the status bar style once at launch, draws dark text over a light deck. Dark keeps the translucent bar.
+(function () {
+  var h = document.documentElement, t = null, m = null;
+  try { t = localStorage.getItem('tapamori.theme'); m = localStorage.getItem('tapamori.mode'); } catch (e) {}
+  if (t) h.setAttribute('data-theme', t);
+  if (m === 'dark' || m === 'light') h.setAttribute('data-mode', m);
+  if (m === 'light' || (m !== 'dark' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches)) {
+    document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').setAttribute('content', 'default');
+  }
+})();
+</script>
 <link rel="stylesheet" href="/app.css">
 <title>Tapamori</title>
 </head>

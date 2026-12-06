@@ -56,7 +56,7 @@ pub fn run(action: &Action) -> Result<(), String> {
     match action {
         Action::Launch { target, args } => shell_open(target, args.as_deref())
             .map_err(|reason| format!("Could not launch the target ({reason})")),
-        Action::Hotkey { keys } => {
+        Action::Hotkey { keys } | Action::DiscordMute { keys } | Action::DiscordDeafen { keys } => {
             let inputs: Vec<_> = key_events(keys)
                 .into_iter()
                 .map(|(vk, down)| keyboard_input(VIRTUAL_KEY(vk), down, is_extended(vk)))
@@ -76,7 +76,13 @@ pub fn run(action: &Action) -> Result<(), String> {
         | Action::ObsRecord
         | Action::ObsStream
         | Action::ObsMute { .. }
-        | Action::AdguardProtection => Err("integration buttons are handled by the server".into()),
+        | Action::ObsReplay
+        | Action::ObsReplaySave
+        | Action::ObsVirtualCam
+        | Action::ObsStudio
+        | Action::ObsTransition
+        | Action::ObsRecordPause
+        | Action::ObsScreenshot => Err("integration buttons are handled by the server".into()),
         Action::Text { text } => {
             let inputs: Vec<_> = text_events(text)
                 .into_iter()
@@ -105,6 +111,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::Url { url } => shell_open(url, None)
             .map_err(|reason| format!("Could not open the link ({reason})")),
         Action::Multi { .. } => Err("macros are run by the server".into()),
+        Action::DiscordSound => Err("Discord sound is handled by the server".into()),
         Action::Player { .. } => Err("player buttons need a player command".into()),
         Action::Stat { .. } => Err("Display tiles do nothing".into()),
         Action::Lock => unsafe { LockWorkStation() }

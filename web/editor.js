@@ -12,11 +12,15 @@ const ACTIONS = {
   page: ["page"],
   text: ["text"], url: ["target"], multi: ["steps"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
-  obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [], adguard_protection: [],
+  obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [],
+  obs_replay: [], obs_replay_save: [], obs_virtualcam: [], obs_studio: [], obs_transition: [], obs_record_pause: [], obs_screenshot: [],
   now_playing: [], stat: ["stat"], player: [],
+  discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [],
 };
+// Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
+const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+M", discord_deafen: "Ctrl+Shift+D" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection", "text", "url", "multi", "now_playing", "stat", "player"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
@@ -25,14 +29,22 @@ const TARGET_FIELD = {
   obs_mute: ["Audio source", "Audio source name in OBS"],
 };
 // Steps have no presets, so "Own …" would read oddly there.
-const STEP_NAMES = { launch: "Launch a program, file or URL", hotkey: "Hotkey" };
-const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"];
+const STEP_NAMES = {
+  launch: "Launch a program, file or URL", hotkey: "Hotkey",
+  discord_mute: "Discord: mute", discord_deafen: "Discord: deafen", discord_sound: "Discord: sound",
+};
+const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute",
+  "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound"];
 // ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
+  discord_mute: "media", discord_deafen: "media", discord_sound: "media",
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
-const catOf = (a) => CAT[a] || (a.startsWith("obs_") || a === "adguard_protection" ? "plugin" : "system");
+const catOf = (a) => CAT[a] || (a.startsWith("obs_") ? "plugin" : "system");
+// obs_scene and obs_mute offer OBS's names: the endpoint and the datalist for each.
+const OBS_LIST = { obs_scene: ["scenes", "obs-scenes"], obs_mute: ["inputs", "obs-inputs"] };
+const OBS_NO_LIST = "OBS is not connected, so there is no list. Type the name as OBS shows it.";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
 // Counts like the server: characters, with CRLF as one.
@@ -65,6 +77,7 @@ let freshLabel = new WeakSet();
 // The key the form shows and the preset chosen for it when it was opened or picked in the menu.
 // Matching only then, not per keystroke, keeps "Own …" open while its field is being typed into.
 let formOf = null, formPreset = null;
+let obsFor = null; // [key, action] whose OBS names the form asked for, so typing does not ask again
 // An integration section switched off in the dialog, so switching it back on restores it.
 let stash = {};
 let edits = 0; // counts changes, so an edit made while a save is in flight stays unsaved
@@ -172,6 +185,18 @@ function errorBar(status, data, withReload) {
   showBar(msg, "error", withReload ? { label: "Reload", run: load } : null);
 }
 
+/** A failed call's message for a dialog, where the page bar sits behind the backdrop. A bare 404 is the guard (expired session). */
+function failText(status, data) {
+  return status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
+}
+
+function discordKeysHint() {
+  const p = document.createElement("p");
+  p.className = "hint";
+  p.textContent = "Must match a keybind in Discord (User Settings > Keybinds).";
+  return p;
+}
+
 /** Destructive confirms start on Cancel; okFirst (the harmless save notice) starts on the OK button. */
 function ask(text, okLabel, okFirst) {
   const dlg = $("ask");
@@ -213,6 +238,7 @@ async function load() {
     errorBar(status, data, status === 422 || status === 500);
   }
   render();
+  return status === 200;
 }
 
 /** Mirrors the server's check_link. */
@@ -233,7 +259,6 @@ function actionProblem(k, c, names) {
   if (a === "hotkey" && !k.keys) return "Hotkey needs keys, for example ctrl+shift+m.";
   if (a === "page" && !(k.target && names.some((n) => sameName(n, k.target)))) return "Choose the page this button opens.";
   if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first.";
-  if (a === "adguard_protection" && !c.adguard) return "Set up AdGuard Home under Integrations first.";
   if (a === "obs_scene" && !k.target) return "Enter a scene name.";
   if (a === "obs_mute" && !k.target) return "Enter an audio source name.";
   if (a === "text") {
@@ -273,7 +298,6 @@ function stepsProblem(k, c, names) {
 function check(c) {
   // URL findings open the Integrations dialog instead of choosing a key.
   if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://.", dialog: true };
-  if (c.adguard && !(c.adguard.url || "").startsWith("http://")) return { p: -1, b: -1, msg: "AdGuard URL must start with http://.", dialog: true };
   const names = [];
   for (let p = 0; p < c.pages.length; p++) {
     const pg = c.pages[p];
@@ -387,7 +411,7 @@ function settleSecrets(sent) {
   renderIntegrations();
 }
 
-const SECTIONS = [["obs", "obs"], ["adguard", "ag"]];
+const SECTIONS = [["obs", "obs"]];
 
 function renderIntegrations() {
   if (!cfg) return;
@@ -397,7 +421,6 @@ function renderIntegrations() {
     $(id + "-fields").hidden = !s;
     if (!s) continue;
     setVal($(id + "-url"), s.url || "");
-    if (key === "adguard") setVal($("ag-user"), s.username || "");
     const pw = $(id + "-pw");
     if (s.password == null && document.activeElement !== pw) pw.value = "";
     pw.placeholder = s.password_set ? "unchanged" : "";
@@ -409,28 +432,66 @@ function renderIntegrations() {
 
 function openIntegrations(msg) {
   $("int-msg").textContent = msg || "";
+  $("obs-setup-msg").textContent = "";
   renderIntegrations();
   const dlg = $("integrations");
   if (!dlg.open) dlg.showModal();
-  if (msg) $(msg.startsWith("OBS") ? "obs-url" : "ag-url").focus();
+  if (msg) $("obs-url").focus();
+}
+
+/** Setup writes OBS's WebSocket settings and Tapamori's [obs] on disk, so the editor saves first and reloads after. */
+async function setupObs() {
+  const btn = $("obs-setup"), msg = $("obs-setup-msg");
+  const say = (text, err) => { msg.textContent = text; msg.classList.toggle("err", !!err); };
+  say("");
+  if (dirty) {
+    if (!(await ask("Set up OBS saves tapamori.toml. Save your changes first?", "Save", true))) return;
+    await save();
+    if (dirty) return say("Your changes are not saved, so OBS was not set up.", true);
+  }
+  const url = cfg && cfg.obs && cfg.obs.url;
+  const host = url && (/^ws:\/\/(\[[^\]]*\]|[^:/?#]*)/i.exec(url) || ["", ""])[1].toLowerCase();
+  if (url && !["127.0.0.1", "localhost", "[::1]"].includes(host) &&
+      !(await ask("This replaces the OBS address " + url + " with OBS on this PC. Continue?", "Continue"))) return;
+  btn.disabled = true;
+  say("Setting up OBS\u2026");
+  const { status, data } = await api("POST", "/api/editor/obs/setup");
+  if (status !== 200 || !data) {
+    btn.disabled = false;
+    return say(failText(status, data), true);
+  }
+  const reloaded = await load(); // a later save must not write the old [obs] back
+  let text = data.restart_obs ? "Restart OBS to apply." : reloaded && (await obsConnected()) ? "Connected." : "Set up. Tapamori connects when OBS is running.";
+  if (data.warning) text += " " + data.warning;
+  btn.disabled = false;
+  say(text, !!data.warning);
+}
+
+/** OBS answers the scene list; the actor may still be reconnecting with the new settings, so ask twice. */
+async function obsConnected() {
+  for (let i = 0; i < 2; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 1000));
+    if ((await api("GET", "/api/editor/obs/scenes")).status === 200) return true;
+  }
+  return false;
 }
 
 function wireIntegrations() {
   const fresh = {
     obs: () => ({ url: null, password: null, password_set: false, clear_password: false }),
-    adguard: () => ({ url: "", username: null, password: null, password_set: false, clear_password: false }),
   };
   $("integrations-open").onclick = () => openIntegrations("");
   $("int-close").onclick = () => $("integrations").close();
+  $("obs-setup").onclick = setupObs;
   for (const [key, id] of SECTIONS) {
     $(id + "-on").addEventListener("change", (e) => {
       if (e.target.checked) cfg[key] = stash[key] || fresh[key]();
       else { stash[key] = cfg[key]; cfg[key] = null; }
       changed();
     });
-    // The OBS url may be absent (default); the AdGuard url is required, so it stays a string.
+    // The OBS url may be absent (default).
     $(id + "-url").addEventListener("input", (e) => {
-      cfg[key].url = key === "obs" ? e.target.value || null : e.target.value;
+      cfg[key].url = e.target.value || null;
       $("int-msg").textContent = ""; // the URL finding is being fixed
       changed();
     });
@@ -446,10 +507,6 @@ function wireIntegrations() {
       changed();
     });
   }
-  $("ag-user").addEventListener("input", (e) => {
-    cfg.adguard.username = e.target.value || null;
-    changed();
-  });
 }
 
 /** Devices. Pure text helpers, checked from the console. */
@@ -468,13 +525,13 @@ function seenText(d, nowSec) {
 /** Result of a device call. Shown in the dialog (the page bar sits behind its backdrop). A 404 with a message means the device is gone, so refresh; a bare 404 is the guard (expired session). */
 function devFail(status, data) {
   if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
-  $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
+  $("dev-msg").textContent = failText(status, data);
 }
 
 async function loadDevices(keepMsg, after) {
   const { status, data } = await api("GET", "/api/editor/devices");
   if (status !== 200 || !Array.isArray(data)) {
-    $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
+    $("dev-msg").textContent = failText(status, data);
     return;
   }
   if (keepMsg !== true) $("dev-msg").textContent = "";
@@ -595,15 +652,24 @@ function renderTop() {
   $("integrations-open").disabled = !cfg || loading; // outside #editor, so the reload lock needs it too
   if (cfg) setVal($("port"), String(cfg.port));
   $("theme").disabled = !cfg || loading;
+  $("mode").disabled = !cfg || loading;
   if (cfg) {
-    // The page shows the draft's design, so a change previews before saving and Discard (a reload) undoes it.
+    // The page shows the draft's design and mode, so a change previews before saving and Discard (a reload) undoes it.
+    const html = document.documentElement;
     const t = cfg.theme || "matte";
+    const m = cfg.mode === "dark" || cfg.mode === "light" ? cfg.mode : "system"; // system: no data-mode, the CSS follows Windows
     $("theme").value = t;
-    if (document.documentElement.dataset.theme !== t) {
-      document.documentElement.dataset.theme = t;
-      document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+    $("mode").value = m;
+    if (html.dataset.theme !== t || (html.dataset.mode || "system") !== m) {
+      html.dataset.theme = t;
+      if (m === "system") delete html.dataset.mode; else html.dataset.mode = m;
+      paintBar();
     }
   }
+}
+
+function paintBar() {
+  document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
 }
 
 function renderPages() {
@@ -766,16 +832,15 @@ function fullHex(c) {
 
 // Copied verbatim from ownInk in web/app.js: editor preview and deck must agree.
 // ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
-// Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key; on a key, --own-square when a
-// mid tone has to move until an ink reads 4.5:1; on the slider, --own-fill (dark text: full strength, white text: dimmed
-// until it reads), checked on the face at rest and pressed, through the .16 ok/error wash fading in and out (app.css holds its
-// color meanwhile). Self-contained, so the editor can port it as is.
+// Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key (own-dim-light: on #ccdbe9, darker than
+// any light key face); on a key, --own-square when a mid tone has to move until an ink reads 4.5:1. On the slider own-dim
+// means its line and knob fall under 3:1 on the key at rest or pressed. Self-contained, so the editor can port it as is.
 function ownInk(el, color) {
   var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
   if (!m) return;
   var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
   var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
-  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255], WASH = [[255, 69, 58], [48, 209, 88]]; // ipad --face, --face-down, --err, --ok
+  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255]; // ipad --face, --face-down
   var lum = function (x) {
     var l = x.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
@@ -784,35 +849,19 @@ function ownInk(el, color) {
   var lay = function (x, a, under) { return x.map(function (v, i) { return v * a + under[i] * (1 - a); }); }; // x at alpha a
   var onWhite = function (bg) { return ratio(WHITE, bg); };
   var onDark = function (bg) { return ratio(lay([0, 0, 0], 0.85, bg), bg); };
-  var flashed = function (read, c, a) { // the worst on the fill over the key at rest and pressed, in every 10% frame of the ok/error wash
-    var r = Infinity;
-    [KEY, DOWN].forEach(function (f) {
-      var bg = lay(c, a, f);
-      WASH.forEach(function (w) { for (var k = 0; k <= 10; k++) r = Math.min(r, read(lay(w, k * 0.016, bg))); });
-    });
-    return r;
-  };
-  var slider = el.classList.contains('slider'), a = 1, dark, n;
-  if (slider) {
-    dark = flashed(onDark, c, 1) >= 4.5;
-    for (n = 39; !dark && n > 5 && flashed(onWhite, c, n / 50) < 4.5; n--); // from .78 down
-    if (!dark) a = n / 50;
-    el.style.setProperty('--own-fill', a.toFixed(2));
-  } else {
-    dark = onDark(c) > onWhite(c);
-    if (Math.max(onDark(c), onWhite(c)) < 4.5) {
-      // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
-      var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
-      var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
-      var d = 0, u = 0;
-      while (onWhite(down(d / 50)) < 4.5) d++;
-      while (onDark(up(u / 50)) < 4.5) u++;
-      dark = u < d;
-      el.style.setProperty('--own-square', 'rgb(' + (dark ? up(u / 50) : down(d / 50)).join(',') + ')');
-    }
+  var slider = el.classList.contains('slider'), dark = onDark(c) > onWhite(c);
+  if (!slider && Math.max(onDark(c), onWhite(c)) < 4.5) {
+    // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
+    var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
+    var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
+    var d = 0, u = 0;
+    while (onWhite(down(d / 50)) < 4.5) d++;
+    while (onDark(up(u / 50)) < 4.5) u++;
+    dark = u < d;
+    el.style.setProperty('--own-square', 'rgb(' + (dark ? up(u / 50) : down(d / 50)).join(',') + ')');
   }
-  var edge = function (f) { return ratio(lay(c, a, f), f); };
-  if (slider ? Math.min(edge(KEY), edge(DOWN)) < 3 : edge(KEY) < 4.5) el.classList.add('own-dim'); // the slider's fill edge, pressed too
+  if (slider ? Math.min(ratio(c, KEY), ratio(c, DOWN)) < 3 : ratio(c, KEY) < 4.5) el.classList.add('own-dim');
+  if (ratio(c, [204, 219, 233]) < 4.5) el.classList.add('own-dim-light');
   el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 
@@ -858,14 +907,24 @@ function renderForm() {
   $("f-action").value = preset ? "preset:" + preset : k.action;
   $("f-does").textContent = TapamoriPresets.describe(k);
   // A preset hides what it fills in; "Own …" shows the fields as before.
-  const fields = preset ? [] : ACTIONS[k.action] || [];
+  const fields = preset && !DISCORD_KEYS[k.action] ? [] : ACTIONS[k.action] || [];
   document.querySelectorAll("#form [data-field]").forEach((row) => { row.hidden = !fields.includes(row.dataset.field); });
   const [targetName, targetHint] = TARGET_FIELD[k.action] || TARGET_FIELD.launch;
   $("f-target-name").textContent = targetName;
   $("f-target").placeholder = targetHint;
   setVal($("f-target"), k.target || "");
+  if (!OBS_LIST[k.action]) {
+    obsFor = null;
+    $("f-target").removeAttribute("list");
+    $("f-target-hint").hidden = true;
+  } else if (!obsFor || obsFor[0] !== k || obsFor[1] !== k.action) {
+    obsFor = [k, k.action];
+    obsNames(k.action, $("f-target"), $("f-target-hint"));
+  }
   setVal($("f-args"), k.args || "");
+  $("f-keys").placeholder = DISCORD_KEYS[k.action] || "ctrl+shift+m";
   setVal($("f-keys"), k.keys || "");
+  $("f-keys-hint").hidden = !DISCORD_KEYS[k.action];
   $("f-stat").value = k.stat || "";
   setVal($("f-text"), k.text || "");
   showCount($("f-text-count"), k.text || "");
@@ -894,6 +953,18 @@ function renderForm() {
   // From the layout, not the matched preset: an own label or an unknown layout would leave the select blank.
   if (k.action === "player") $("f-layout").value = k.layout === "cover" ? "player-cover" : "player-compact";
   $("f-repeat").checked = k.repeat ?? REPEAT_DEFAULT.includes(k.action);
+}
+
+/** Fills the datalist of an obs_scene or obs_mute field from OBS; free text still works. The hint says why a list is missing. */
+async function obsNames(action, input, hint) {
+  const [path, id] = OBS_LIST[action];
+  input.setAttribute("list", id);
+  const { status, data } = await api("GET", "/api/editor/obs/" + path);
+  if (input.getAttribute("list") !== id) return; // the field has moved on to another action
+  const names = status === 200 && data && Array.isArray(data.names) ? data.names.filter((n) => typeof n === "string") : null;
+  if (names) $(id).replaceChildren(...names.map((n) => new Option(n)));
+  hint.textContent = names ? "" : OBS_NO_LIST;
+  hint.hidden = !!names;
 }
 
 const waitTotal = (steps) => steps.reduce((t, s) => t + (Number.isInteger(s.wait) ? s.wait : 0), 0);
@@ -1002,10 +1073,21 @@ function stepRow(k, s, i) {
   const fields = ACTIONS[a] || [];
   if (fields.includes("target")) {
     const [name, hint] = TARGET_FIELD[a] || TARGET_FIELD.launch;
-    field(name, textInput("target", hint));
+    const inp = textInput("target", hint);
+    field(name, inp);
+    if (OBS_LIST[a]) {
+      const p = document.createElement("p");
+      p.className = "hint";
+      p.hidden = true;
+      li.append(p);
+      obsNames(a, inp, p);
+    }
   }
   if (fields.includes("args")) field("Arguments", textInput("args"));
-  if (fields.includes("keys")) field("Keys", textInput("keys", "ctrl+shift+m"));
+  if (fields.includes("keys")) {
+    field("Keys", textInput("keys", DISCORD_KEYS[a] || "ctrl+shift+m"));
+    if (DISCORD_KEYS[a]) li.append(discordKeysHint());
+  }
   if (fields.includes("text")) {
     const ta = document.createElement("textarea");
     ta.rows = 3;
@@ -1323,6 +1405,11 @@ function wire() {
     cfg.theme = e.target.value === "matte" ? null : e.target.value; // matte is the default, never written
     changed();
   });
+  $("mode").addEventListener("change", (e) => {
+    cfg.mode = e.target.value === "system" ? null : e.target.value; // system is the default, never written
+    changed();
+  });
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", paintBar);
 
   // Pages
   $("page-add").onclick = () => {

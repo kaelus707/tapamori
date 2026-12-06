@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0c0e">
+<meta name="color-scheme" content="dark light">
 <link rel="icon" href="/icon.png">
 <link rel="stylesheet" href="/editor.css">
 <title>Tapamori: edit buttons</title>
@@ -22,6 +23,11 @@
     <option value="neon">Neon</option>
     <option value="ipad">iPad</option>
     <option value="control">Control Center</option>
+  </select></label>
+  <label class="port">Mode <select id="mode">
+    <option value="system">System</option>
+    <option value="dark">Dark</option>
+    <option value="light">Light</option>
   </select></label>
   <label class="port">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric"></label>
   <button class="btn" id="discard" type="button">Discard</button>
@@ -102,14 +108,22 @@
           <option value="obs_record">OBS: start or stop recording</option>
           <option value="obs_stream">OBS: start or stop streaming</option>
           <option value="obs_mute">OBS: mute or unmute a source</option>
-          <option value="adguard_protection">AdGuard Home: protection on or off</option>
+          <option value="obs_replay">OBS: start or stop the replay buffer</option>
+          <option value="obs_replay_save">OBS: save the replay</option>
+          <option value="obs_virtualcam">OBS: start or stop the virtual camera</option>
+          <option value="obs_studio">OBS: studio mode on or off</option>
+          <option value="obs_transition">OBS: studio mode transition</option>
+          <option value="obs_record_pause">OBS: pause or resume recording</option>
+          <option value="obs_screenshot">OBS: screenshot of the program</option>
           </optgroup>
         </select>
       </label>
       <p class="hint" id="f-does" aria-live="polite"></p>
       <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
+      <p class="hint" id="f-target-hint" hidden></p>
       <label class="field" data-field="args">Arguments <input id="f-args" type="text" autocomplete="off" spellcheck="false"></label>
       <label class="field" data-field="keys">Keys <input id="f-keys" type="text" autocomplete="off" spellcheck="false" placeholder="ctrl+shift+m"></label>
+      <p class="hint" id="f-keys-hint" hidden>Must match a keybind in Discord (User Settings &gt; Keybinds).</p>
       <div class="field" data-field="text">
         <label for="f-text">Text</label>
         <textarea id="f-text" rows="4" autocomplete="off" spellcheck="false"></textarea>
@@ -162,6 +176,9 @@
   <div class="int-body">
     <fieldset class="int">
       <legend>OBS</legend>
+      <button class="btn" id="obs-setup" type="button" aria-describedby="obs-setup-hint">Set up OBS</button>
+      <p class="hint" id="obs-setup-hint">Turns on the WebSocket server in OBS and fills in the URL and password here.</p>
+      <p class="setup-msg" id="obs-setup-msg" role="status"></p>
       <label class="check"><input id="obs-on" type="checkbox"> Use OBS</label>
       <div class="fields" id="obs-fields">
         <label class="field">URL <input id="obs-url" type="text" autocomplete="off" spellcheck="false" placeholder="ws://127.0.0.1:4455"></label>
@@ -169,17 +186,7 @@
         <label class="check" id="obs-clear-row"><input id="obs-clear" type="checkbox"> Clear password</label>
       </div>
     </fieldset>
-    <fieldset class="int">
-      <legend>AdGuard Home</legend>
-      <label class="check"><input id="ag-on" type="checkbox"> Use AdGuard Home</label>
-      <div class="fields" id="ag-fields">
-        <label class="field">URL <input id="ag-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.2:3000"></label>
-        <label class="field">User <input id="ag-user" type="text" autocomplete="off" spellcheck="false"></label>
-        <label class="field">Password <input id="ag-pw" type="password" autocomplete="new-password"></label>
-        <label class="check" id="ag-clear-row"><input id="ag-clear" type="checkbox"> Clear password</label>
-      </div>
-    </fieldset>
-    <p class="hint">AdGuard Home takes only http://. Passwords are stored as plain text in tapamori.toml.</p>
+    <p class="hint">The password is stored as plain text in tapamori.toml.</p>
   </div>
 </dialog>
 
@@ -211,6 +218,9 @@
   <ul class="tiles" id="tiles"></ul>
   <p class="empty" id="tiles-empty" hidden>No images yet. Add one with Upload… in the form.</p>
 </dialog>
+
+<datalist id="obs-scenes"></datalist>
+<datalist id="obs-inputs"></datalist>
 
 <script src="/presets.js"></script>
 <script src="/editor.js"></script>

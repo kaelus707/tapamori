@@ -41,9 +41,48 @@ var TapamoriPlayer = (function () {
     return t === null ? null : Math.max(0, Math.min(dur, t));
   }
 
+  // Player heights in px, as app.css draws them: padding 16 (12 stacked), title + artist 48 (+16 album), progress 44 inline or
+  // 48 with the times under the bar, controls 64, volume 44, and the margins between them. Roomy (pl-roomy) scales them up:
+  // title + artist 68 (+20 album), progress 52 under the bar, controls 88 (the play button), wider margins.
+  var SIDE_MIN = 336, ROOMY_W = 448, ROOMY_INFO = 264; // narrowest text column for five controls in a row, normal and roomy
+
+  // The smallest card height that fits; w and h are the card's outer size.
+  function need(cover, stack, w) {
+    var pad = stack ? 24 : 32;
+    if (!cover) return pad + (stack ? 48 + 8 + 48 + 4 + 64 + 4 + 44 : 64 + 8 + 44 + 4 + 44);
+    return stack ? pad + Math.round((w - pad) * 0.6) + 12 + 172 : pad + 188;
+  }
+
+  // Compact: one column (title, progress, controls, volume) on a phone or when it is tall; else title and controls share a row.
+  // Cover on a landscape card with the height for roomy controls: left, as large as the roomy text column allows. Otherwise
+  // left at full height when the text column keeps SIDE_MIN, else on top if it can still be 160 px, else a smaller square left.
+  // Returns { col, roomy } and for Cover also top (cover above), side (the square) and body (the text column width).
+  function shape(cover, stack, w, h) {
+    var pad = stack ? 24 : 32, iw = w - pad, ih = h - pad, col = stack, roomy = false, side, top, body;
+    if (!cover) {
+      if (!stack) { col = roomy = ih >= 304 + 24; if (!roomy) roomy = ih >= 212 + 48; }
+      return { col: col, roomy: roomy };
+    }
+    var info = stack ? 172 : 188;
+    if (stack) { side = Math.min(Math.round(iw * 0.6), ih - 12 - info); top = true; }
+    else if (iw > ih && ih >= ROOMY_INFO + 48 && Math.min(ih, iw - 24 - ROOMY_W) >= 160) {
+      side = Math.min(ih, iw - 24 - ROOMY_W); top = false; roomy = true;
+    }
+    else if (iw - ih - 24 >= SIDE_MIN) { side = ih; top = false; }
+    else if (ih - 12 - info >= 160) { side = Math.min(iw, ih - 12 - info); top = true; }
+    else { side = Math.max(80, Math.min(ih, iw - 24 - SIDE_MIN)); top = false; }
+    body = top ? Math.max(side, Math.min(iw, 360)) : iw - side - 24;
+    if (!stack && top && Math.min(iw, ih - 12 - ROOMY_INFO) >= 160 && iw >= ROOMY_W) {
+      roomy = true;
+      side = Math.min(iw, ih - 12 - ROOMY_INFO);
+      body = Math.max(side, ROOMY_W);
+    }
+    return { col: col, roomy: roomy, top: top, side: side, body: body };
+  }
+
   return {
     fmt: fmt, remaining: remaining, extrapolate: extrapolate, seekTarget: seekTarget, nextRepeat: nextRepeat,
-    valueText: valueText, keySeek: keySeek
+    valueText: valueText, keySeek: keySeek, need: need, shape: shape
   };
 }());
 

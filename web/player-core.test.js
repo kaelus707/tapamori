@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { fmt, remaining, extrapolate, seekTarget, nextRepeat, valueText, keySeek } = require('./player-core.js');
+const { fmt, remaining, extrapolate, seekTarget, nextRepeat, valueText, keySeek, need, shape } = require('./player-core.js');
 
 test('fmt', () => {
   assert.equal(fmt(0), '0:00');
@@ -55,4 +55,35 @@ test('keySeek: arrows step 5 s, Home to the start, End to 1 s before the end', (
   assert.equal(keySeek('End', 0, 500), 0);
   assert.equal(keySeek('Enter', 90000, 200000), null);
   assert.equal(keySeek('a', 90000, 200000), null);
+});
+
+// Grid sizes as layout() passes them: an iPad deck has 12 px gaps, a phone (< 500 px) stacks.
+test('cover_roomy_when_alone_landscape', () => {
+  // 1180x820 with the cover alone: a smaller square leaves the text column the room for big type and controls.
+  assert.deepEqual(shape(true, false, 1156, 796), { col: false, roomy: true, top: false, side: 652, body: 448 });
+  // A taller card keeps the square at full height while the column still has the room.
+  assert.deepEqual(shape(true, false, 1156, 500), { col: false, roomy: true, top: false, side: 468, body: 632 });
+});
+
+test('cover: portrait alone goes roomy on top, short or phone cards stay normal', () => {
+  assert.deepEqual(shape(true, false, 796, 1156), { col: false, roomy: true, top: true, side: 764, body: 764 });
+  // Shorter than the roomy controls need: cover left at full height, normal sizes.
+  assert.deepEqual(shape(true, false, 1156, 300), { col: false, roomy: false, top: false, side: 268, body: 832 });
+  const phone = shape(true, true, 366, need(true, true, 366));
+  assert.equal(phone.roomy, false);
+  assert.equal(phone.top, true);
+});
+
+test('compact: one column when tall, roomy when it has the height, never on a phone', () => {
+  assert.deepEqual(shape(false, false, 1156, 204), { col: false, roomy: false });
+  assert.deepEqual(shape(false, false, 1156, 300), { col: false, roomy: true });
+  assert.deepEqual(shape(false, false, 1156, 400), { col: true, roomy: true });
+  assert.deepEqual(shape(false, true, 366, 600), { col: true, roomy: false });
+});
+
+test('need: the smallest heights app.css draws', () => {
+  assert.equal(need(false, false, 1156), 196);
+  assert.equal(need(false, true, 366), 244);
+  assert.equal(need(true, false, 1156), 220);
+  assert.equal(need(true, true, 366), 24 + 205 + 12 + 172);
 });

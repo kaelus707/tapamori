@@ -75,7 +75,22 @@ pub enum Action {
     ObsMute {
         input: String,
     },
-    AdguardProtection,
+    ObsReplay,
+    ObsReplaySave,
+    ObsVirtualCam,
+    ObsStudio,
+    ObsTransition,
+    ObsRecordPause,
+    ObsScreenshot,
+    /// Discord's Toggle Mute and Toggle Deafen keybinds, pressed like a hotkey.
+    DiscordMute {
+        keys: Vec<u16>,
+    },
+    DiscordDeafen {
+        keys: Vec<u16>,
+    },
+    /// The Windows mute of Discord's voice audio session.
+    DiscordSound,
     /// Typed on the PC like a keyboard.
     Text {
         text: String,
@@ -98,10 +113,46 @@ pub enum Action {
     },
 }
 
+impl Action {
+    pub fn obs_kind(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::ObsScene { .. } => "obs_scene",
+            Self::ObsRecord => "obs_record",
+            Self::ObsStream => "obs_stream",
+            Self::ObsMute { .. } => "obs_mute",
+            Self::ObsReplay => "obs_replay",
+            Self::ObsReplaySave => "obs_replay_save",
+            Self::ObsVirtualCam => "obs_virtualcam",
+            Self::ObsStudio => "obs_studio",
+            Self::ObsTransition => "obs_transition",
+            Self::ObsRecordPause => "obs_record_pause",
+            Self::ObsScreenshot => "obs_screenshot",
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Wait(std::time::Duration),
     Run(Action),
+}
+
+/// Discord's default keybinds; `keys` is optional for these two actions.
+pub fn discord_default_keys(action: &str) -> Option<&'static str> {
+    match action {
+        "discord_mute" => Some("Ctrl+Shift+M"),
+        "discord_deafen" => Some("Ctrl+Shift+D"),
+        _ => None,
+    }
+}
+
+/// Clears `keys` that equal the action's default, so the file stays as short as the editor shows it.
+fn drop_default_keys(action: Option<&str>, keys: &mut Option<String>) {
+    let default = action.and_then(discord_default_keys);
+    if default.is_some_and(|d| keys.as_deref().is_some_and(|k| parse_keys(k) == parse_keys(d))) {
+        *keys = None;
+    }
 }
 
 pub const MAX_TEXT_CHARS: usize = 500;
@@ -175,14 +226,6 @@ pub struct ObsConfig {
     pub password: Option<String>,
 }
 
-#[derive(Clone, PartialEq)]
-pub struct AdguardConfig {
-    /// Without a trailing `/`.
-    pub url: String,
-    pub username: Option<String>,
-    pub password: Option<String>,
-}
-
 fn hidden(password: &Option<String>) -> Option<&'static str> {
     password.as_ref().map(|_| "***")
 }
@@ -191,16 +234,6 @@ impl fmt::Debug for ObsConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ObsConfig")
             .field("url", &self.url)
-            .field("password", &hidden(&self.password))
-            .finish()
-    }
-}
-
-impl fmt::Debug for AdguardConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AdguardConfig")
-            .field("url", &self.url)
-            .field("username", &self.username)
             .field("password", &hidden(&self.password))
             .finish()
     }
@@ -226,13 +259,31 @@ impl Theme {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deck {
     pub port: u16,
     pub theme: Theme,
+    pub mode: Mode,
     pub pages: Vec<Page>,
     pub obs: Option<ObsConfig>,
-    pub adguard: Option<AdguardConfig>,
 }
 
 impl Deck {
@@ -240,6 +291,7 @@ impl Deck {
         Deck {
             port: 7878,
             theme: Theme::default(),
+            mode: Mode::default(),
             pages: vec![Page {
                 name: "Main".into(),
                 columns: 5,
@@ -247,7 +299,6 @@ impl Deck {
                 buttons: Vec::new(),
             }],
             obs: None,
-            adguard: None,
         }
     }
 
@@ -265,6 +316,11 @@ impl Deck {
             Action::ObsScene { scene } => Some(scene),
             _ => None,
         })
+    }
+
+    /// True if any button (not a macro step) is `discord_sound`.
+    pub fn shows_discord_sound(&self) -> bool {
+        self.buttons().any(|b| b.action == Action::DiscordSound)
     }
 
     /// True if any button is `now_playing` or `player`.
@@ -322,11 +378,11 @@ pub struct EditConfig {
     pub columns: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     pub pages: Vec<EditPage>,
     #[serde(default)]
     pub obs: Option<EditObs>,
-    #[serde(default)]
-    pub adguard: Option<EditAdguard>,
 }
 
 /// `[obs]` as the editor sees it. `password` is write-only: `GET` sends `null` plus `password_set`,
@@ -337,20 +393,6 @@ pub struct EditObs {
     /// Raw from the TOML: `None` when unset (the deck then uses the default).
     #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
-    pub password: Option<String>,
-    #[serde(default)]
-    pub password_set: bool,
-    #[serde(default)]
-    pub clear_password: bool,
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EditAdguard {
-    pub url: String,
-    #[serde(default)]
-    pub username: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
     #[serde(default)]
@@ -371,18 +413,6 @@ impl fmt::Debug for EditObs {
     }
 }
 
-impl fmt::Debug for EditAdguard {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EditAdguard")
-            .field("url", &self.url)
-            .field("username", &self.username)
-            .field("password", &hidden(&self.password))
-            .field("password_set", &self.password_set)
-            .field("clear_password", &self.clear_password)
-            .finish()
-    }
-}
-
 /// For `GET /api/editor/config`: passwords never leave the server, only whether one is set.
 pub fn redact_secrets(c: &mut EditConfig) {
     let redact = |password: &mut Option<String>, set: &mut bool| {
@@ -391,9 +421,6 @@ pub fn redact_secrets(c: &mut EditConfig) {
     };
     if let Some(o) = &mut c.obs {
         redact(&mut o.password, &mut o.password_set);
-    }
-    if let Some(a) = &mut c.adguard {
-        redact(&mut a.password, &mut a.password_set);
     }
 }
 
@@ -412,10 +439,6 @@ pub fn keep_secrets(new: &mut EditConfig, old: Option<&EditConfig>) {
     if let Some(o) = &mut new.obs {
         let old = old.and_then(|c| c.obs.as_ref()).and_then(|o| o.password.as_ref());
         settle(&mut o.password, &mut o.password_set, &mut o.clear_password, old);
-    }
-    if let Some(a) = &mut new.adguard {
-        let old = old.and_then(|c| c.adguard.as_ref()).and_then(|a| a.password.as_ref());
-        settle(&mut a.password, &mut a.password_set, &mut a.clear_password, old);
     }
 }
 
@@ -492,26 +515,21 @@ struct RawDeck {
     port: Option<u16>,
     columns: Option<Spanned<u32>>,
     theme: Option<Spanned<String>>,
+    mode: Option<Spanned<String>>,
     #[serde(default)]
     button: Vec<Spanned<RawButton>>,
     #[serde(default)]
     page: Vec<Spanned<RawPage>>,
     obs: Option<Spanned<RawObs>>,
-    adguard: Option<Spanned<RawAdguard>>,
+    /// Pre-0.12 files may still have `[adguard]`; it is ignored and dropped on save.
+    #[allow(dead_code)]
+    adguard: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawObs {
     url: RawField,
-    password: RawField,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawAdguard {
-    url: RawField,
-    username: RawField,
     password: RawField,
 }
 
@@ -538,7 +556,6 @@ fn section_str(
 struct Ctx<'a> {
     pages: &'a HashMap<String, usize>,
     obs: bool,
-    adguard: bool,
 }
 
 #[derive(Deserialize)]
@@ -645,14 +662,13 @@ fn check_url(
 #[derive(Deserialize)]
 struct SectionSpans {
     obs: Option<Spanned<IgnoredAny>>,
-    adguard: Option<Spanned<IgnoredAny>>,
 }
 
 /// The integration section a toml error lies in, for a section that is not a table
 /// (`obs = "..."`): toml would quote the value, which may be a secret.
 fn error_section(src: &str, at: usize) -> Option<&'static str> {
     let spans: SectionSpans = toml::from_str(src).ok()?;
-    [("obs", spans.obs), ("adguard", spans.adguard)]
+    [("obs", spans.obs)]
         .into_iter()
         .find(|(_, span)| span.as_ref().is_some_and(|s| s.span().contains(&at)))
         .map(|(name, _)| name)
@@ -702,6 +718,14 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
             }
         };
     }
+    if let Some(mode) = &raw.mode {
+        deck.mode = match mode.get_ref().as_str() {
+            "system" => Mode::System,
+            "dark" => Mode::Dark,
+            "light" => Mode::Light,
+            _ => return Err(err(mode.span(), "`mode` must be one of system, dark, light".into())),
+        };
+    }
     let mut edit_obs = None;
     if let Some(obs) = raw.obs {
         let obs = obs.into_inner();
@@ -720,54 +744,21 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
         let url = raw_url.unwrap_or_else(|| "ws://127.0.0.1:4455".into());
         deck.obs = Some(ObsConfig { url, password });
     }
-    let mut edit_adguard = None;
-    if let Some(adguard) = raw.adguard {
-        let span = adguard.span();
-        let adguard = adguard.into_inner();
-        let str_field = |field| section_str(src, field, "adguard");
-        let username = str_field(adguard.username)?.map(Spanned::into_inner);
-        let password = str_field(adguard.password)?.map(Spanned::into_inner);
-        let url = section_str(src, adguard.url, "adguard")?
-            .ok_or_else(|| err(span, "[adguard] needs `url`".into()))?;
-        check_url(
-            src,
-            &url,
-            "http://",
-            "[adguard] url must start with http:// (https is not supported)",
-        )?;
-        // `/control/...` is appended to the url, so it must end in a path.
-        if url.get_ref().contains(['?', '#']) {
-            return Err(err(url.span(), "[adguard] url must not have a query or fragment".into()));
-        }
-        edit_adguard = Some(EditAdguard {
-            url: url.get_ref().clone(),
-            username: username.clone(),
-            password: password.clone(),
-            password_set: password.is_some(),
-            clear_password: false,
-        });
-        deck.adguard = Some(AdguardConfig {
-            url: url.get_ref().trim_end_matches('/').into(),
-            username,
-            password,
-        });
-    }
     let columns = parse_columns(src, raw.columns.as_ref(), deck.pages[0].columns)?;
     let mut edit = EditConfig {
         port: deck.port,
         columns,
         theme: raw.theme.map(Spanned::into_inner),
+        mode: raw.mode.map(Spanned::into_inner),
         pages: Vec::new(),
         obs: edit_obs,
-        adguard: edit_adguard,
     };
     let mut page_indices = HashMap::new();
-    let (obs, adguard) = (deck.obs.is_some(), deck.adguard.is_some());
+    let obs = deck.obs.is_some();
     let parse_buttons = |raw: Vec<Spanned<RawButton>>, pages: &HashMap<String, usize>| {
         let ctx = Ctx {
             pages,
             obs,
-            adguard,
         };
         let mut buttons = Vec::with_capacity(raw.len());
         let mut edit_buttons = Vec::with_capacity(raw.len());
@@ -903,6 +894,18 @@ fn parse_action(
                 keys: parse_keys(k.get_ref()).map_err(|m| err(k.span(), m))?,
             }
         }
+        name @ ("discord_mute" | "discord_deafen") => {
+            let keys = match &b.keys {
+                Some(k) => parse_keys(k.get_ref()).map_err(|m| err(k.span(), m))?,
+                None => parse_keys(discord_default_keys(name).unwrap()).expect("default keys parse"),
+            };
+            if name == "discord_mute" {
+                Action::DiscordMute { keys }
+            } else {
+                Action::DiscordDeafen { keys }
+            }
+        }
+        "discord_sound" => Action::DiscordSound,
         "volume_up" => Action::VolumeUp,
         "volume_down" => Action::VolumeDown,
         "mute" => Action::Mute,
@@ -924,30 +927,33 @@ fn parse_action(
                 .ok_or_else(|| err(span.clone(), format!("unknown page `{target}`")))?;
             Action::Page { page }
         }
-        name @ ("obs_scene" | "obs_record" | "obs_stream" | "obs_mute" | "adguard_protection") => {
-            let (section, present) = if name.starts_with("obs_") {
-                ("obs", ctx.obs)
-            } else {
-                ("adguard", ctx.adguard)
-            };
-            if !present {
+        name @ ("obs_scene" | "obs_mute" | "obs_record" | "obs_stream" | "obs_replay"
+        | "obs_replay_save" | "obs_virtualcam" | "obs_studio" | "obs_transition"
+        | "obs_record_pause" | "obs_screenshot") => {
+            if !ctx.obs {
                 return Err(err(
                     span.clone(),
-                    format!("`{name}` needs an [{section}] section"),
+                    format!("`{name}` needs an [obs] section"),
                 ));
             }
             let target = || {
                 target
-                    .clone()
                     .filter(|target| !target.is_empty())
                     .ok_or_else(|| err(span.clone(), format!("`{name}` needs `target`")))
             };
             match name {
                 "obs_scene" => Action::ObsScene { scene: target()? },
+                "obs_mute" => Action::ObsMute { input: target()? },
                 "obs_record" => Action::ObsRecord,
                 "obs_stream" => Action::ObsStream,
-                "obs_mute" => Action::ObsMute { input: target()? },
-                _ => Action::AdguardProtection,
+                "obs_replay" => Action::ObsReplay,
+                "obs_replay_save" => Action::ObsReplaySave,
+                "obs_virtualcam" => Action::ObsVirtualCam,
+                "obs_studio" => Action::ObsStudio,
+                "obs_transition" => Action::ObsTransition,
+                "obs_record_pause" => Action::ObsRecordPause,
+                "obs_screenshot" => Action::ObsScreenshot,
+                _ => unreachable!("only matched OBS actions"),
             }
         }
         "text" => {
@@ -991,6 +997,9 @@ fn parse_action(
                 _ => return Err(err(span, "`stat` must be cpu, ram or clock".into())),
             };
             Action::Stat { stat }
+        }
+        "adguard_protection" => {
+            return Err(err(act.span(), "`adguard_protection` was removed in 0.12; delete this button".into()))
         }
         other => return Err(err(act.span(), format!("unknown action `{other}`"))),
     })
@@ -1157,21 +1166,19 @@ fn parse_button(
         }
     }
     if b.repeat.is_some()
-        && matches!(
+        && (action.obs_kind().is_some() || matches!(
             action,
             Action::Volume { .. }
                 | Action::Page { .. }
-                | Action::ObsScene { .. }
-                | Action::ObsRecord
-                | Action::ObsStream
-                | Action::ObsMute { .. }
-                | Action::AdguardProtection
                 | Action::Text { .. }
                 | Action::Url { .. }
                 | Action::NowPlaying
                 | Action::Player { .. }
                 | Action::Stat { .. }
-        )
+                | Action::DiscordMute { .. }
+                | Action::DiscordDeafen { .. }
+                | Action::DiscordSound
+        ))
     {
         return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
     }
@@ -1218,8 +1225,9 @@ struct TomlOut<'a> {
     columns: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     theme: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<&'a str>,
     obs: Option<TomlObs<'a>>,
-    adguard: Option<TomlAdguard<'a>>,
     page: Vec<TomlPage<'a>>,
 }
 
@@ -1227,13 +1235,6 @@ struct TomlOut<'a> {
 #[derive(Serialize)]
 struct TomlObs<'a> {
     url: Option<&'a str>,
-    password: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct TomlAdguard<'a> {
-    url: &'a str,
-    username: Option<&'a str>,
     password: Option<&'a str>,
 }
 
@@ -1252,14 +1253,10 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
         port: c.port,
         columns: c.columns,
         theme: c.theme.as_deref().filter(|theme| *theme != Theme::Matte.as_str()),
+        mode: c.mode.as_deref().filter(|mode| *mode != Mode::System.as_str()),
         obs: c.obs.as_ref().map(|o| TomlObs {
             url: o.url.as_deref(),
             password: o.password.as_deref(),
-        }),
-        adguard: c.adguard.as_ref().map(|a| TomlAdguard {
-            url: &a.url,
-            username: a.username.as_deref(),
-            password: a.password.as_deref(),
         }),
         page: c
             .pages
@@ -1278,6 +1275,10 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
                             && button.layout.as_deref() == Some(PlayerLayout::Compact.as_str())
                         {
                             button.layout = None;
+                        }
+                        drop_default_keys(Some(&button.action), &mut button.keys);
+                        for step in button.steps.iter_mut().flatten() {
+                            drop_default_keys(step.action.as_deref(), &mut step.keys);
                         }
                         button
                     })
@@ -1344,6 +1345,18 @@ mod tests {
     #[test] fn theme_defaults_to_matte() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().theme, Theme::Matte); }
     #[test] fn theme_parses_all_four() { for t in ["matte","neon","ipad","control"] { assert_eq!(parse(&format!("theme = '{t}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().theme.as_str(), t); } }
     #[test] fn theme_unknown_has_line() { let e = parse("columns = 4\ntheme = 'pink'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `theme` must be one of matte, neon, ipad, control"); }
+    #[test] fn mode_defaults_to_system() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().mode, Mode::System); }
+    #[test] fn mode_parses_all_three() { for m in ["system","dark","light"] { assert_eq!(parse(&format!("mode = '{m}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().mode.as_str(), m); } }
+    #[test] fn mode_unknown_has_line() { let e = parse("columns = 4\nmode = 'dim'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `mode` must be one of system, dark, light"); }
+    #[test] fn mode_system_not_written() {
+        let mut c = parse_edit("mode = 'system'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap();
+        assert_eq!(c.mode.as_deref(), Some("system"));
+        assert!(!to_toml(&c).unwrap().contains("mode"));
+        c.mode = None; assert!(!to_toml(&c).unwrap().contains("mode"));
+        c.mode = Some("light".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("mode = \"light\"")); assert_eq!(parse(&t).unwrap().mode, Mode::Light);
+        let src = parse_edit("mode = 'dark'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap();
+        assert_eq!(serde_json::from_value::<EditConfig>(serde_json::to_value(&src).unwrap()).unwrap().mode.as_deref(), Some("dark"));
+    }
     #[test] fn symbol_parses_and_unknown_has_line() {
         assert_eq!(parse("[[button]]\nlabel='x'\nsymbol='folder'\naction='lock'\n").unwrap().pages[0].buttons[0].symbol.as_deref(), Some("folder"));
         let e = parse("[[button]]\nlabel='x'\nsymbol='nope'\naction='lock'\n").unwrap_err();
@@ -1626,11 +1639,6 @@ columns = 6
 [obs]
 password = "p\"w#1"
 
-[adguard]
-url = "http://192.168.1.2:3000/"
-username = "admin"
-password = "ag pw"
-
 [[page]]
 name = "Main"
 columns = 4
@@ -1652,10 +1660,6 @@ action = "obs_record"
 [[page.button]]
 label = "Live"
 action = "obs_stream"
-
-[[page.button]]
-label = "Ads"
-action = "adguard_protection"
 
 [[page.button]]
 label = "A # ''' 🎵"
@@ -1773,9 +1777,6 @@ action = "obs_mute"
 target = "Mic"
 
 [[page.button.steps]]
-action = "adguard_protection"
-
-[[page.button.steps]]
 action = "lock"
 
 [[page]]
@@ -1820,24 +1821,15 @@ action='obs_record'
     const SECRETS_TOML: &str = "[obs]
 url = 'ws://127.0.0.1:4455'
 password = 'o-pw'
-        [adguard]
-url = 'http://127.0.0.1:3000'
-username = 'admin'
-password = 'a-pw'
 ";
 
     #[test]
     fn parse_edit_marks_password_set() {
         let with = parse_edit(SECRETS_TOML).unwrap();
-        let (obs, ag) = (with.obs.unwrap(), with.adguard.unwrap());
-        assert!(obs.password_set && ag.password_set);
-        assert!(!obs.clear_password && !ag.clear_password);
-        let without = parse_edit("[obs]
-[adguard]
-url = 'http://x'
-").unwrap();
-        let (obs, ag) = (without.obs.unwrap(), without.adguard.unwrap());
-        assert!(!obs.password_set && !ag.password_set);
+        let obs = with.obs.unwrap();
+        assert!(obs.password_set && !obs.clear_password);
+        let obs = parse_edit("[obs]\n").unwrap().obs.unwrap();
+        assert!(!obs.password_set);
         assert_eq!(obs.url, None, "obs.url stays raw: unset is None");
         assert_eq!(parse_edit("").unwrap().obs, None);
     }
@@ -1847,7 +1839,6 @@ url = 'http://x'
         let section = |pw: Option<&str>| {
             let mut c = parse_edit(SECRETS_TOML).unwrap();
             c.obs.as_mut().unwrap().password = pw.map(Into::into);
-            c.adguard.as_mut().unwrap().password = pw.map(Into::into);
             c
         };
         let cases: [(Option<&str>, Option<&str>, bool, Option<&str>); 5] = [
@@ -1861,12 +1852,10 @@ url = 'http://x'
             let old = section(old);
             let mut new = section(new_pw);
             new.obs.as_mut().unwrap().clear_password = clear;
-            new.adguard.as_mut().unwrap().clear_password = clear;
             keep_secrets(&mut new, Some(&old));
-            let (obs, ag) = (new.obs.unwrap(), new.adguard.unwrap());
+            let obs = new.obs.unwrap();
             assert_eq!(obs.password.as_deref(), want, "obs {old:?} {new_pw:?} {clear}");
-            assert_eq!(ag.password.as_deref(), want, "adguard {old:?} {new_pw:?} {clear}");
-            assert!(!obs.password_set && !obs.clear_password && !ag.password_set && !ag.clear_password);
+            assert!(!obs.password_set && !obs.clear_password);
         }
         // The section did not exist before: the new password stands.
         let old = parse_edit("").unwrap();
@@ -1875,13 +1864,12 @@ url = 'http://x'
         assert_eq!(new.obs.unwrap().password.as_deref(), Some("b"));
         let mut new = section(None);
         keep_secrets(&mut new, None);
-        assert_eq!(new.adguard.unwrap().password, None);
+        assert_eq!(new.obs.unwrap().password, None);
 
         let mut c = section(Some("secret"));
         redact_secrets(&mut c);
-        let (obs, ag) = (c.obs.unwrap(), c.adguard.unwrap());
+        let obs = c.obs.unwrap();
         assert_eq!((obs.password, obs.password_set), (None, true));
-        assert_eq!((ag.password, ag.password_set), (None, true));
     }
 
     #[test]
@@ -1890,7 +1878,7 @@ url = 'http://x'
         c.obs.as_mut().unwrap().clear_password = true;
         let written = to_toml(&c).unwrap();
         assert!(!written.contains("password_set") && !written.contains("clear_password"), "{written}");
-        assert!(written.contains("[obs]") && written.contains("[adguard]"), "{written}");
+        assert!(written.contains("[obs]"), "{written}");
         assert!(!format!("{c:?}").contains("o-pw"), "Debug hides passwords");
     }
 
@@ -2048,7 +2036,7 @@ url = 'http://x'
             .collect();
         let d = parse(&src).unwrap();
         assert_eq!((d.port, d.pages.len()), (7878, 2));
-        assert!(d.obs.is_some() && d.adguard.is_some());
+        assert!(d.obs.is_some());
     }
 
     #[test]
@@ -2302,13 +2290,53 @@ action='lock'
         assert_eq!(d.buttons().count(), 3);
     }
 
-    const SECTIONS: &str = "[obs]\n[adguard]\nurl = 'http://x'\n";
+    #[test]
+    fn adguard_section_is_ignored() {
+        let d = parse("[adguard]
+url = 'http://x'
+password = 'pw'
+[[button]]
+label='L'
+action='lock'
+").unwrap();
+        assert_eq!(d.buttons().count(), 1);
+    }
+
+    #[test]
+    fn adguard_section_dropped_on_save() {
+        let e = parse_edit("[adguard]
+url = 'http://x'
+[[button]]
+label='L'
+action='lock'
+").unwrap();
+        assert!(!to_toml(&e).unwrap().contains("adguard"));
+    }
+
+    #[test]
+    fn adguard_button_is_line_error() {
+        let e = parse("[[button]]
+label='L'
+action='lock'
+[[button]]
+label='A'
+action = \"adguard_protection\"
+").unwrap_err();
+        let msg = "line 6: `adguard_protection` was removed in 0.12; delete this button";
+        assert_eq!(e, msg);
+        let e = parse_edit("[[button]]
+label='A'
+action = \"adguard_protection\"
+").unwrap_err();
+        assert_eq!(e, "line 3: `adguard_protection` was removed in 0.12; delete this button");
+    }
+
+    const SECTIONS: &str = "[obs]\n";
 
     #[test]
     fn no_sections_means_none() {
         for d in [parse(DEFAULT_TOML).unwrap(), Deck::empty()] {
             assert_eq!(d.obs, None);
-            assert_eq!(d.adguard, None);
         }
     }
 
@@ -2335,43 +2363,14 @@ action='lock'
     }
 
     #[test]
-    fn adguard_section_rules() {
-        let e = parse("[adguard]\n").unwrap_err();
-        assert!(e.starts_with("line "), "{e}");
-        assert!(e.contains("[adguard] needs `url`"), "{e}");
-        let ag = parse("[adguard]\nurl = \"http://192.168.1.2:3000/\"\nusername = \"admin\"\npassword = \"pw\"\n")
-            .unwrap()
-            .adguard;
-        assert_eq!(
-            ag,
-            Some(AdguardConfig {
-                url: "http://192.168.1.2:3000".into(),
-                username: Some("admin".into()),
-                password: Some("pw".into())
-            })
-        );
-        let e = parse("[adguard]\nurl = 'http://x'\nfoo = 1\n").unwrap_err();
-        assert!(e.starts_with("line "), "{e}");
-    }
-
-    #[test]
     fn url_rules() {
         let cases = [
             ("obs", "wss://x:4455", "ws://"),
             ("obs", "http://x", "ws://"),
             ("obs", "", "ws://"),
             ("obs", "ws://", "ws://"),
-            ("adguard", "https://x", "http://"),
-            ("adguard", "x:3000", "http://"),
-            ("adguard", "http://", "http://"),
             ("obs", "ws://user:geheim@host:1", "user name or password"),
             ("obs", "wss://user:geheim@host:1/x", "user name or password"),
-            ("adguard", "http://user:geheim@host:1", "user name or password"),
-            ("adguard", "user:geheim@host:1", "user name or password"),
-            ("adguard", "http://user:geheim@host:1/agh@home", "user name or password"),
-            ("adguard", "http://host/agh?u=geheim", "query or fragment"),
-            ("adguard", "http://host/agh@home?u=a@geheim", "query or fragment"),
-            ("adguard", "http://host#geheim", "query or fragment"),
         ];
         for (section, url, needle) in cases {
             let e = parse(&format!("port = 7878\n\n[{section}]\nurl = \"{url}\"\n")).unwrap_err();
@@ -2383,7 +2382,6 @@ action='lock'
         for (section, url) in [
             ("obs", "ws://host:4455/x@y"),
             ("obs", "ws://host:4455/?u=a@b"),
-            ("adguard", "http://host/adguard@home"),
         ] {
             parse(&format!("[{section}]\nurl = \"{url}\"\n")).unwrap();
         }
@@ -2397,21 +2395,13 @@ action='lock'
             ("[obs]\nurl = \"sekr3t\"\n", "sekr3t"),
             ("[obs]\nurl = \"ws://sekr3t@host/x\"\n", "sekr3t"),
             ("[obs]\nurl = \"wss://user:sekr3t@host\"\n", "sekr3t"),
-            ("[adguard]\nurl = \"https://sekr3t\"\n", "sekr3t"),
-            ("[adguard]\nurl = \"sekr3t:3000\"\n", "sekr3t"),
-            ("[adguard]\nurl = \"http://me:sekr3t@host/?u=me@x\"\n", "sekr3t"),
-            ("[adguard]\nurl = \"user:sekr3t@host\"\n", "sekr3t"),
             // Deserialization errors inside the sections.
             ("[obs]\npassword = 987654\n", "987654"),
             ("[obs]\nurl = [\"sekr3t\"]\n", "sekr3t"),
-            ("[adguard]\nurl = 'http://x'\nusername = 987654\n", "987654"),
-            ("[adguard]\nurl = 'http://x'\npassword = [\"sekr3t\"]\n", "sekr3t"),
-            ("obs = \"ws://user:sekr3t@host\"\n", "sekr3t"),
-            ("adguard = { url = 'http://x', password = 987654 }\n", "987654"),
+                        ("obs = \"ws://user:sekr3t@host\"\n", "sekr3t"),
             ("obs.password = [\"sekr3t\"]\n", "sekr3t"),
             // Syntax errors.
             ("[obs]\npassword = sekr3t\n", "sekr3t"),
-            ("[adguard]\nurl = 'http://x'\npassword = \"sekr3t\n", "sekr3t"),
         ];
         for (src, value) in cases {
             let e = parse(src).unwrap_err();
@@ -2421,10 +2411,6 @@ action='lock'
         assert_eq!(
             parse("port = 7878\n[obs]\npassword = 987654\n").unwrap_err(),
             "line 3: invalid value in [obs]"
-        );
-        assert_eq!(
-            parse("[adguard]\nurl = 'http://x'\nusername = 987654\n").unwrap_err(),
-            "line 3: invalid value in [adguard]"
         );
     }
 
@@ -2529,7 +2515,6 @@ action='lock'
             ("action='obs_record'\n", Action::ObsRecord),
             ("action='obs_stream'\n", Action::ObsStream),
             ("action='obs_mute'\ntarget='Mic'\n", Action::ObsMute { input: "Mic".into() }),
-            ("action='adguard_protection'\n", Action::AdguardProtection),
         ];
         for (fields, action) in cases {
             let d = one_button(fields).unwrap();
@@ -2540,19 +2525,111 @@ action='lock'
     }
 
     #[test]
+    fn discord_actions_parse_with_default_or_own_keys() {
+        let d = parse(
+            "[[button]]\nlabel='m'\naction='discord_mute'\n\
+             [[button]]\nlabel='d'\naction='discord_deafen'\nkeys='ctrl+alt+d'\n\
+             [[button]]\nlabel='s'\naction='discord_sound'\n\
+             [[button]]\nlabel='x'\naction='multi'\n\
+             steps=[{action='discord_mute'},{action='discord_deafen'},{action='discord_sound'}]\n",
+        )
+        .unwrap();
+        let k = |s: &str| parse_keys(s).unwrap();
+        assert_eq!(d.button(0).unwrap().action, Action::DiscordMute { keys: k("ctrl+shift+m") });
+        assert_eq!(d.button(1).unwrap().action, Action::DiscordDeafen { keys: k("ctrl+alt+d") });
+        assert_eq!(d.button(2).unwrap().action, Action::DiscordSound);
+        assert_eq!(
+            d.button(3).unwrap().action,
+            Action::Multi {
+                steps: vec![
+                    Step::Run(Action::DiscordMute { keys: k("ctrl+shift+m") }),
+                    Step::Run(Action::DiscordDeafen { keys: k("ctrl+shift+d") }),
+                    Step::Run(Action::DiscordSound),
+                ]
+            }
+        );
+        assert!(d.shows_discord_sound());
+        assert!(!parse("[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_sound'}]\n").unwrap().shows_discord_sound());
+        let e = parse("[[button]]\nlabel='m'\naction='discord_mute'\nkeys='ctrl+banana'\n").unwrap_err();
+        assert!(e.starts_with("line 4: ") && e.contains("banana"), "{e}");
+        let e = parse("[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_deafen', keys='nope'}]\n").unwrap_err();
+        assert!(e.starts_with("line 4: step 1: ") && e.contains("nope"), "{e}");
+    }
+
+    #[test]
+    fn discord_actions_reject_repeat() {
+        for name in ["discord_mute", "discord_deafen", "discord_sound"] {
+            let e = parse(&format!("[[button]]
+label='x'
+action='{name}'
+repeat=false
+")).unwrap_err();
+            assert_eq!(e, format!("line 1: `{name}` does not take `repeat`"));
+        }
+    }
+
+    #[test]
+    fn to_toml_omits_default_discord_keys() {
+        let src = "[[button]]\nlabel='m'\naction='discord_mute'\nkeys='Ctrl+Shift+M'\n\
+                   [[button]]\nlabel='d'\naction='discord_deafen'\nkeys='ctrl + SHIFT + d'\n\
+                   [[button]]\nlabel='o'\naction='discord_mute'\nkeys='ctrl+alt+m'\n\
+                   [[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_deafen', keys='Ctrl+Shift+D'}]\n\
+                   [[button]]\nlabel='h'\naction='hotkey'\nkeys='Ctrl+Shift+M'\n";
+        let t = to_toml(&parse_edit(src).unwrap()).unwrap();
+        assert_eq!(t.matches("keys = ").count(), 2, "{t}");
+        assert!(t.contains("keys = \"ctrl+alt+m\"") && t.contains("keys = \"Ctrl+Shift+M\""), "{t}");
+        assert_eq!(parse(&t).unwrap().pages, parse(src).unwrap().pages);
+    }
+
+    #[test]
     fn integration_action_needs_section() {
         for (action, section, other) in [
-            ("obs_scene", "obs", "[adguard]\nurl='http://x'\n"),
-            ("obs_record", "obs", "[adguard]\nurl='http://x'\n"),
-            ("obs_stream", "obs", "[adguard]\nurl='http://x'\n"),
-            ("obs_mute", "obs", "[adguard]\nurl='http://x'\n"),
-            ("adguard_protection", "adguard", "[obs]\n"),
+            ("obs_scene", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
+            ("obs_record", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
+            ("obs_stream", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
+            ("obs_mute", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
         ] {
             let e = parse(&format!(
                 "columns = 4\n\n[[button]]\nlabel='x'\naction='{action}'\ntarget='T'\n\n{other}"
             ))
             .unwrap_err();
             assert_eq!(e, format!("line 3: `{action}` needs an [{section}] section"));
+        }
+    }
+
+    #[test]
+    fn new_obs_actions_round_trip_as_buttons_and_macro_steps() {
+        for (name, action) in [
+            ("obs_replay", Action::ObsReplay),
+            ("obs_replay_save", Action::ObsReplaySave),
+            ("obs_virtualcam", Action::ObsVirtualCam),
+            ("obs_studio", Action::ObsStudio),
+            ("obs_transition", Action::ObsTransition),
+            ("obs_record_pause", Action::ObsRecordPause),
+            ("obs_screenshot", Action::ObsScreenshot),
+        ] {
+            let src = format!(
+                "[[button]]\nlabel='OBS'\naction='{name}'\n\
+                 [[button]]\nlabel='Macro'\naction='multi'\nsteps=[{{action='{name}'}}]\n"
+            );
+            assert!(parse(&src)
+                .unwrap_err()
+                .ends_with(&format!("`{name}` needs an [obs] section")));
+            let src = format!("[obs]\n{src}");
+            let edit = parse_edit(&src).unwrap();
+            let deck = parse(&to_toml(&edit).unwrap()).unwrap();
+            assert_eq!(deck.button(0).unwrap().action, action);
+            assert!(!deck.button(0).unwrap().repeat);
+            assert_eq!(
+                deck.button(1).unwrap().action,
+                Action::Multi {
+                    steps: vec![Step::Run(action)]
+                }
+            );
+            let repeat = format!("[obs]\n[[button]]\nlabel='OBS'\naction='{name}'\nrepeat=true");
+            assert!(parse(&repeat)
+                .unwrap_err()
+                .ends_with(&format!("`{name}` does not take `repeat`")));
         }
     }
 
@@ -2564,7 +2641,7 @@ action='lock'
                 assert!(e.contains(&format!("`{action}` needs `target`")), "{e}");
             }
         }
-        for action in ["obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"] {
+        for action in ["obs_scene", "obs_record", "obs_stream", "obs_mute"] {
             for repeat in ["true", "false"] {
                 let e = one_button(&format!("action='{action}'\ntarget='T'\nrepeat={repeat}\n"))
                     .unwrap_err();
@@ -2594,13 +2671,13 @@ action='lock'
     #[test]
     fn integration_debug_hides_passwords() {
         let d = parse(
-            "[obs]\nurl='ws://10.0.0.5:4455'\npassword='hunter2-obs'\n[adguard]\nurl='http://10.0.0.6:3000'\nusername='admin'\npassword='hunter2-ag'\n",
+            "[obs]\nurl='ws://10.0.0.5:4455'\npassword='hunter2-obs'\n",
         )
         .unwrap();
         let s = format!("{d:?}");
         assert!(!s.contains("hunter2"), "{s}");
         assert!(s.contains("***"), "{s}");
-        assert!(s.contains("ws://10.0.0.5:4455") && s.contains("http://10.0.0.6:3000"), "{s}");
+        assert!(s.contains("ws://10.0.0.5:4455"), "{s}");
     }
 
     #[test]
