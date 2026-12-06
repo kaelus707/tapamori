@@ -867,6 +867,8 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="neon"] .player, :root[data-theme="neon"] .slider { --pl-track: rgba(195, 208, 220, .14); --pl-well: rgba(0, 0, 0, .35); }
 :root[data-theme="neon"] .pl-play { background: var(--face); box-shadow: inset 0 0 0 1px var(--accent); }
 :root[data-theme="neon"] .pl-play::before { display: none; }
+/* Pressed: a lit accent edge, so the press still shows with Reduce Motion on. */
+:root[data-theme="neon"] .pair-go:active { box-shadow: inset 0 0 0 1px var(--accent-default); }
 
 /* Design: ipad, own rules. Each key's icon sits on a square in its category color, or the button's own;
    the glyph is white, or near-black where that reads better (orange, green, a light own color: app.js sets ink-dark). */
