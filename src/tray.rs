@@ -54,9 +54,11 @@ pub enum Command {
     ToggleAutostart,
     CheckUpdates,
     Quit,
+    OpenApp,
 }
 
-const MENU: [(Command, PCWSTR); 8] = [
+const MENU: [(Command, PCWSTR); 9] = [
+    (Command::OpenApp, w!("Open Tapamori")),
     (Command::ShowConnect, w!("Show address / QR code")),
     (Command::NewCode, w!("New pairing code…")),
     (Command::EditButtons, w!("Edit buttons")),
@@ -264,7 +266,7 @@ impl TrayState<'_> {
             }
 
             let command = match message.lParam.0 as u32 {
-                WM_LBUTTONUP => Some(Command::ShowConnect),
+                WM_LBUTTONUP => Some(Command::OpenApp),
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
                     popup_menu(self.icon.hWnd, (self.autostart_checked)())
                 }
@@ -479,6 +481,7 @@ mod tests {
     #[test]
     fn command_ids_round_trip() {
         for command in [
+            Command::OpenApp,
             Command::ShowConnect,
             Command::NewCode,
             Command::EditButtons,
@@ -495,17 +498,25 @@ mod tests {
     }
 
     #[test]
+    fn menu_starts_with_open_tapamori() {
+        let (command, label) = MENU[0];
+        assert_eq!(command, Command::OpenApp);
+        assert_eq!(unsafe { label.to_string() }.unwrap(), "Open Tapamori");
+        assert!(!separator_before(command));
+    }
+
+    #[test]
     fn menu_lists_edit_toml_after_edit_buttons() {
         let position = |wanted| MENU.iter().position(|&(command, _)| command == wanted).unwrap();
         assert_eq!(position(Command::EditToml), position(Command::EditButtons) + 1);
-        assert_eq!(MENU.len(), 8);
+        assert_eq!(MENU.len(), 9);
     }
 
     #[test]
     fn menu_puts_check_for_updates_right_before_quit() {
         let position = |wanted| MENU.iter().position(|&(command, _)| command == wanted).unwrap();
         assert_eq!(position(Command::CheckUpdates), position(Command::Quit) - 1);
-        assert_eq!(MENU.len(), 8);
+        assert_eq!(MENU.len(), 9);
         let label = MENU[position(Command::CheckUpdates)].1;
         assert_eq!(unsafe { label.to_string() }.unwrap(), "Check for updates…");
     }
