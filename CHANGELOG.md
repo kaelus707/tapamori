@@ -2,7 +2,7 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-Only 0.1.0 is a final release. 0.2.0 to 0.14.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
+Only 0.1.0 is a final release. 0.2.0 to 0.15.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
 
 ## [Unreleased]
 
@@ -10,6 +10,25 @@ Only 0.1.0 is a final release. 0.2.0 to 0.14.0 are published as release candidat
 
 - Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.15.0] - 2026-12-06
+
+Pre-release: v0.15.0-rc.1.
+
+### Added
+
+- The Tapamori app: the editor page becomes one home for the PC side, with a sidebar of Overview, Buttons, Connect, Devices and Settings. Overview shows the deck address, devices, OBS, a configuration error and the version with **Check for updates**. Settings holds Design, Mode, default columns, port, Integrations, and Start with Windows, Open log and Edit tapamori.toml. One draft covers every section, and Save is visible in each.
+- **Open Tapamori** at the top of the tray menu.
+- An action menu over the page replaces the Action dropdown: search, groups of tiles, arrow keys and Enter, Esc to cancel.
+
+### Changed
+
+- The button form starts with the action and its fields, then Label, Symbol, Icon, Image and Color, then Size.
+- A left click on the tray icon opens the app's Overview. **Show address / QR code** and **New pairing code…** open its Connect section, and **Edit buttons** opens Buttons.
+
+### Removed
+
+- The separate connect page (`/connect`). Its content is the app's Connect section.
 
 ## [0.14.0] - 2026-12-06
 
@@ -314,7 +333,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.14.0-rc.1...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.15.0-rc.1...HEAD
+[0.15.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.15.0-rc.1
 [0.14.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.14.0-rc.1
 [0.13.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.13.0-rc.1
 [0.12.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.12.0-rc.1

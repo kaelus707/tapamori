@@ -14,25 +14,25 @@ Get `tapamori.exe` from the [Releases page](https://github.com/kaelus707/tapamor
 2. Double-click it. The EXE is not signed, so Windows SmartScreen will warn you. Click **More info**, then **Run anyway**.
 3. Windows Firewall asks whether to allow network access. Allow it for **private networks**.
 
-There is no console window. Tapamori lives in the notification area (tray), where you may have to open the hidden icons. If no device is paired yet, it opens the connect page in the PC's browser. The page shows the LAN addresses, a QR code and the pairing code. On first start Tapamori also writes an example `tapamori.toml`.
+There is no console window. Tapamori lives in the notification area (tray), where you may have to open the hidden icons. If no device is paired yet, it opens the Tapamori app in the PC's browser on its **Connect** section, which shows the LAN addresses, a QR code and the pairing code. On first start Tapamori also writes an example `tapamori.toml`.
 
 If Tapamori is already running from the same folder, a second start shows a message box and exits.
 
 ## Pairing
 
 1. Make sure the iPad is on the same network as the PC.
-2. Open the connect page from the tray menu (**Show address / QR code**, or a left click on the tray icon).
+2. Choose **Show address / QR code** in the tray menu. The Tapamori app opens on its **Connect** section.
 3. Scan the QR code with the iPad camera, or type its address into Safari (for example `http://192.168.1.20:7878`).
-4. Enter the pairing code from the connect page.
+4. Enter the pairing code shown in Connect.
 5. Optional: add Tapamori to the Home Screen. See Home Screen.
 
-The connect page opens only from the tray menu. Its link carries a secret after the `#`, so opening `/connect` by hand only shows "Open this page from the Tapamori tray menu." Other devices cannot reach it.
+The Tapamori app opens only from the tray menu and works only on the PC. See The Tapamori app.
 
-The iPad stays paired across restarts. To get a new code, choose **New pairing code…** in the tray menu and confirm. This unpairs all devices.
+The iPad stays paired across restarts. To get a new code, choose **New pairing code…** in Connect (or in the tray menu) and confirm. This unpairs all devices.
 
 Wrong codes are counted per device address. After 5 wrong codes, that address is locked for 60 seconds. Each further lock doubles the time, up to 1 hour. A single device that keeps guessing only makes its own lock longer.
 
-Wrong codes from different addresses also add up, but each address counts at most 5, so this takes at least two addresses. At 10, pairing pauses for everyone for 60 seconds and Tapamori changes the pairing code by itself. The count then starts again from zero, and each further pause doubles, up to 1 hour. A successful pairing resets the count and the pause time. Paired devices stay paired. A new device reads the new code from the connect page; to see the new code, open the connect page again from the tray (**Show address / QR code**), because reloading a page that is already open only shows the hint.
+Wrong codes from different addresses also add up, but each address counts at most 5, so this takes at least two addresses. At 10, pairing pauses for everyone for 60 seconds and Tapamori changes the pairing code by itself. The count then starts again from zero, and each further pause doubles, up to 1 hour. A successful pairing resets the count and the pause time. Paired devices stay paired. A new device reads the new code from Connect, which shows it within a few seconds.
 
 So one misbehaving device alone cannot lock you out, but several devices on your network working together can still pause new pairings for a while. **New pairing code…** in the tray menu clears all locks, but it also unpairs every device.
 
@@ -40,11 +40,12 @@ If the PC goes away, the iPad shows "PC offline – reconnecting…" and reconne
 
 ## Tray menu
 
-Right-click the tray icon. A left click shows the connect page.
+Right-click the tray icon. A left click opens the Tapamori app on its Overview.
 
-- **Show address / QR code**: open the connect page.
+- **Open Tapamori**: open the Tapamori app. See The Tapamori app.
+- **Show address / QR code**: open the app's Connect section.
 - **New pairing code…**: see Pairing.
-- **Edit buttons**: open the button editor in the PC's browser. See Editing buttons.
+- **Edit buttons**: open the app's Buttons section. See Editing buttons.
 - **Edit tapamori.toml**: open `tapamori.toml` in your text editor.
 - **Open log**: open `tapamori.log`. See Log.
 - **Start with Windows**: start Tapamori when you sign in. It is checked while on. See below.
@@ -53,17 +54,31 @@ Right-click the tray icon. A left click shows the connect page.
 
 ### Start with Windows
 
-Tick **Start with Windows** in the tray menu. This writes a per-user entry (`HKCU\...\Run`) and needs no administrator rights. Untick it to remove the entry.
+Tick **Start with Windows** in the tray menu, or turn it on in the app's Settings. This writes a per-user entry (`HKCU\...\Run`) and needs no administrator rights. Untick it to remove the entry.
 
 If Tapamori is turned off under Windows Settings → Apps → Startup, the checkmark is empty. Clicking it turns Tapamori back on there as well.
 
 ### Log
 
-Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start. When it reaches 1 MB, Tapamori renames it to `tapamori.log.old`, replacing an older one, and starts a new `tapamori.log`. So the log never takes more than about 2 MB. Open it from the tray menu with **Open log**.
+Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start. When it reaches 1 MB, Tapamori renames it to `tapamori.log.old`, replacing an older one, and starts a new `tapamori.log`. So the log never takes more than about 2 MB. Open it with **Open log** in the tray menu or in the app's Settings.
+
+## The Tapamori app
+
+A left click on the tray icon, or **Open Tapamori** in its menu, opens the Tapamori app in the PC's browser. It works only on the PC. Its link carries a secret in its address (after the `#`) that changes at every start, so opening `/edit` by hand only shows a hint to use the tray menu. The iPad and other devices cannot reach it.
+
+The sidebar has five sections. In a narrow window they become tabs at the top.
+
+- **Overview**: the deck address and port, the paired devices and how many are online, the OBS connection, an error in `tapamori.toml` if there is one, and the version with **Check for updates**.
+- **Buttons**: the button editor. See Editing buttons.
+- **Connect**: the QR code, the addresses and the pairing code, and **New pairing code…**.
+- **Devices**: rename or unpair devices. See Devices.
+- **Settings**: Design, Mode, the default number of columns and the port; Integrations; and under System, Start with Windows, Check for updates, Open log and Edit tapamori.toml.
+
+Button, page, Design, Mode, columns, port and Integrations changes are one draft for the whole app: **Save** and **Discard** are at the top of every section, and switching sections keeps your edits. Items marked "Applies at once" act immediately, without saving.
 
 ## Editing buttons
 
-Choose **Edit buttons** in the tray menu. The editor opens in the PC's browser and works only on the PC. The link carries a secret in its address (after the `#`) that changes at every start, so opening `/edit` by hand only shows a hint to use the tray menu. The iPad and other devices cannot reach the editor.
+Open the app's **Buttons** section, or choose **Edit buttons** in the tray menu.
 
 Pages are on the left, the buttons of the chosen page in the middle, and the form for the chosen button on the right. Drag a button to any cell (empty cells are dashed), or onto a page in the list to move it there. Drag the corner of the chosen button, or use the Size menu, to resize it; moving or resizing a key pins every key on that page to its cell. Shortcuts:
 
@@ -74,7 +89,9 @@ Pages are on the left, the buttons of the chosen page in the middle, and the for
 - **Earlier / Later** (in the form): change the button's place in the file.
 - **Esc**: cancel a drag.
 
-The **Action** menu has presets for common tasks.
+The form starts with the action, then the action's fields, then the button's look (Label, Symbol, Icon, Image, Color), then its size. Click the action button to open the action menu over the page. Type to search (for example "obs" or "lock"), move between tiles with the arrow keys, and press Enter or click to choose. Esc, the close button or a click beside the menu leaves the action as it was.
+
+The action menu has presets for common tasks, grouped as Open, Shortcut, Media, System, OBS, Discord, Live tiles, Player, Page and Custom.
 
 - **Open** includes File Explorer, Calculator, Notepad, Paint, Task Manager, Windows Settings, Control Panel, Command Prompt and Windows Terminal.
 - **Shortcut** includes Screenshot, Copy, Paste, Cut, Undo, Redo, Select all, Show desktop, Task view, Clipboard history and Close window.
@@ -85,7 +102,7 @@ Under **Custom**, choose **Own program, file or link…** to enter a target or *
 
 A `multi` button shows a step list under the action: each step has an action (or Wait), its fields, and buttons to move or remove it, with a counter for steps and waiting time.
 
-Nothing changes on disk until you save. After you save, the iPad shows the new buttons within about 5 seconds without a reload. A changed `port` needs a restart of Tapamori; the editor says so until you reload it.
+Nothing changes on disk until you save. After you save, the iPad shows the new buttons within about 5 seconds without a reload. A changed `port` needs a restart of Tapamori; Settings says so next to the port.
 
 Saving rewrites `tapamori.toml` **without its comments** and keeps the previous file as `tapamori.toml.bak`. If Windows cannot replace `.bak` (for example because it is open in another program), the previous file is kept as `tapamori.toml.bak.new` instead and the editor shows a warning. If the file changed on disk after the editor loaded it, for example by a hand edit, the editor refuses to save until you reload. Reloading drops your unsaved edits. A configuration can be at most 1 MB.
 
@@ -97,7 +114,7 @@ You can also place files in `images\` by hand and set `image = "name.png"` in th
 
 ### Editing tapamori.toml by hand
 
-Buttons live in `tapamori.toml` next to the EXE. Choose **Edit tapamori.toml** in the tray menu to use any text editor. After you save the file, the iPad shows the new buttons within about 5 seconds, without a reload or a restart. Only a change of `port` needs a restart.
+Buttons live in `tapamori.toml` next to the EXE. Choose **Edit tapamori.toml** in the tray menu or in the app's Settings to use any text editor. If the app has unsaved changes, save or discard them first: the app refuses to save over a file that changed on disk. After you save the file, the iPad shows the new buttons within about 5 seconds, without a reload or a restart. Only a change of `port` needs a restart.
 
 If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. If the file is already invalid at first start, Tapamori still starts, with an empty deck, and the error bar names the error. Unknown fields are rejected, so a typo is reported instead of ignored. Tapamori never changes your file by itself; only saving in the editor rewrites it.
 
@@ -188,11 +205,11 @@ Here the cells 2 and 3 of the first two rows stay empty.
 
 ## Design
 
-Choose **Matte** (the default), **Neon**, **iPad** or **Control Center** in the editor's **Design** menu. The editor previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
+Choose **Matte** (the default), **Neon**, **iPad** or **Control Center** in the app's Settings, under **Design**. The app previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
 
 You can also add `theme = "ipad"` at the top level of `tapamori.toml`, before any `[[page]]` or `[[button]]` tables. The accepted values are `matte`, `neon`, `ipad` and `control`. If you leave out `theme`, Tapamori uses Matte. The editor omits `theme` when it writes a Matte configuration.
 
-Each design has a dark and a light look. Choose it in the editor's **Mode** menu:
+Each design has a dark and a light look. Choose it in the app's Settings, under **Mode**:
 
 - **System** (the default) follows each device's own setting: the iPad follows iPadOS, and the editor follows Windows.
 - **Dark** or **Light** forces that look on every device.
@@ -384,7 +401,7 @@ action = "obs_mute"
 target = "Mic/Aux"
 ```
 
-**OBS** (version 28 or newer): start OBS once, then open **Integrations** in the editor and choose **Set up OBS**. Tapamori turns on OBS's WebSocket server with a password if needed and fills in `[obs]` for you. It changes OBS's settings only when you choose that button. If the server had to be turned on, restart OBS once. If OBS's server already runs without a password, Tapamori leaves OBS as it is and asks you to turn on authentication in OBS.
+**OBS** (version 28 or newer): start OBS once, then open the app's Settings and choose **Set up OBS** under Integrations. Tapamori turns on OBS's WebSocket server with a password if needed and fills in `[obs]` for you. It changes OBS's settings only when you choose that button. If the server had to be turned on, restart OBS once. If OBS's server already runs without a password, Tapamori leaves OBS as it is and asks you to turn on authentication in OBS.
 
 To set it up by hand instead: in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
 
@@ -400,7 +417,7 @@ OBS behaviours to know:
 - In studio mode, a scene button still switches the program scene directly. Use **Transition** to move the preview to program.
 - **Set up OBS** sets up OBS on this PC. It replaces an `[obs]` address that points to another PC, after asking. If you change OBS's password later, choose **Set up OBS** again.
 
-Changes to this section apply without restarting Tapamori. In the editor, open **Integrations** to set it. The stored password is never shown: the field stays empty, and leaving it empty keeps the old password.
+Changes to this section apply without restarting Tapamori. Set it in the app's Settings, under Integrations. The stored password is never shown: the field stays empty, and leaving it empty keeps the old password.
 
 ### Discord
 
@@ -486,7 +503,7 @@ The cover is sent only to paired devices, only as JPEG or PNG up to 2 MB.
 
 ## Devices
 
-In the editor, the **Devices** button lists every paired device: its name, when it was paired, and whether it is online now or when it was last seen. A new device is named after its kind, for example "iPad", "iPhone" or "Computer".
+The app's **Devices** section lists every paired device: its name, when it was paired, and whether it is online now or when it was last seen. A new device is named after its kind, for example "iPad", "iPhone" or "Computer".
 
 - **Rename** a device to tell them apart. Names are 1 to 32 characters.
 - **Unpair** removes a single device. It must enter the pairing code again, and an open deck on it drops to the code entry at once.
@@ -503,7 +520,7 @@ While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari 
 
 ## Updates
 
-Choose **Check for updates…** in the tray menu. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, it offers to open the download page in your browser. Tapamori never downloads or installs anything itself, and it never checks on its own: only when you click.
+Choose **Check for updates…** in the tray menu, or **Check for updates** in the app's Overview or Settings. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, the tray offers to open the download page in your browser, and the app shows a link to it. Tapamori never downloads or installs anything itself, and it never checks on its own: only when you click.
 
 The check is one HTTPS request to `api.github.com`. Release candidates are not offered; the check only looks at full releases. See Privacy.
 
@@ -537,7 +554,7 @@ With a `now_playing` or `player` button, every paired device sees the title, art
 
 The OBS password never leaves the PC, and the editor never shows it.
 
-Apart from the OBS address you set yourself, Tapamori's only outbound connection is the update request to `api.github.com`, and it is made only when you choose **Check for updates…**. GitHub sees your IP address and the Tapamori version, as with any web request. While that check runs, Windows automatic proxy detection (WPAD) may look up a proxy on your local network, as it does for other Windows programs.
+Apart from the OBS address you set yourself, Tapamori's only outbound connection is the update request to `api.github.com`, and it is made only when you choose **Check for updates…** in the tray or **Check for updates** in the app. GitHub sees your IP address and the Tapamori version, as with any web request. While that check runs, Windows automatic proxy detection (WPAD) may look up a proxy on your local network, as it does for other Windows programs.
 
 `tapamori.toml` holds no pairing secrets, but its `target`, `args` and `text` values may contain private paths or URLs, so check it before sharing. `tapamori-state.json` holds the pairing code and device keys. Never share it.
 
@@ -545,13 +562,13 @@ Apart from the OBS address you set yourself, Tapamori's only outbound connection
 
 What has been checked, in Chrome on a PC:
 
-- Lighthouse accessibility scores 100 on the pairing screen, the deck, the connect page and the editor.
+- Lighthouse accessibility scores 100 on the pairing screen, the deck and every section of the Tapamori app.
 - Text has a contrast of at least 4.5:1, and states and focus rings at least 3:1, measured from the colors.
 - Every key, page tab and editor control is at least 44 px tall.
 - A state is never shown by color alone: mute and OBS keys have a dot, toggles report pressed or not to screen readers, offline keys say "offline" in their name, and errors come with a message.
 - Tiles are read as images with their value, for example "CPU 14 percent". Messages are announced politely; live values are not announced on every change.
 - With "Reduce motion" turned on, the deck and editor show no animations. Without it, no animation is longer than 180 ms.
-- The editor works with the keyboard alone, including the step list and the Devices dialog, with a visible focus ring. At 200 % zoom its columns stack, so nothing is cut off.
+- The Tapamori app works with the keyboard alone, including the step list and the action menu, with a visible focus ring. At 200 % zoom its columns stack, so nothing is cut off.
 
 Screen reader use on the iPad is not tested yet.
 
