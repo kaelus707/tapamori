@@ -433,7 +433,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 }
 .cell { align-self: stretch; box-sizing: border-box; aspect-ratio: 1 / .92; border: 1.5px dashed var(--cell-line); border-radius: var(--radius); }
 .cell.is-taken { border-color: transparent; }
-.cell.is-free { cursor: pointer; } /* a click adds a key there */
+.cell.is-free { padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; } /* a click adds a key there */
 @media (hover: hover) { .cell.is-free:hover { border-color: var(--muted); background: var(--raise); } }
 .cell.is-target { border-style: solid; border-color: var(--accent-default); background: var(--accent-wash); }
 .cell.is-bad { border-style: solid; border-color: var(--err); background: color-mix(in srgb, var(--err) 16%, transparent); }
