@@ -230,7 +230,35 @@ var TapamoriPresets = (function () {
     }
   }
 
-  return { GROUPS: GROUPS, ACTION_NAMES: ACTION_NAMES, tiles: tiles, filterTiles: filterTiles, currentKey: currentKey, byId: byId, normKeys: normKeys, match: match, apply: apply, describe: describe };
+  // Named keys the PC side understands (keys.rs), by KeyboardEvent.key.
+  var NAMED = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'enter', Escape: 'esc', Tab: 'tab',
+    ' ': 'space', Backspace: 'backspace', Delete: 'delete', Insert: 'insert', Home: 'home', End: 'end',
+    PageUp: 'pageup', PageDown: 'pagedown', PrintScreen: 'printscreen' };
+  var MODIFIERS = ['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'OS'];
+
+  /** A recorded key press as keys text, like "ctrl+shift+m". null: only a modifier so far; '': a key the PC cannot press. */
+  function comboOf(e) {
+    if (MODIFIERS.indexOf(e.key) >= 0) return null;
+    var key = null, m;
+    // The letter as the layout types it (a German Z is "z"); the physical key when a modifier changed the character.
+    if (/^Numpad[0-9]$/.test(e.code || '')) return ''; // the PC side has no numpad keys; the top-row digit would be another key
+    if (/^[a-z0-9]$/i.test(e.key)) key = e.key.toLowerCase();
+    else if ((m = /^Key([A-Z])$/.exec(e.code || ''))) key = m[1].toLowerCase();
+    else if ((m = /^Digit([0-9])$/.exec(e.code || ''))) key = m[1];
+    else if ((m = /^F([0-9]{1,2})$/.exec(e.key)) && +m[1] >= 1 && +m[1] <= 24) key = 'f' + m[1];
+    else if (NAMED.hasOwnProperty(e.key)) key = NAMED[e.key];
+    else if (e.code === 'Space') key = 'space';
+    if (!key) return '';
+    var parts = [];
+    if (e.ctrlKey) parts.push('ctrl');
+    if (e.shiftKey) parts.push('shift');
+    if (e.altKey) parts.push('alt');
+    if (e.metaKey) parts.push('win');
+    parts.push(key);
+    return parts.join('+');
+  }
+
+  return { GROUPS: GROUPS, ACTION_NAMES: ACTION_NAMES, tiles: tiles, filterTiles: filterTiles, currentKey: currentKey, byId: byId, normKeys: normKeys, match: match, apply: apply, describe: describe, comboOf: comboOf };
 }());
 
 if (typeof module !== 'undefined') module.exports = TapamoriPresets;

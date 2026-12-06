@@ -433,6 +433,8 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 }
 .cell { align-self: stretch; box-sizing: border-box; aspect-ratio: 1 / .92; border: 1.5px dashed var(--cell-line); border-radius: var(--radius); }
 .cell.is-taken { border-color: transparent; }
+.cell.is-free { cursor: pointer; } /* a click adds a key there */
+@media (hover: hover) { .cell.is-free:hover { border-color: var(--muted); background: var(--raise); } }
 .cell.is-target { border-style: solid; border-color: var(--accent-default); background: var(--accent-wash); }
 .cell.is-bad { border-style: solid; border-color: var(--err); background: color-mix(in srgb, var(--err) 16%, transparent); }
 .btn.add#b-add { margin-top: 14px; }
@@ -597,6 +599,26 @@ kbd {
   pointer-events: none;
 }
 body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
+/* A page being dragged fades; a line shows the gap it will land in. */
+.page-list li { position: relative; }
+.page-list button { touch-action: none; }
+.page-list button.is-lifted { opacity: .35; }
+.page-list li.drop-before::after, .page-list li.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 8px; right: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent-default);
+  pointer-events: none;
+}
+.page-list li.drop-before::after { top: -1px; }
+.page-list li.drop-after::after { bottom: -1px; }
+/* Keys field: the text and its Record button share a row. */
+.rec-row { display: flex; gap: 8px; }
+.rec-row input { flex: 1; min-width: 0; }
+.btn.rec { flex: none; }
+.btn.rec[aria-pressed="true"] { border-color: var(--accent-default); background: var(--accent-wash); color: var(--text); }
 .page-list button.is-drop { background: var(--accent-wash); color: var(--text); }
 .page-list button.is-drop::before {
   content: "";

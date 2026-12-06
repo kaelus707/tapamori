@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { GROUPS, ACTION_NAMES, tiles, filterTiles, currentKey, byId, normKeys, match, apply, describe } = require('./presets.js');
+const { GROUPS, ACTION_NAMES, tiles, filterTiles, currentKey, byId, normKeys, match, apply, describe, comboOf } = require('./presets.js');
 
 test('catalog matches spec', () => {
   assert.deepEqual(GROUPS.map(({ name, presets }) => [name, presets.length]), [
@@ -223,4 +223,22 @@ test('current_key_prefers_preset', () => {
   assert.equal(currentKey({ action: 'lock' }), 'lock-pc');
   assert.equal(currentKey({ action: 'stat', stat: 'cpu' }), 'action:stat');
   assert.equal(currentKey({ action: 'hotkey', keys: 'ctrl+alt+q' }), 'action:hotkey');
+});
+
+test('a recorded key press becomes keys text the PC understands', () => {
+  const ev = (key, code, mods = {}) => Object.assign({ key, code, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, mods);
+  assert.equal(comboOf(ev('M', 'KeyM', { ctrlKey: true, shiftKey: true })), 'ctrl+shift+m');
+  assert.equal(comboOf(ev('z', 'KeyY', { ctrlKey: true })), 'ctrl+z'); // German layout: the key labelled Z
+  assert.equal(comboOf(ev('!', 'Digit1', { shiftKey: true })), 'shift+1');
+  assert.equal(comboOf(ev('@', 'KeyQ', { ctrlKey: true, altKey: true })), 'ctrl+alt+q'); // AltGr changed the character
+  assert.equal(comboOf(ev('F13', 'F13')), 'f13');
+  assert.equal(comboOf(ev('F4', 'F4', { altKey: true })), 'alt+f4');
+  assert.equal(comboOf(ev('Escape', 'Escape', { ctrlKey: true, shiftKey: true })), 'ctrl+shift+esc');
+  assert.equal(comboOf(ev(' ', 'Space', { ctrlKey: true })), 'ctrl+space');
+  assert.equal(comboOf(ev('ArrowLeft', 'ArrowLeft', { metaKey: true })), 'win+left');
+  assert.equal(comboOf(ev('Control', 'ControlLeft', { ctrlKey: true })), null);
+  assert.equal(comboOf(ev('Shift', 'ShiftLeft', { shiftKey: true })), null);
+  assert.equal(comboOf(ev(';', 'Semicolon')), '');
+  assert.equal(comboOf(ev('1', 'Numpad1')), '');
+  assert.equal(comboOf(ev('F25', 'F25')), '');
 });
