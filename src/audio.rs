@@ -270,6 +270,9 @@ pub struct LiveState {
     pub media: Option<Media>,
     #[serde(skip)]
     pub stats: Stats,
+    /// Muted, unmuted, or no Discord session; sent only to a deck with a `discord_sound` key.
+    #[serde(skip)]
+    pub discord_sound: Option<bool>,
 }
 
 #[derive(Default)]
@@ -278,6 +281,7 @@ pub struct Wants {
     pub cpu: AtomicBool,
     pub ram: AtomicBool,
     pub clock: AtomicBool,
+    pub discord: AtomicBool,
 }
 
 impl Wants {
@@ -824,7 +828,7 @@ fn run_media_worker(
     }
 }
 
-fn file_time_ticks(time: FILETIME) -> u64 {
+pub(crate) fn file_time_ticks(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
@@ -841,7 +845,7 @@ pub fn foreground_exe() -> Option<String> {
     exe_of_pid(pid)
 }
 
-fn exe_of_pid(pid: u32) -> Option<String> {
+pub(crate) fn exe_of_pid(pid: u32) -> Option<String> {
     if pid == 0 || pid == process::id() {
         return None;
     }
@@ -886,23 +890,35 @@ pub fn set_volume(level: u8) -> Result<(), String> {
         return Err("Volume must be between 0 and 100".into());
     }
 
+    with_com(|| {
+        default_endpoint()
+            .and_then(|endpoint| unsafe {
+                endpoint.SetMasterVolumeLevelScalar(f32::from(level) / 100.0, ptr::null())
+            })
+            .map_err(|error| format!("could not set volume: {error}"))
+    })
+}
+
+/// Runs `f` with COM initialized on this thread, balancing what this call added.
+pub(crate) fn with_com<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     if com != RPC_E_CHANGED_MODE {
         com.ok()
             .map_err(|error| format!("could not initialize COM for audio: {error}"))?;
     }
-
-    let result = default_endpoint().and_then(|endpoint| unsafe {
-        endpoint.SetMasterVolumeLevelScalar(f32::from(level) / 100.0, ptr::null())
-    });
+    let result = f();
     // Both S_OK and S_FALSE need a matching CoUninitialize.
     if com.is_ok() {
         unsafe { CoUninitialize() };
     }
-    result.map_err(|error| format!("could not set volume: {error}"))
+    result
 }
 
-pub fn spawn_poller(tx: watch::Sender<LiveState>, wants: Arc<Wants>) -> thread::JoinHandle<()> {
+pub fn spawn_poller(
+    tx: watch::Sender<LiveState>,
+    wants: Arc<Wants>,
+    discord: Arc<dyn crate::discord::DiscordAudio>,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let apartment = MediaApartment::initialize();
         let mut playback_manager = None;
@@ -919,6 +935,9 @@ pub fn spawn_poller(tx: watch::Sender<LiveState>, wants: Arc<Wants>) -> thread::
             next.foreground = foreground_exe();
             // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
+            if wants.discord.load(Ordering::Relaxed) {
+                next.discord_sound = discord.muted();
+            }
             // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
             tx.send_if_modified(|current| {
                 let changed = *current != next;
@@ -947,12 +966,17 @@ impl Drop for MediaApartment {
 }
 
 fn default_endpoint() -> WindowsResult<IAudioEndpointVolume> {
+    default_render()
+}
+
+/// An interface of the default render device; COM must be initialized.
+pub(crate) fn default_render<T: windows::core::Interface>() -> WindowsResult<T> {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         enumerator
             .GetDefaultAudioEndpoint(eRender, eMultimedia)?
-            .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+            .Activate::<T>(CLSCTX_ALL, None)
     }
 }
 

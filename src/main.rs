@@ -7,6 +7,7 @@ mod actions;
 mod audio;
 mod autostart;
 mod config;
+mod discord;
 mod images;
 mod keys;
 mod lan;
@@ -155,7 +156,8 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     // The poller stops when no receiver is left, so main keeps one for its whole run.
     let (live_tx, _live_keepalive) = tokio::sync::watch::channel(audio::LiveState::default());
     let wants = Arc::new(audio::Wants::default());
-    audio::spawn_poller(live_tx.clone(), wants.clone());
+    let discord: Arc<dyn discord::DiscordAudio> = Arc::new(discord::WasapiDiscord);
+    audio::spawn_poller(live_tx.clone(), wants.clone(), discord.clone());
     // Scoped: the guard borrows the runtime, which `shutdown_background` consumes at the end.
     let obs = {
         let _rt = runtime.enter();
@@ -176,6 +178,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         obs,
         macro_lock: Default::default(),
         wants,
+        discord,
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
 

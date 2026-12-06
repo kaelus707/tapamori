@@ -39,6 +39,7 @@ test("the editor's categories match the server's", () => {
     }
   }
   assert.equal(server.play_pause, 'media');
+  assert.equal(server.discord_sound, 'media');
   assert.equal(server.adguard_protection, undefined);
   const table = between(read('editor.js'), 'const CAT = {', '"system");\n');
   const catOf = new Function(table + '\nreturn catOf;')();

@@ -56,6 +56,7 @@ pub const SYMBOLS: &[&str] = &[
     "repeat",
     "repeat-once",
     "music-double-note",
+    "headset-warning",
 ];
 
 pub fn is_symbol(name: &str) -> bool {

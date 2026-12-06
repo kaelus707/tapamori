@@ -82,6 +82,15 @@ pub enum Action {
     ObsTransition,
     ObsRecordPause,
     ObsScreenshot,
+    /// Discord's Toggle Mute and Toggle Deafen keybinds, pressed like a hotkey.
+    DiscordMute {
+        keys: Vec<u16>,
+    },
+    DiscordDeafen {
+        keys: Vec<u16>,
+    },
+    /// The Windows mute of Discord's voice audio session.
+    DiscordSound,
     /// Typed on the PC like a keyboard.
     Text {
         text: String,
@@ -127,6 +136,23 @@ impl Action {
 pub enum Step {
     Wait(std::time::Duration),
     Run(Action),
+}
+
+/// Discord's default keybinds; `keys` is optional for these two actions.
+pub fn discord_default_keys(action: &str) -> Option<&'static str> {
+    match action {
+        "discord_mute" => Some("Ctrl+Shift+M"),
+        "discord_deafen" => Some("Ctrl+Shift+D"),
+        _ => None,
+    }
+}
+
+/// Clears `keys` that equal the action's default, so the file stays as short as the editor shows it.
+fn drop_default_keys(action: Option<&str>, keys: &mut Option<String>) {
+    let default = action.and_then(discord_default_keys);
+    if default.is_some_and(|d| keys.as_deref().is_some_and(|k| parse_keys(k) == parse_keys(d))) {
+        *keys = None;
+    }
 }
 
 pub const MAX_TEXT_CHARS: usize = 500;
@@ -290,6 +316,11 @@ impl Deck {
             Action::ObsScene { scene } => Some(scene),
             _ => None,
         })
+    }
+
+    /// True if any button (not a macro step) is `discord_sound`.
+    pub fn shows_discord_sound(&self) -> bool {
+        self.buttons().any(|b| b.action == Action::DiscordSound)
     }
 
     /// True if any button is `now_playing` or `player`.
@@ -863,6 +894,18 @@ fn parse_action(
                 keys: parse_keys(k.get_ref()).map_err(|m| err(k.span(), m))?,
             }
         }
+        name @ ("discord_mute" | "discord_deafen") => {
+            let keys = match &b.keys {
+                Some(k) => parse_keys(k.get_ref()).map_err(|m| err(k.span(), m))?,
+                None => parse_keys(discord_default_keys(name).unwrap()).expect("default keys parse"),
+            };
+            if name == "discord_mute" {
+                Action::DiscordMute { keys }
+            } else {
+                Action::DiscordDeafen { keys }
+            }
+        }
+        "discord_sound" => Action::DiscordSound,
         "volume_up" => Action::VolumeUp,
         "volume_down" => Action::VolumeDown,
         "mute" => Action::Mute,
@@ -1226,6 +1269,10 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
                             && button.layout.as_deref() == Some(PlayerLayout::Compact.as_str())
                         {
                             button.layout = None;
+                        }
+                        drop_default_keys(Some(&button.action), &mut button.keys);
+                        for step in button.steps.iter_mut().flatten() {
+                            drop_default_keys(step.action.as_deref(), &mut step.keys);
                         }
                         button
                     })
@@ -2463,6 +2510,51 @@ action = \"adguard_protection\"
             assert_eq!(b.action, action);
             assert!(!b.repeat);
         }
+    }
+
+    #[test]
+    fn discord_actions_parse_with_default_or_own_keys() {
+        let d = parse(
+            "[[button]]\nlabel='m'\naction='discord_mute'\n\
+             [[button]]\nlabel='d'\naction='discord_deafen'\nkeys='ctrl+alt+d'\n\
+             [[button]]\nlabel='s'\naction='discord_sound'\n\
+             [[button]]\nlabel='x'\naction='multi'\n\
+             steps=[{action='discord_mute'},{action='discord_deafen'},{action='discord_sound'}]\n",
+        )
+        .unwrap();
+        let k = |s: &str| parse_keys(s).unwrap();
+        assert_eq!(d.button(0).unwrap().action, Action::DiscordMute { keys: k("ctrl+shift+m") });
+        assert_eq!(d.button(1).unwrap().action, Action::DiscordDeafen { keys: k("ctrl+alt+d") });
+        assert_eq!(d.button(2).unwrap().action, Action::DiscordSound);
+        assert_eq!(
+            d.button(3).unwrap().action,
+            Action::Multi {
+                steps: vec![
+                    Step::Run(Action::DiscordMute { keys: k("ctrl+shift+m") }),
+                    Step::Run(Action::DiscordDeafen { keys: k("ctrl+shift+d") }),
+                    Step::Run(Action::DiscordSound),
+                ]
+            }
+        );
+        assert!(d.shows_discord_sound());
+        assert!(!parse("[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_sound'}]\n").unwrap().shows_discord_sound());
+        let e = parse("[[button]]\nlabel='m'\naction='discord_mute'\nkeys='ctrl+banana'\n").unwrap_err();
+        assert!(e.starts_with("line 4: ") && e.contains("banana"), "{e}");
+        let e = parse("[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_deafen', keys='nope'}]\n").unwrap_err();
+        assert!(e.starts_with("line 4: step 1: ") && e.contains("nope"), "{e}");
+    }
+
+    #[test]
+    fn to_toml_omits_default_discord_keys() {
+        let src = "[[button]]\nlabel='m'\naction='discord_mute'\nkeys='Ctrl+Shift+M'\n\
+                   [[button]]\nlabel='d'\naction='discord_deafen'\nkeys='ctrl + SHIFT + d'\n\
+                   [[button]]\nlabel='o'\naction='discord_mute'\nkeys='ctrl+alt+m'\n\
+                   [[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_deafen', keys='Ctrl+Shift+D'}]\n\
+                   [[button]]\nlabel='h'\naction='hotkey'\nkeys='Ctrl+Shift+M'\n";
+        let t = to_toml(&parse_edit(src).unwrap()).unwrap();
+        assert_eq!(t.matches("keys = ").count(), 2, "{t}");
+        assert!(t.contains("keys = \"ctrl+alt+m\"") && t.contains("keys = \"Ctrl+Shift+M\""), "{t}");
+        assert_eq!(parse(&t).unwrap().pages, parse(src).unwrap().pages);
     }
 
     #[test]

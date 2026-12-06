@@ -14,7 +14,10 @@ const ACTIONS = {
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
   obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [],
   now_playing: [], stat: ["stat"], player: [],
+  discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [],
 };
+// Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
+const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+M", discord_deafen: "Ctrl+Shift+D" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
 const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "text", "url", "multi", "now_playing", "stat", "player"];
 // What `target` means per action: the field's name and its example.
@@ -25,11 +28,15 @@ const TARGET_FIELD = {
   obs_mute: ["Audio source", "Audio source name in OBS"],
 };
 // Steps have no presets, so "Own …" would read oddly there.
-const STEP_NAMES = { launch: "Launch a program, file or URL", hotkey: "Hotkey" };
-const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute"];
+const STEP_NAMES = {
+  launch: "Launch a program, file or URL", hotkey: "Hotkey",
+  discord_mute: "Discord: mute", discord_deafen: "Discord: deafen", discord_sound: "Discord: sound",
+};
+const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "discord_mute", "discord_deafen", "discord_sound"];
 // ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
+  discord_mute: "media", discord_deafen: "media", discord_sound: "media",
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
 const catOf = (a) => CAT[a] || (a.startsWith("obs_") ? "plugin" : "system");
@@ -842,13 +849,14 @@ function renderForm() {
   $("f-action").value = preset ? "preset:" + preset : k.action;
   $("f-does").textContent = TapamoriPresets.describe(k);
   // A preset hides what it fills in; "Own …" shows the fields as before.
-  const fields = preset ? [] : ACTIONS[k.action] || [];
+  const fields = preset && !DISCORD_KEYS[k.action] ? [] : ACTIONS[k.action] || [];
   document.querySelectorAll("#form [data-field]").forEach((row) => { row.hidden = !fields.includes(row.dataset.field); });
   const [targetName, targetHint] = TARGET_FIELD[k.action] || TARGET_FIELD.launch;
   $("f-target-name").textContent = targetName;
   $("f-target").placeholder = targetHint;
   setVal($("f-target"), k.target || "");
   setVal($("f-args"), k.args || "");
+  $("f-keys").placeholder = DISCORD_KEYS[k.action] || "ctrl+shift+m";
   setVal($("f-keys"), k.keys || "");
   $("f-stat").value = k.stat || "";
   setVal($("f-text"), k.text || "");
@@ -989,7 +997,7 @@ function stepRow(k, s, i) {
     field(name, textInput("target", hint));
   }
   if (fields.includes("args")) field("Arguments", textInput("args"));
-  if (fields.includes("keys")) field("Keys", textInput("keys", "ctrl+shift+m"));
+  if (fields.includes("keys")) field("Keys", textInput("keys", DISCORD_KEYS[a] || "ctrl+shift+m"));
   if (fields.includes("text")) {
     const ta = document.createElement("textarea");
     ta.rows = 3;

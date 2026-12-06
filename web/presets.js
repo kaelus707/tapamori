@@ -37,6 +37,11 @@ var TapamoriPresets = (function () {
       { id: 'player-compact', name: 'Player (compact)', action: 'player', symbol: 'music-double-note' },
       { id: 'player-cover', name: 'Player (cover)', action: 'player', layout: 'cover', symbol: 'music-double-note' }
     ] },
+    { name: 'Discord', presets: [
+      { id: 'discord-mute', name: 'Mute', action: 'discord_mute', symbol: 'microphone-mute' },
+      { id: 'discord-deafen', name: 'Deafen', action: 'discord_deafen', symbol: 'headset-warning' },
+      { id: 'discord-sound', name: 'Discord sound', action: 'discord_sound', symbol: 'sound-off' }
+    ] },
     { name: 'System', presets: [
       { id: 'lock-pc', name: 'Lock PC', action: 'lock', symbol: 'lock' }
     ] }
@@ -153,6 +158,9 @@ var TapamoriPresets = (function () {
       case 'volume': return 'Shows a volume slider';
       case 'lock': return 'Locks the PC';
       case 'player': return 'Shows what the PC plays and controls it';
+      case 'discord_mute': return 'Mutes or unmutes your microphone in Discord';
+      case 'discord_deafen': return 'Deafens or undeafens you in Discord';
+      case 'discord_sound': return 'Mutes or unmutes Discord on the PC';
       default: return '';
     }
   }
