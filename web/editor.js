@@ -87,6 +87,17 @@ let obsFor = null; // [key, action] whose OBS names the form asked for, so typin
 let stash = {};
 let edits = 0; // counts changes, so an edit made while a save is in flight stays unsaved
 let drag = null; // pointer drag of a preview key, see wireDrag
+let pageDrag = null; // pointer drag of a page in the list, see renderPages
+// Undo: the draft as it was before each change. Typing into one field counts as one step until it pauses for a second.
+const UNDO_MAX = 100;
+let undos = [], redos = [], undoBase = null, lastSrc = null, lastAt = 0, nativeUndo = false;
+let savedJson = ""; // the draft as the file holds it (last load or save), so undoing back to it is not an unsaved change
+// Pages and keys keep an id across undo copies, so the upload target and the shown page survive a restore.
+let uid = new WeakMap(), nextUid = 0;
+const idOf = (o) => { if (!uid.has(o)) uid.set(o, ++nextUid); return uid.get(o); };
+let clip = null; // { k, link }: a key copied with Ctrl+C and the page its page key opens, pasted with Ctrl+V on any page
+let rec = null; // { b, input }: the Record button that waits for a key press
+let recEat = false; // the recorded key is still held: its repeats must not run as editor commands
 const thumbs = new Map(); // lowercased image name -> Promise<blob URL | null>
 
 const $ = (id) => document.getElementById(id);
@@ -226,6 +237,7 @@ async function load() {
     linkOf = new WeakMap();
     freshLabel = new WeakSet();
     stash = {};
+    clip = null;
     // The server rejects duplicate page names, so each loaded target names exactly one page.
     cfg.pages.forEach((pg) => pg.buttons.forEach((k) => {
       if (k.action === "page" && k.target) linkOf.set(k, cfg.pages.find((t) => sameName(t.name, k.target)));
@@ -236,6 +248,8 @@ async function load() {
     if (!cfg.pages[sel.p]) sel = { p: 0, b: -1 };
     if (!page().buttons[sel.b]) sel.b = -1;
     showBar("");
+    savedJson = JSON.stringify(cfg);
+    resetUndo();
   } else {
     // 422: the hand-edited file is broken. Without a config there is nothing to save.
     cfg = null;
@@ -338,7 +352,7 @@ async function save() {
     showBar(found.msg, "error");
     checkShown = true;
     if (found.dialog) return openIntegrations(found.msg);
-    showView("buttons");
+    showView("buttons", true);
     sel = { p: found.p, b: found.b };
     render();
     if (found.step !== undefined) focusStep(found.step);
@@ -353,6 +367,7 @@ async function save() {
   const sent = edits;
   const secrets = sentSecrets();
   const sentKeys = cfg.pages.flatMap((pg) => pg.buttons); // the keys this PUT carries
+  const sentJson = JSON.stringify(cfg);
   const { status, data } = await api("PUT", "/api/editor/config", { rev, config: cfg });
   saving = false;
   if (status === 200) {
@@ -360,6 +375,8 @@ async function save() {
     sentKeys.forEach((k) => freshLabel.delete(k)); // a saved "New button" is the user's label now
     dirty = edits !== sent;
     settleSecrets(secrets);
+    savedJson = settledJson(sentJson, secrets);
+    undoBase = snap(); // the settled password intents are the draft now
     // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
     showBar(data.warning || "", "error");
     if (data.restart) $("restart").hidden = false; // only a page reload hides it
@@ -374,9 +391,105 @@ async function discard() {
   load();
 }
 
+/** The draft with what is kept beside it, as one deep copy: page keys still point at their pages inside it. */
+function snap() {
+  const links = [], fresh = [], ids = [];
+  cfg.pages.forEach((pg) => {
+    ids.push([pg, idOf(pg)]);
+    pg.buttons.forEach((k) => {
+      ids.push([k, idOf(k)]);
+      if (linkOf.has(k)) links.push([k, linkOf.get(k)]);
+      if (freshLabel.has(k)) fresh.push(k);
+    });
+  });
+  const c = structuredClone({ cfg, links, fresh, ids, stash, sel });
+  // Passwords are write-only and never history: a restore takes them from the form as it is then.
+  for (const [key] of SECTIONS) [c.cfg[key], c.stash[key]].forEach((sec) => { if (sec) { sec.password = null; sec.clear_password = false; } });
+  return c;
+}
+
+function resetUndo() {
+  undos = [];
+  redos = [];
+  undoBase = cfg ? snap() : null;
+  lastSrc = null;
+}
+
+/** The ids of the page and key a copy shows. */
+function selIds(c) {
+  const ids = new Map(c.ids), pg = c.cfg.pages[c.sel.p], k = pg && c.sel.b >= 0 ? pg.buttons[c.sel.b] : null;
+  return { p: pg ? ids.get(pg) : 0, b: k ? ids.get(k) : 0 };
+}
+
+/** Ctrl+Z (from undos) and Ctrl+Y (from redos): the draft goes back to that copy, and the one left goes on the other stack.
+ *  Either way the page and key shown are where the change undone or redone was made: a copy's sel is the one after its change.
+ *  Passwords are not history: they are write-only, so the restored draft keeps the ones the form holds now. */
+function restore(from, to) {
+  if (!cfg || !from.length) return;
+  const leaving = undoBase, secrets = {};
+  for (const [key] of SECTIONS) {
+    // No section now, not even switched off: the last save wrote none, so no password is stored either.
+    const live = cfg[key] || stash[key] || { password: null, clear_password: false, password_set: false };
+    secrets[key] = { password: live.password, clear_password: live.clear_password, password_set: live.password_set };
+  }
+  to.push(leaving);
+  undoBase = from.pop();
+  const s = structuredClone(undoBase); // the stack keeps its copy untouched, for the way back
+  const want = selIds(from === undos ? leaving : undoBase);
+  cfg = s.cfg;
+  linkOf = new WeakMap(s.links);
+  freshLabel = new WeakSet(s.fresh);
+  uid = new WeakMap(s.ids);
+  stash = s.stash;
+  for (const [key] of SECTIONS) {
+    [cfg[key], stash[key]].forEach((sec) => { if (sec && secrets[key]) Object.assign(sec, secrets[key]); });
+  }
+  const p = cfg.pages.findIndex((pg) => idOf(pg) === want.p);
+  sel = { p: p < 0 ? Math.min(s.sel.p, cfg.pages.length - 1) : p, b: -1 };
+  sel.b = page().buttons.findIndex((k) => idOf(k) === want.b);
+  formOf = null;
+  obsFor = null;
+  lastSrc = null;
+  undoBase = snap(); // with the kept passwords and the shown page
+  if ([DRAFT_MSG, KIND_MSG, FIT_MSG, ROWS_MSG].includes($("bar-msg").textContent)) showBar("");
+  touch(JSON.stringify(cfg) !== savedJson);
+}
+const undo = () => restore(undos, redos);
+const redo = () => restore(redos, undos);
+
+/** The image file is gone: no undo or redo may bring back a key that shows it. */
+function forgetImage(name) {
+  const lower = name.toLowerCase();
+  const drop = (k) => { if (k.image && k.image.toLowerCase() === lower) k.image = null; };
+  for (const c of [...undos, ...redos, undoBase]) if (c) c.cfg.pages.forEach((pg) => pg.buttons.forEach(drop));
+  if (clip) drop(clip.k);
+}
+
 function changed() {
+  if (undoBase) {
+    const a = document.activeElement, now = Date.now();
+    // Typing groups per field and per key or page: the form's fields serve whichever key is chosen.
+    const src = a && a.matches("input, textarea") ? idOf(a) + ":" + idOf(page()) + ":" + (button() ? idOf(button()) : 0) : null;
+    // The browser's own undo in a field (Ctrl+Z while typing) joins the typing it undoes instead of becoming a new step.
+    const native = nativeUndo && !!src;
+    if (!native && !(src && src === lastSrc && now - lastAt < 1000)) {
+      undos.push(undoBase);
+      if (undos.length > UNDO_MAX) undos.shift();
+    }
+    redos = [];
+    lastSrc = src;
+    lastAt = now;
+    undoBase = snap();
+    // Undone all the way back to the step before the typing: that step is the draft now.
+    if (native && undos.length && JSON.stringify(undos[undos.length - 1].cfg) === JSON.stringify(undoBase.cfg)) undos.pop();
+  }
+  touch();
+}
+
+/** dirtyNow: false when the draft is what the file holds (an undo back to it). */
+function touch(dirtyNow = true) {
   edits++;
-  dirty = true;
+  dirty = dirtyNow;
   if (checkShown) {
     const f = check(cfg);
     if (f) { showBar(f.msg, "error"); checkShown = true; } else showBar("");
@@ -400,6 +513,19 @@ function render() {
 function sentSecrets() {
   return SECTIONS.filter(([key]) => cfg[key])
     .map(([key, id]) => ({ key, id, s: cfg[key], password: cfg[key].password, clear: cfg[key].clear_password }));
+}
+
+/** The sent draft as the file now holds it: its password intents settled, as settleSecrets does to the live one. */
+function settledJson(json, sent) {
+  const c = JSON.parse(json);
+  for (const { key, password, clear } of sent) {
+    const sec = c[key];
+    if (!sec) continue;
+    sec.password_set = clear ? false : (password ? true : sec.password_set);
+    sec.password = null;
+    sec.clear_password = false;
+  }
+  return JSON.stringify(c);
 }
 
 /** After a 200: the file now holds what was sent, so the fields show it as set, never the text.
@@ -438,7 +564,7 @@ function renderIntegrations() {
 
 /** A save refused for an Integrations finding shows it in Settings, at the field. */
 function openIntegrations(msg) {
-  showView("settings");
+  showView("settings", true);
   $("int-msg").textContent = msg;
   $("obs-url").focus();
 }
@@ -643,9 +769,11 @@ function deviceRow(first, now) {
 }
 
 /** The shell: one section shows; the query names it and the draft stays, whatever is shown. */
-function showView(v) {
+/** push: a new history entry, so Back returns to the view before; otherwise the current entry is replaced. */
+function showView(v, push) {
+  if (push && v === view) push = false;
   view = v;
-  history.replaceState(null, "", "?view=" + v + location.hash);
+  history[push ? "pushState" : "replaceState"](null, "", "?view=" + v + location.hash);
   document.querySelectorAll(".views > .view").forEach((s) => { s.hidden = s.dataset.view !== v; });
   document.querySelectorAll(".nav a").forEach((a) => {
     if (a.dataset.view === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
@@ -773,8 +901,13 @@ function wireShell() {
     if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     const fromNav = !!a.closest(".nav");
-    showView(a.dataset.view);
+    showView(a.dataset.view, true);
     if (!fromNav) $("view-h").focus(); // the link that was clicked is hidden now
+  });
+  // Back and Forward walk the views; the draft stays, as with any view switch.
+  window.addEventListener("popstate", () => {
+    const v = new URLSearchParams(location.search).get("view");
+    if (Object.hasOwn(VIEWS, v)) showView(v);
   });
   document.addEventListener("visibilitychange", () => {
     poll();
@@ -820,6 +953,7 @@ function paintBar() {
 
 function renderPages() {
   const list = $("page-list");
+  if (pageDrag) { if (pageDrag.on) endPageDrag(false); else pageDrag = null; } // its row is about to be replaced
   const refocus = list.contains(document.activeElement); // rebuilding must not drop keyboard focus
   list.textContent = "";
   $("page-add").disabled = !cfg || cfg.pages.length >= MAX_PAGES;
@@ -839,7 +973,7 @@ function renderPages() {
     count.textContent = String(pg.buttons.length);
     count.setAttribute("aria-label", pg.buttons.length + " buttons");
     b.append(name, count);
-    b.onclick = () => { sel = { p: i, b: -1 }; render(); };
+    b.onclick = () => { if (b.isConnected) { sel = { p: i, b: -1 }; render(); } }; // a drop may have replaced it
     li.append(b);
     list.append(li);
   });
@@ -884,10 +1018,21 @@ function renderGrid() {
   const rows = Math.max(1, TapamoriGrid.rows(cells)) + 1;
   for (let r = 1; r <= rows; r++) {
     for (let c = 1; c <= cols; c++) {
-      const d = document.createElement("div");
-      d.className = taken.has(r + "," + c) ? "cell is-taken" : "cell";
+      const free = !taken.has(r + "," + c);
+      // A free cell is a button: a click or Enter adds a key there. One free cell is in the tab order; arrows move between them.
+      const d = document.createElement(free ? "button" : "div");
       d.style.gridArea = r + " / " + c;
-      d.setAttribute("aria-hidden", "true");
+      if (free) {
+        d.type = "button";
+        d.className = "cell is-free";
+        d.dataset.row = r;
+        d.dataset.col = c;
+        d.tabIndex = grid.querySelector(".cell.is-free") ? -1 : 0;
+        d.setAttribute("aria-label", "Add a button in row " + r + ", column " + c);
+      } else {
+        d.className = "cell is-taken";
+        d.setAttribute("aria-hidden", "true");
+      }
       grid.append(d);
     }
   }
@@ -961,7 +1106,7 @@ function settle(pg, k) {
 
 const FIT_MSG = "That size does not fit here";
 const KIND_MSG = "That change does not fit this page. Make room for the key first.";
-const DRAFT_MSG = "The keys on this page do not fit together yet. Undo the last change, or Discard.";
+const DRAFT_MSG = "The keys on this page do not fit together yet. Press Ctrl+Z to undo the last change, or Discard.";
 const ROWS_MSG = "Keys can only be placed in rows 1 to 100";
 
 /** The cells of the page exactly as the deck will lay them out, or null when the draft is one the server would refuse. */
@@ -1072,6 +1217,42 @@ function selectKey(i) {
     if (j === i) el.append(resizeHandle());
   });
   renderForm();
+}
+
+/** A new key at the end of the page: in the free cell at row/col when given (then the action menu opens), else the first free one. */
+function addKey(row, col) {
+  const pg = page(), k = { label: "New button", action: "launch" }, cells = row ? exactCells(pg) : null;
+  if (row && !cells) return showBar(DRAFT_MSG, "error");
+  freshLabel.add(k);
+  if (row) {
+    const next = pg.buttons.map(specOf);
+    TapamoriGrid.pin(next, cells);
+    next.push({ kind: "key", row, col });
+    if (!TapamoriGrid.place(colsOf(pg), next)) return showBar(ROWS_MSG, "error");
+    TapamoriGrid.pin(pg.buttons, cells); // as a drag does: the other keys stay where they are shown
+    Object.assign(k, { row, col });
+    pg.buttons.push(k);
+  } else {
+    pg.buttons.push(k);
+    settle(pg, k);
+  }
+  sel.b = pg.buttons.length - 1;
+  changed();
+  if (row) openActionMenu();
+}
+
+/** Ctrl+V: a copy of the copied key at the end of this page, in its first free cell. */
+function pasteKey() {
+  const pg = page(), k = structuredClone(clip.k);
+  delete k.row; delete k.col; delete k.cell; // the copied page's cell means nothing here
+  // The page it opens, by id, so a rename since the copy (and an undo in between) is followed; a page key copied
+  // before its link was known falls back to the name.
+  const target = (clip.link && cfg.pages.find((t) => idOf(t) === clip.link)) || (k.action === "page" && k.target && !clip.link ? cfg.pages.find((t) => sameName(t.name, k.target)) : null);
+  if (target) { linkOf.set(k, target); k.target = target.name.trim(); }
+  pg.buttons.push(k);
+  settle(pg, k);
+  sel.b = pg.buttons.length - 1;
+  changed();
 }
 
 /** Moves a key to the end of another page, into its first free cell. */
@@ -1359,7 +1540,11 @@ function stepRow(k, s, i) {
   }
   if (fields.includes("args")) field("Arguments", textInput("args"));
   if (fields.includes("keys")) {
-    field("Keys", textInput("keys", DISCORD_KEYS[a] || "ctrl+shift+m"));
+    const inp = textInput("keys", DISCORD_KEYS[a] || "ctrl+shift+m"), row = document.createElement("span");
+    inp.setAttribute("aria-label", "Keys"); // the label also holds the Record button, whose text must not join the name
+    row.className = "rec-row";
+    row.append(inp, recordButton(inp));
+    field("Keys", row);
     if (DISCORD_KEYS[a]) li.append(discordKeysHint());
   }
   if (fields.includes("text")) {
@@ -1417,14 +1602,15 @@ async function deleteButton() {
 
 async function uploadImage(file) {
   if (file.size > MAX_IMAGE) return showBar(IMAGE_TOO_BIG, "error");
-  const k = button();
+  const k = button(), id = k && idOf(k);
   const name = file.name.normalize("NFKD").replace(/[^\x20-\x7e]/g, "");
   const { status, data } = await api("POST", "/api/editor/image", null, file, { "X-File-Name": name });
   if (status === 413) return showBar((data && data.error) || IMAGE_TOO_BIG, "error");
   if (status !== 200 || !data || typeof data.name !== "string") return errorBar(status, data, false);
   showBar("");
-  // The button that started the upload, even if another one is selected now, while it is still in the draft.
-  if (k && cfg && cfg.pages.some((pg) => pg.buttons.includes(k))) { k.image = data.name; changed(); }
+  // The button that started the upload, even if another one is selected now or an undo copied it, while it is still in the draft.
+  const target = id && cfg && cfg.pages.flatMap((pg) => pg.buttons).find((b) => idOf(b) === id);
+  if (target) { target.image = data.name; changed(); }
 }
 
 /** The image picker: one tile per file in images\. */
@@ -1474,6 +1660,7 @@ async function openPicker() {
       if (!(await ask('Delete "' + name + '" from the images folder?', "Delete"))) return;
       const r = await api("DELETE", "/api/editor/image/" + encodeURIComponent(name));
       if (r.status === 204 || r.status === 404) { // 404: already gone
+        forgetImage(name);
         dropThumb(name);
         li.remove();
         $("tiles-empty").hidden = tiles.children.length > 0;
@@ -1671,7 +1858,23 @@ function wireDrag() {
     if (clamp) return { row: Math.max(row, 1), col: Math.max(col, 1) };
     return col && row && x <= last.right && y <= last.bottom ? { row, col } : null;
   };
+  // Arrows move between free cells: the nearest one in that direction on the same row or column.
+  grid.addEventListener("keydown", (e) => {
+    const at = e.target.closest(".cell.is-free"), step = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
+    if (!at || !step || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    const r = +at.dataset.row, c = +at.dataset.col;
+    const next = [...grid.querySelectorAll(".cell.is-free")]
+      .filter((x) => (step[0] ? +x.dataset.col === c && (+x.dataset.row - r) * step[0] > 0 : +x.dataset.row === r && (+x.dataset.col - c) * step[1] > 0))
+      .sort((a, b) => Math.abs(+a.dataset.row - r) + Math.abs(+a.dataset.col - c) - Math.abs(+b.dataset.row - r) - Math.abs(+b.dataset.col - c))[0];
+    if (!next) return;
+    at.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  });
   grid.addEventListener("click", (e) => {
+    const free = e.target.closest(".cell.is-free");
+    if (free) return addKey(+free.dataset.row, +free.dataset.col);
     const el = e.target.closest(".key");
     const i = keys().indexOf(el);
     if (i >= 0) selectKey(i); // a click that ended a drag lands on a detached key: -1
@@ -1792,9 +1995,115 @@ function endDrag(drop) {
   }
 }
 
+/** Pointer drag of a page in the list: dropped between two pages, it moves there. Up and Down do the same by keyboard. */
+function wirePageDrag() {
+  const list = $("page-list");
+  let swallow = false; // the click that ends a drag must not also choose the page
+  list.addEventListener("click", (e) => { if (swallow) { swallow = false; e.stopPropagation(); } }, true);
+  list.addEventListener("pointerdown", (e) => {
+    const b = e.target.closest("button");
+    swallow = false;
+    if (!b || e.button !== 0 || drag || loading || !cfg || cfg.pages.length < 2) return;
+    pageDrag = { from: [...list.querySelectorAll("button")].indexOf(b), b, id: e.pointerId, y: e.clientY, on: false, to: -1 };
+  });
+  document.addEventListener("pointermove", (e) => {
+    const d = pageDrag;
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.on) {
+      if (Math.abs(e.clientY - d.y) < DRAG_PX) return;
+      d.on = true;
+      d.b.setPointerCapture(d.id);
+      d.b.classList.add("is-lifted");
+      document.body.classList.add("is-dragging");
+    }
+    // The gap nearest the pointer: before page n, or after the last when n is the count. Away from the list: no drop.
+    const items = [...list.children], box = list.getBoundingClientRect();
+    const near = e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top - 24 && e.clientY <= box.bottom + 24;
+    d.to = near ? items.findIndex((li) => { const r = li.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; }) : -1;
+    if (near && d.to < 0) d.to = items.length;
+    const still = d.to < 0 || d.to === d.from || d.to === d.from + 1; // a drop there changes nothing, so no line shows
+    items.forEach((li, n) => {
+      li.classList.toggle("drop-before", !still && n === d.to);
+      li.classList.toggle("drop-after", !still && d.to === items.length && n === items.length - 1);
+    });
+  });
+  document.addEventListener("pointerup", (e) => {
+    if (!pageDrag || e.pointerId !== pageDrag.id) return;
+    swallow = endPageDrag(true);
+    if (swallow) setTimeout(() => { swallow = false; }, 0); // the click comes in the same task; a later Enter must still work
+  });
+  document.addEventListener("pointercancel", () => endPageDrag(false));
+}
+
+/** drop: move the page to the gap shown. Returns whether a drag was going on. */
+function endPageDrag(drop) {
+  const d = pageDrag;
+  pageDrag = null;
+  if (!d || !d.on) return false;
+  d.b.classList.remove("is-lifted");
+  document.body.classList.remove("is-dragging");
+  [...$("page-list").children].forEach((li) => li.classList.remove("drop-before", "drop-after"));
+  if (d.b.hasPointerCapture(d.id)) d.b.releasePointerCapture(d.id);
+  const to = d.to > d.from ? d.to - 1 : d.to;
+  if (!drop || to < 0 || to === d.from) return true;
+  const ps = cfg.pages, cur = page();
+  ps.splice(to, 0, ps.splice(d.from, 1)[0]);
+  sel.p = ps.indexOf(cur); // the chosen page and key stay chosen, wherever they went
+  changed();
+  return true;
+}
+
+/** A Record button for a keys field: the next key pressed, with its modifiers, becomes the field's text. */
+function recordButton(input) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn rec";
+  b.textContent = "Record";
+  b.setAttribute("aria-pressed", "false");
+  b.title = "Press the shortcut to fill in Keys. Shortcuts with the Windows key, and some browser shortcuts like Ctrl+W, cannot be recorded: type those.";
+  b.onclick = () => { if (rec && rec.b === b) stopRecording(); else startRecording(b, input); };
+  b.addEventListener("blur", () => { if (rec && rec.b === b) stopRecording(); });
+  return b;
+}
+
+function startRecording(b, input) {
+  stopRecording();
+  rec = { b, input };
+  b.setAttribute("aria-pressed", "true");
+  b.textContent = "Press keys\u2026";
+}
+
+function stopRecording() {
+  if (!rec) return;
+  rec.b.setAttribute("aria-pressed", "false");
+  rec.b.textContent = "Record";
+  rec = null;
+}
+
+/** While a Record button waits, every key press is the shortcut, never an editor or browser command. Esc alone cancels. */
+function recordKey(e) {
+  if (!rec) {
+    if (recEat && e.repeat) { e.preventDefault(); e.stopPropagation(); }
+    return;
+  }
+  if (!rec.b.isConnected) return stopRecording();
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === "Escape" && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) return stopRecording();
+  const combo = TapamoriPresets.comboOf(e);
+  if (combo === null) return; // a modifier on its own: wait for the key
+  if (combo === "") { rec.b.textContent = "Key not supported"; return; }
+  const input = rec.input;
+  stopRecording();
+  recEat = true;
+  input.value = combo;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 /** Shortcuts. Only Ctrl+S works while typing in a field. */
 function shortcut(e) {
   if (e.key === "Escape" && drag && drag.on) { e.preventDefault(); endDrag(false); return; }
+  if (e.key === "Escape" && pageDrag && pageDrag.on) { e.preventDefault(); endPageDrag(false); return; }
   if (!cfg) return;
   const modal = document.querySelector("dialog[open]");
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
@@ -1802,8 +2111,28 @@ function shortcut(e) {
     if (!modal) save();
     return;
   }
-  // A held key keeps its index until release, so no shortcut may move or delete keys meanwhile. Only Buttons shows the chosen key.
-  if (view !== "buttons" || modal || drag || loading || e.target.closest("input, select, textarea") || !button()) return;
+  // A held key keeps its index until release, so no shortcut may move or delete keys meanwhile. Fields keep their own undo and copy.
+  if (modal || drag || (pageDrag && pageDrag.on) || loading) return;
+  const mod = (e.ctrlKey || e.metaKey) && !e.altKey, letter = e.key.toLowerCase();
+  // Text fields keep the browser's own undo; a checkbox or menu has none, so there Ctrl+Z undoes the last change.
+  if (mod && (letter === "z" || letter === "y") && !e.target.closest("textarea, input:not([type=checkbox]):not([type=radio]):not([type=color])")) {
+    e.preventDefault();
+    if (letter === "y" || e.shiftKey) redo(); else undo();
+    return;
+  }
+  if (e.target.closest("input, select, textarea")) return;
+  // Only Buttons shows the chosen key.
+  if (view !== "buttons") return;
+  if (mod && !e.shiftKey && letter === "v" && clip) { e.preventDefault(); pasteKey(); return; }
+  if (!button()) return;
+  if (mod && !e.shiftKey && letter === "c" && !String(getSelection())) { // selected text copies as usual
+    e.preventDefault();
+    const link = linkOf.get(button());
+    clip = { k: structuredClone(button()), link: link ? idOf(link) : 0 };
+    showBar('Copied "' + button().label + '". Press Ctrl+V on any page to paste it.', "info");
+    return;
+  }
+  if (mod && !e.shiftKey && letter === "d") { e.preventDefault(); $("b-dup").click(); return; }
   if (e.key === "Delete" && !e.ctrlKey && !e.altKey && !e.metaKey) {
     e.preventDefault();
     deleteButton();
@@ -1976,12 +2305,7 @@ function wire() {
   $("b-earlier").onclick = () => reorder(-1);
   $("b-later").onclick = () => reorder(1);
   $("b-add").onclick = () => {
-    const pg = page(), k = { label: "New button", action: "launch" };
-    freshLabel.add(k);
-    pg.buttons.push(k);
-    settle(pg, k);
-    sel.b = pg.buttons.length - 1;
-    changed();
+    addKey();
     $("f-label").focus();
     $("f-label").select();
   };
@@ -2002,6 +2326,11 @@ function wire() {
   $("pick-close").onclick = () => $("pick").close();
 
   wireDrag();
+  wirePageDrag();
+  $("f-keys").after(recordButton($("f-keys")));
+  document.addEventListener("keydown", recordKey, true);
+  document.addEventListener("keyup", () => { recEat = false; }, true);
+  document.addEventListener("input", (e) => { nativeUndo = e.inputType === "historyUndo"; }, true); // before the field's own handler
   wireSymbols();
   wireIntegrations();
   wireShell();

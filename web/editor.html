@@ -80,7 +80,7 @@
 
   <section class="col form-col" aria-labelledby="form-h">
     <h2 id="form-h">Button</h2>
-    <p class="empty" id="form-empty">Select a button, or add one with + Button.</p>
+    <p class="empty" id="form-empty">Select a button, or click a free cell to add one there.</p>
     <div class="fields" id="form" hidden>
       <section class="block" aria-labelledby="blk-action">
         <h3 id="blk-action">Action</h3>
@@ -89,7 +89,10 @@
       <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
       <p class="hint" id="f-target-hint" hidden></p>
       <label class="field" data-field="args">Arguments <input id="f-args" type="text" autocomplete="off" spellcheck="false"></label>
-      <label class="field" data-field="keys">Keys <input id="f-keys" type="text" autocomplete="off" spellcheck="false" placeholder="ctrl+shift+m"></label>
+      <div class="field" data-field="keys">
+        <label for="f-keys">Keys</label>
+        <div class="rec-row"><input id="f-keys" type="text" autocomplete="off" spellcheck="false" placeholder="ctrl+shift+m"></div>
+      </div>
       <p class="hint" id="f-keys-hint" hidden>Add this keybind in Discord: User Settings &gt; Keybinds &gt; Toggle Mute (or Toggle Deafen). Record it by pressing this key on the iPad.</p>
       <div class="field" data-field="text">
         <label for="f-text">Text</label>
@@ -150,9 +153,10 @@
         <button class="btn" id="b-dup" type="button">Duplicate</button>
         <button class="btn danger" id="b-del" type="button">Delete</button>
       </div>
-      <p class="hint keys-hint">Drag a button to any cell, or onto a page in the list to move it there. Drag the corner of the chosen button, or use Size, to resize it.
+      <p class="hint keys-hint">Click a free cell to add a button there. Drag a button to any cell, or onto a page in the list to move it there. Drag the corner of the chosen button, or use Size, to resize it.
         Keys: <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> move one cell, <kbd>Alt</kbd>+<kbd>PgUp</kbd> <kbd>PgDn</kbd> move to the previous or next page, Earlier and Later change the order in the file,
-        <kbd>Delete</kbd> deletes, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves.</p>
+        <kbd>Ctrl</kbd>+<kbd>C</kbd> and <kbd>Ctrl</kbd>+<kbd>V</kbd> copy a button to any page, <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates, <kbd>Delete</kbd> deletes,
+        <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes, <kbd>Ctrl</kbd>+<kbd>Y</kbd> redoes, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves.</p>
     </div>
   </section>
 </div>

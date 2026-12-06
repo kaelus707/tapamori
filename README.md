@@ -80,14 +80,19 @@ Button, page, Design, Mode, columns, port and Integrations changes are one draft
 
 Open the app's **Buttons** section, or choose **Edit buttons** in the tray menu.
 
-Pages are on the left, the buttons of the chosen page in the middle, and the form for the chosen button on the right. Drag a button to any cell (empty cells are dashed), or onto a page in the list to move it there. Drag the corner of the chosen button, or use the Size menu, to resize it; moving or resizing a key pins every key on that page to its cell. Shortcuts:
+Pages are on the left, the buttons of the chosen page in the middle, and the form for the chosen button on the right. Click an empty cell (empty cells are dashed) to add a button there; the action menu opens for it. Drag a button to any cell, or onto a page in the list to move it there. Drag a page in the list to change its place. Drag the corner of the chosen button, or use the Size menu, to resize it; moving or resizing a key pins every key on that page to its cell. Shortcuts:
 
 - **Ctrl+S**: save (also while typing in a field).
+- **Ctrl+Z / Ctrl+Y** (or Ctrl+Shift+Z): undo or redo the last change. While typing in a field, they undo the typing instead.
+- **Ctrl+C / Ctrl+V**: copy the chosen button and paste it on any page.
+- **Ctrl+D**: duplicate the chosen button.
 - **Delete**: delete the chosen button, after a confirmation.
 - **Alt+Arrow keys**: move the chosen button one cell.
 - **Alt+PageUp / Alt+PageDown**: move the chosen button to the previous or next page.
 - **Earlier / Later** (in the form): change the button's place in the file.
 - **Esc**: cancel a drag.
+
+The browser's Back and Forward buttons move between the app's sections; unsaved changes stay.
 
 The form starts with the action, then the action's fields, then the button's look (Label, Symbol, Icon, Image, Color), then its size. Click the action button to open the action menu over the page. Type to search (for example "obs" or "lock"), move between tiles with the arrow keys, and press Enter or click to choose. Esc, the close button or a click beside the menu leaves the action as it was.
 
@@ -326,6 +331,8 @@ Notes:
 | Other | `printscreen` |
 
 Examples: `win+d`, `ctrl+shift+esc`, `alt+f4`.
+
+In the editor, click **Record** next to Keys and press the shortcut to fill it in; Esc cancels. Shortcuts with the Windows key, and a few the browser keeps for itself (like Ctrl+W), cannot be recorded: type those.
 
 ## Pages and profiles
 
