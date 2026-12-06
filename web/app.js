@@ -14,6 +14,8 @@ var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
 var SLIDE_MS = 100;  // slider: at most one value per this while dragging
 var STEP = 5;        // slider: arrow key and quieter / louder button step
 var HOLD_DELAY_MS = 400; // quieter / louder held: the first repeat after this, then every REPEAT_MS
+var SL_BUTTONS_W = 240; // narrowest volume key that keeps its quieter / louder buttons and a usable line
+var PL_FIVE_W = 300;    // narrowest player text column for shuffle, back, play, forward and repeat in a row
 var OPTIMISTIC_MS = 1000; // slider: a set value nobody confirmed gives way to the live one after this
 var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
 var PAGE_KEY = 'tapamori.page'; // the page shown last on this device, by name
@@ -828,11 +830,13 @@ function makePlayer(b) {
   [p.pos, p.rem].forEach(function (t) { t.setAttribute('aria-hidden', 'true'); }); // the bar's value text says it
   var ctrls = span(body, 'pl-ctrls');
   p.shuffle = plButton(ctrls, el, 'shuffle', 'Shuffle', 'shuffle');
+  p.shuffle.classList.add('pl-opt');
   p.prev = plButton(ctrls, el, 'previous', 'Previous track', 'skip-prev');
   p.play = plButton(ctrls, el, 'play_pause', 'Play', 'play');
   p.play.classList.add('pl-play');
   p.next = plButton(ctrls, el, 'next', 'Next track', 'skip-next');
   p.repeat = plButton(ctrls, el, 'repeat', 'Repeat', 'repeat');
+  p.repeat.classList.add('pl-opt');
   {
     var vol = span(body, 'pl-vol');
     var vb = plBar(vol, 'Volume');
@@ -1058,6 +1062,7 @@ function plShape(el, stack, w, h) {
   el.classList.toggle('pl-stack', stack);
   el.classList.toggle('pl-col', s.col);
   el.classList.toggle('pl-roomy', s.roomy);
+  el.classList.toggle('pl-tight', (el.pl.cover ? s.body : w - (stack ? 24 : 32)) < PL_FIVE_W); // too narrow for five controls: shuffle and repeat step aside
 }
 
 // A page key flips locally; the PC is never asked.
@@ -1139,30 +1144,38 @@ function volButtons(parent, bar, sl) {
 }
 
 function volButton(parent, sl, d, label, icon) {
-  var c = document.createElement('button'), timer = null;
+  var c = document.createElement('button'), hold = null;
   c.type = 'button';
   c.className = 'sl-btn';
   c.setAttribute('aria-label', label);
   c.appendChild(sym(icon, 'pl-ic'));
-  var stop = function () { clearTimeout(timer); clearInterval(timer); timer = null; c.classList.remove('is-down'); };
+  // A touch is a tap (one step on release), a hold (steps from HOLD_DELAY_MS on) or a scroll (pointercancel: nothing).
+  // The whole hold keeps the session, deck and app it started on, like a drag of the bar.
+  var stop = function () { if (hold) { clearTimeout(hold.timer); clearInterval(hold.timer); } hold = null; c.classList.remove('is-down'); };
+  var step = function (h) {
+    if (hold !== h || !c.isConnected || h.g.target !== appTarget(sl)) { stop(); return; } // redrawn, or another app took over
+    h.stepped = true;
+    volStep(h.g, d);
+  };
   c.addEventListener('pointerdown', function (e) {
     if (e.button > 0 || drag) return;
-    e.preventDefault(); // no focus ring or text selection from a held finger
     stop();
+    var h = hold = { g: { sl: sl, sid: session, rev: rev, target: appTarget(sl), halt: null }, stepped: false, timer: 0 };
     c.classList.add('is-down');
-    volStep(sl, d);
-    timer = setTimeout(function () { timer = setInterval(function () { volStep(sl, d); }, REPEAT_MS); }, HOLD_DELAY_MS);
+    h.timer = setTimeout(function () { step(h); if (hold === h) h.timer = setInterval(function () { step(h); }, REPEAT_MS); }, HOLD_DELAY_MS);
   });
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (t) { c.addEventListener(t, stop); });
-  c.addEventListener('click', function (e) { if (e.detail === 0) volStep(sl, d); }); // keyboard; pointers stepped on pointerdown
+  c.addEventListener('pointerup', function () { var h = hold; if (h && !h.stepped) step(h); stop(); });
+  ['pointercancel', 'pointerleave'].forEach(function (t) { c.addEventListener(t, stop); });
+  c.addEventListener('click', function (e) { if (e.detail === 0) volStep({ sl: sl, sid: session, rev: rev, target: appTarget(sl), halt: null }, d); }); // keyboard
   parent.appendChild(c);
   return c;
 }
 
-function volStep(sl, d) {
-  var cur = shown(sl);
+// g: the gesture the step belongs to (see slideTo).
+function volStep(g, d) {
+  var sl = g.sl, cur = shown(sl);
   if (cur == null || sl.el.getAttribute('aria-disabled') === 'true') return; // no live value: a step from a guess would set a random volume
-  slideTo({ sl: sl, sid: session, rev: rev, target: appTarget(sl), halt: null }, Math.max(0, Math.min(100, cur + d)));
+  slideTo(g, Math.max(0, Math.min(100, cur + d)));
 }
 
 // Drag, tap and arrow keys of a volume slider; el is its hit area.
@@ -1433,6 +1446,7 @@ function layout() {
     el.style.gridRow = c.row + ' / span ' + c.h;
     el.style.gridColumn = c.col + ' / span ' + c.w;
     // A bigger key scales its icon and tile value with its own size; sliders and players keep the grid's.
+    if (el.classList.contains('slider')) el.classList.toggle('sl-tight', spanW(c) < SL_BUTTONS_W); // too narrow for quieter / louder: the bar alone
     if (el.classList.contains('slider') || el.pl || c.w * c.h === 1) el.style.removeProperty('--icon');
     else el.style.setProperty('--icon', icon(spanW(c), spanH(c)) + 'px');
   });

@@ -488,7 +488,9 @@ body {
 /* Volume slider: a full-row key. Quieter and louder buttons (bare glyphs) sit at either end, the line between them;
    the bar spans the key's full height as the hit area, and the value comes from the finger's x on the line (app.js valueAt). */
 .slider { cursor: default; }
-.slider > .face { flex-direction: row; align-items: center; justify-content: flex-start; padding: 0 10px; overflow: hidden; }
+.slider > .face { flex-direction: row; align-items: center; justify-content: flex-start; padding: 0 10px; overflow: hidden; pointer-events: auto; } /* the bar and buttons inside take the touches */
+.sl-tight .sl-btn { display: none; }
+.sl-tight > .face { padding: 0 6px; }
 .sl-bar { flex: 1 1 0; position: relative; align-self: stretch; min-width: 0; margin: 0 14px; border-radius: 8px; cursor: ew-resize; touch-action: pan-y; } /* vertical swipes still scroll the deck */
 .sl-bar.is-err .pl-track { background: var(--err); }
 .slider .pl-fill, .slider .sl-pct { transition: width var(--dur) ease-out, left var(--dur) ease-out; } /* live and step changes glide; the finger is followed 1:1 */
@@ -657,6 +659,7 @@ body {
 .player.own-dim .pl-play { box-shadow: inset 0 0 0 1.5px var(--text); }
 .pl-stack .pl-btn { width: 46px; height: 46px; margin: 0 2px; }
 .pl-stack .pl-play { width: 64px; height: 64px; margin: 0 10px; }
+.pl-tight .pl-opt { display: none; }
 
 .pl-vol { display: flex; align-items: center; margin-top: 4px; }
 .pl-vol .sl-btn { width: 44px; height: 44px; }
