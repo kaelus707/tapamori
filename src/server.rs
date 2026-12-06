@@ -227,6 +227,7 @@ fn category(a: &Action) -> &'static str {
         | Action::VolumeUp
         | Action::VolumeDown
         | Action::Volume { .. }
+        | Action::AppVolume { .. }
         | Action::NowPlaying
         | Action::Player { .. }
         | Action::DiscordMute { .. }
@@ -384,7 +385,14 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         (button.label.clone(), button.action.clone(), st.obs.settings())
     };
     let action = match (action, req.cmd.as_deref()) {
-        (Action::Player { .. }, Some("volume")) => Action::Volume { level: None },
+        (Action::Player { .. }, Some("volume")) => match req.value.as_ref().map(|v| v.as_u64().filter(|v| *v <= 100)) {
+            Some(Some(level)) => Action::AppVolume { level: level as u8 },
+            bad => {
+                logln!("[press] rejected: invalid value for {label}");
+                let reason = if bad.is_none() { "Missing value" } else { "Value must be a whole number from 0 to 100" };
+                return err(StatusCode::BAD_REQUEST, reason);
+            }
+        },
         (Action::Player { .. }, cmd) => {
             let duration = st.live.borrow().media.as_ref().and_then(|m| m.duration_ms);
             let cmd = match parse_player_command(cmd, req.value.as_ref(), duration) {
@@ -404,6 +412,7 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         (action, None) => action,
     };
     let action = match (action, req.value) {
+        (action @ Action::AppVolume { .. }, _) => action,
         (Action::Volume { .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
             Some(level) => Action::Volume { level: Some(level as u8) },
             None => {
@@ -530,6 +539,9 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     }
     if action == Action::DiscordSound {
         return run_discord_sound(st).await.map(|_| ());
+    }
+    if let Action::AppVolume { level } = action {
+        return run_player_command(st, PlayerCmd::AppVolume(level)).await;
     }
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
@@ -863,6 +875,7 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "repeat": m.repeat.map(Repeat::as_str),
             "cover": m.cover.as_ref().map(|c| &c.rev),
             "app": if m.spotify { "spotify" } else { "other" },
+            "app_volume": m.app_volume,
         })
     });
     let stats = (!kinds.is_empty()).then(|| {
@@ -1529,6 +1542,9 @@ mod tests {
         fn run(&self, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
             self.calls.lock().unwrap().push(cmd);
             self.deadlines.lock().unwrap().push(deadline);
+            if let PlayerCmd::AppVolume(level) = cmd {
+                return (self.runner)(&Action::AppVolume { level });
+            }
             let outcome = self.outcome.lock().unwrap().clone();
             match outcome {
                 Some(result) => result,
@@ -4273,11 +4289,40 @@ mod tests {
             assert_eq!(press_player_body(&f, body).await.0, StatusCode::BAD_REQUEST);
         }
         assert_eq!(*f.calls.lock().unwrap(), [
-            Action::Volume { level: Some(0) },
-            Action::Volume { level: Some(42) },
-            Action::Volume { level: Some(100) },
+            Action::AppVolume { level: 0 },
+            Action::AppVolume { level: 42 },
+            Action::AppVolume { level: 100 },
         ]);
+    }
+
+    #[tokio::test]
+    async fn player_volume_routes_to_app_volume() {
+        let f = fx_tiles(PLAYER_TOML);
+        assert_eq!(press_player_body(&f, json!({ "id": 0, "cmd": "volume", "value": 40 })).await.0, StatusCode::OK);
+        assert_eq!(*f.calls.lock().unwrap(), [Action::AppVolume { level: 40 }]);
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::AppVolume(40)]);
+    }
+
+    #[tokio::test]
+    async fn volume_key_still_system_volume() {
+        let f = fx();
+        let id = button_id(&f, &Action::Volume { level: None });
+        assert_eq!(press_player_body(&f, json!({ "id": id, "value": 40 })).await.0, StatusCode::OK);
+        assert_eq!(*f.calls.lock().unwrap(), [Action::Volume { level: Some(40) }]);
         assert!(f.media_control.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn app_volume_null_without_session() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await)["media"]["app_volume"], json!(null));
+        f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media { app_volume: Some(55), ..Default::default() }), ..Default::default() }).unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await)["media"]["app_volume"], json!(55));
     }
 
     async fn assert_press_rejected(toml: &str, body: Value) {
@@ -4405,7 +4450,7 @@ mod tests {
             json!({
                 "title": MARK, "artist": MARK_ARTIST, "album": "Album", "playing": true,
                 "position_ms": 42_000, "duration_ms": 215_000, "can_seek": true, "can_prev": false, "can_next": true,
-                "shuffle": false, "repeat": "list", "cover": rev, "app": "spotify",
+                "shuffle": false, "repeat": "list", "cover": rev, "app": "spotify", "app_volume": null,
             })
         );
         f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
@@ -4415,7 +4460,7 @@ mod tests {
             json!({
                 "title": null, "artist": null, "album": null, "playing": false,
                 "position_ms": 0, "duration_ms": null, "can_seek": false, "can_prev": false, "can_next": false,
-                "shuffle": null, "repeat": null, "cover": null, "app": "other",
+                "shuffle": null, "repeat": null, "cover": null, "app": "other", "app_volume": null,
             })
         );
     }

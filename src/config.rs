@@ -67,6 +67,10 @@ pub enum Action {
     Volume {
         level: Option<u8>,
     },
+    /// The playing app's volume; made by the server from a player's `volume` command, never parsed from the TOML.
+    AppVolume {
+        level: u8,
+    },
     ObsScene {
         scene: String,
     },

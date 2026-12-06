@@ -84,6 +84,11 @@ test('compact: one column when tall, roomy when it has the height, never on a ph
 test('need: the smallest heights app.css draws', () => {
   assert.equal(need(false, false, 1156), 196);
   assert.equal(need(false, true, 366), 244);
-  assert.equal(need(true, false, 1156), 220);
-  assert.equal(need(true, true, 366), 24 + 205 + 12 + 172);
+  assert.equal(need(true, false, 1156), 268);
+  assert.equal(need(true, true, 366), 24 + 205 + 12 + 220);
+});
+
+test('cover_has_room_for_volume', () => {
+  // 4 rows at the 4x4 minimum (96 px keys, 12 px gaps) on an iPad width still hold the Cover card with its volume line.
+  assert.ok(need(true, false, 1024) <= 4 * 96 + 3 * 12);
 });

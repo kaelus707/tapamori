@@ -15,7 +15,7 @@ use std::{
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use windows::{
-    core::{Error, Result as WindowsResult, PWSTR},
+    core::{Error, Interface, Result as WindowsResult, PWSTR},
     Foundation::TimeSpan,
     Media::{
         Control::{
@@ -28,11 +28,13 @@ use windows::{
     },
     Storage::Streams::DataReader,
     Win32::{
-        Foundation::{CloseHandle, FILETIME, RPC_E_CHANGED_MODE},
+        Foundation::{CloseHandle, FILETIME, RPC_E_CHANGED_MODE, S_OK},
         Media::Audio::{
-            eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
-            MMDeviceEnumerator,
+            eMultimedia, eRender, AudioSessionStateExpired, Endpoints::IAudioEndpointVolume,
+            IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+            MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
         },
+        Storage::Packaging::Appx::GetPackageFamilyName,
         System::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -56,6 +58,8 @@ pub enum PlayerCmd {
     Seek(u64),
     Shuffle,
     Repeat,
+    /// The playing app's own mixer volume, 0..=100.
+    AppVolume(u8),
 }
 
 pub trait MediaControl: Send + Sync {
@@ -130,6 +134,8 @@ pub struct Media {
     pub repeat: Option<Repeat>,
     pub cover: Option<Arc<Cover>>,
     pub spotify: bool,
+    /// The playing app's mixer volume (first matching audio session); None without one.
+    pub app_volume: Option<u8>,
     /// Bumped on a seek and every 5 s while playing, so the position is pushed then.
     pub anchor: u32,
     /// When `position_ms` was measured; the live message advances it to the moment of sending.
@@ -182,7 +188,7 @@ impl PartialEq for Media {
         fn key(m: &Media) -> impl PartialEq + '_ {
             (
                 (&m.title, &m.artist, &m.album, m.playing, m.duration_ms, m.can_seek),
-                (m.can_prev, m.can_next, m.shuffle, m.repeat, m.cover.as_ref().map(|c| &c.rev), m.spotify, m.anchor),
+                (m.can_prev, m.can_next, m.shuffle, m.repeat, m.cover.as_ref().map(|c| &c.rev), m.spotify, m.anchor, m.app_volume),
             )
         }
         key(self) == key(other)
@@ -610,7 +616,7 @@ pub(crate) fn run_without_media_session(
         PlayerCmd::PlayPause => Action::PlayPause,
         PlayerCmd::Next => Action::Next,
         PlayerCmd::Previous => Action::Previous,
-        PlayerCmd::Seek(_) | PlayerCmd::Shuffle | PlayerCmd::Repeat => {
+        PlayerCmd::Seek(_) | PlayerCmd::Shuffle | PlayerCmd::Repeat | PlayerCmd::AppVolume(_) => {
             return Err(MEDIA_COMMAND_UNSUPPORTED.into());
         }
     };
@@ -618,6 +624,9 @@ pub(crate) fn run_without_media_session(
 }
 
 fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
+    if let PlayerCmd::AppVolume(level) = cmd {
+        return set_app_volume(session, level);
+    }
     let failed = |_| MEDIA_COMMAND_FAILED;
     let info = session.GetPlaybackInfo().map_err(failed)?;
     let controls = info.Controls().map_err(failed)?;
@@ -628,6 +637,7 @@ fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant
         PlayerCmd::Seek(_) => controls.IsPlaybackPositionEnabled(),
         PlayerCmd::Shuffle => controls.IsShuffleEnabled(),
         PlayerCmd::Repeat => controls.IsRepeatEnabled(),
+        PlayerCmd::AppVolume(_) => unreachable!("handled before"),
     };
     if !enabled.map_err(failed)? {
         return Err(MEDIA_COMMAND_UNSUPPORTED.into());
@@ -664,6 +674,7 @@ fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant
             media_command_time_left(deadline)?;
             session.TryChangeAutoRepeatModeAsync(next)
         }
+        PlayerCmd::AppVolume(_) => unreachable!("handled before"),
     }.map_err(failed)?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     match wait_async!(operation, remaining) {
@@ -688,7 +699,8 @@ impl MediaReader {
             *self = Self::default();
             return None;
         };
-        let spotify = session.SourceAppUserModelId().is_ok_and(|a| is_spotify(&a.to_string_lossy()));
+        let aumid = session.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
+        let spotify = is_spotify(&aumid);
         let session = &*self.session.insert(session);
         let properties = wait_async!(session.TryGetMediaPropertiesAsync().ok()?)?;
         let text = |value: WindowsResult<windows::core::HSTRING>| value.ok().and_then(|v| clean_media_text(&v.to_string_lossy()));
@@ -744,6 +756,7 @@ impl MediaReader {
             repeat,
             cover,
             spotify,
+            app_volume: app_sessions(&aumid).first().and_then(|v| unsafe { v.GetMasterVolume() }.ok()).map(volume_percent),
             anchor: 0,
             read_at: Some(Instant::now()),
             session: Some(Arc::new(session.clone())),
@@ -857,6 +870,82 @@ pub fn foreground_exe() -> Option<String> {
         return None;
     }
     exe_of_pid(pid)
+}
+
+/// Whether an audio session's process belongs to the media session's app: `aumid` is an exe name
+/// (`Spotify.exe`, `chrome`) or a packaged `<family>!<app>`, matched by the process's package family.
+pub fn app_matches(aumid: &str, exe: &str, package_family: Option<&str>) -> bool {
+    if let Some((family, _)) = aumid.split_once('!') {
+        return package_family.is_some_and(|f| f.eq_ignore_ascii_case(family));
+    }
+    let bare = |s: &str| s.to_lowercase().trim_end_matches(".exe").to_owned();
+    !aumid.is_empty() && bare(aumid) == bare(exe)
+}
+
+fn volume_percent(level: f32) -> u8 {
+    (level.clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
+fn package_family(pid: u32) -> Option<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 128];
+    let mut len = buf.len() as u32;
+    let rc = unsafe { GetPackageFamilyName(process, &mut len, Some(PWSTR(buf.as_mut_ptr()))) };
+    let _ = unsafe { CloseHandle(process) };
+    // `len` counts the terminating nul; an unpackaged process is an error, so None.
+    (rc.0 == 0).then(|| String::from_utf16(buf.get(..(len as usize).checked_sub(1)?)?).ok()).flatten()
+}
+
+/// Every live, non-system audio session on every active render device; COM must be initialized.
+pub(crate) fn each_audio_session(mut f: impl FnMut(IAudioSessionControl2)) -> WindowsResult<()> {
+    let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }?;
+    let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }?;
+    for d in 0..unsafe { devices.GetCount() }? {
+        // One device that will not open must not hide the others.
+        let manager = unsafe { devices.Item(d) }
+            .and_then(|device| unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) });
+        let Ok(list) = manager.and_then(|m| unsafe { m.GetSessionEnumerator() }) else { continue };
+        for i in 0..unsafe { list.GetCount() }.unwrap_or(0) {
+            let Ok(control) = (unsafe { list.GetSession(i) }).and_then(|c| c.cast::<IAudioSessionControl2>()) else {
+                continue;
+            };
+            if unsafe { control.IsSystemSoundsSession() } != S_OK
+                || unsafe { control.GetState() }.is_ok_and(|s| s == AudioSessionStateExpired)
+            {
+                continue;
+            }
+            f(control);
+        }
+    }
+    Ok(())
+}
+
+/// The mixer volumes of the audio sessions of the app behind `aumid`.
+fn app_sessions(aumid: &str) -> Vec<ISimpleAudioVolume> {
+    let packaged = aumid.contains('!');
+    let mut found = Vec::new();
+    let _ = each_audio_session(|control| {
+        let Ok(pid) = (unsafe { control.GetProcessId() }) else { return };
+        let Some(exe) = exe_of_pid(pid) else { return };
+        let family = packaged.then(|| package_family(pid)).flatten();
+        if app_matches(aumid, &exe, family.as_deref()) {
+            found.extend(control.cast::<ISimpleAudioVolume>());
+        }
+    });
+    found
+}
+
+fn set_app_volume(session: &MediaSession, level: u8) -> Result<(), String> {
+    let aumid = session.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
+    let sessions = app_sessions(&aumid);
+    if sessions.is_empty() {
+        return Err("The player has no audio session to set".into());
+    }
+    for volume in &sessions {
+        unsafe { volume.SetMasterVolume(f32::from(level) / 100.0, ptr::null()) }
+            .map_err(|_| "Could not set the player's volume".to_owned())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn exe_of_pid(pid: u32) -> Option<String> {
@@ -1472,6 +1561,17 @@ mod tests {
             assert_eq!(choose_session(sessions), expected, "case {i}");
         }
         assert_eq!(choose_session(&[]), None);
+    }
+
+    #[test]
+    fn app_matches_desktop_and_packaged() {
+        let family = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0";
+        assert!(app_matches("Spotify.exe", "Spotify.exe", None));
+        assert!(app_matches("chrome", "chrome.exe", None));
+        assert!(app_matches(&format!("{family}!Spotify"), "Spotify.exe", Some(family)));
+        assert!(!app_matches("Spotify.exe", "chrome.exe", None));
+        assert!(!app_matches(&format!("{family}!Spotify"), "Spotify.exe", None));
+        assert!(!app_matches("", "chrome.exe", None));
     }
 
     #[test]

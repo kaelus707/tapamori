@@ -234,6 +234,7 @@ function liveMedia(m) {
   return {
     title: t, artist: a, album: str(m.album), playing: m.playing === true, at: Date.now(),
     pos: ms(m.position_ms) || 0, dur: ms(m.duration_ms),
+    appVolume: Number.isInteger(m.app_volume) && m.app_volume >= 0 && m.app_volume <= 100 ? m.app_volume : null,
     canSeek: m.can_seek === true, canPrev: m.can_prev === true, canNext: m.can_next === true,
     shuffle: typeof m.shuffle === 'boolean' ? m.shuffle : null,
     repeat: ['off', 'list', 'track'].indexOf(m.repeat) >= 0 ? m.repeat : null,
@@ -826,14 +827,14 @@ function makePlayer(b) {
   p.play.classList.add('pl-play');
   p.next = plButton(ctrls, el, 'next', 'Next track', 'skip-next');
   if (cover) p.repeat = plButton(ctrls, el, 'repeat', 'Repeat', 'repeat');
-  if (!cover) {
+  {
     var vol = span(body, 'pl-vol');
     vol.appendChild(sym('sound-low', 'pl-ic'));
     var vb = plBar(vol, 'Volume');
     vol.appendChild(sym('sound-high', 'pl-ic'));
     vb.setAttribute('aria-valuemin', '0');
     vb.setAttribute('aria-valuemax', '100');
-    el.sl = { el: vb, id: b.id, value: null, release: false, fill: vb.fill, track: vb, cmd: 'volume' };
+    el.sl = { el: vb, id: b.id, value: null, release: false, fill: vb.fill, track: vb, cmd: 'volume', app: true };
     sliderInput(vb, el.sl);
   }
   seekInput(el);
@@ -961,7 +962,7 @@ function paintPlayer(el) {
     p.repeat.setAttribute('aria-label', r === 'track' ? 'Repeat: one' : r === 'list' ? 'Repeat: all' : 'Repeat: off');
   }
   if (p.art) paintArt(el, m);
-  if (el.sl) paintVolume(el.sl);
+  if (el.sl) { able(el.sl.el, shown(el.sl) != null); paintVolume(el.sl); }
   paintProgress(el);
 }
 
@@ -1123,7 +1124,7 @@ function makeSlider(b) {
 function sliderInput(el, sl) {
   // Nothing is sent yet: the touch becomes a drag, a tap or a scroll (see the window listeners).
   el.addEventListener('pointerdown', function (e) {
-    if (e.button > 0 || drag) return;
+    if (e.button > 0 || drag || el.getAttribute('aria-disabled') === 'true') return;
     try { el.setPointerCapture(e.pointerId); } catch (x) { /* window listeners still see the moves */ }
     // Like a tap, it keeps the session and deck it was touched on.
     drag = { sl: sl, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, axis: null, sid: session, rev: rev, halt: null };
@@ -1145,7 +1146,12 @@ function valueAt(sl, e) {
   return Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
 }
 
-function shown(sl) { return sl.value !== null ? sl.value : liveState && liveState.volume; }
+// A player's bar shows the playing app's volume, every other slider the PC's.
+function shown(sl) {
+  if (sl.value !== null) return sl.value;
+  if (!liveState) return null;
+  return sl.app ? (liveState.media ? liveState.media.appVolume : null) : liveState.volume;
+}
 
 function paintSlider(sl) {
   var v = shown(sl);

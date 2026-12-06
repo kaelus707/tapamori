@@ -1,17 +1,12 @@
 //! Discord sound: the Windows mute of Discord's voice audio session, on whichever active render device it plays.
 
-use crate::audio::{exe_of_pid, file_time_ticks, with_com};
+use crate::audio::{each_audio_session, exe_of_pid, file_time_ticks, with_com};
 use std::ptr;
 use windows::{
     core::{Interface, Result as WindowsResult},
     Win32::{
-        Foundation::{CloseHandle, FILETIME, S_OK},
-        System::Com::{CoCreateInstance, CLSCTX_ALL},
-        Media::Audio::{
-            eRender, AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2,
-            IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
-            DEVICE_STATE_ACTIVE,
-        },
+        Foundation::{CloseHandle, FILETIME},
+        Media::Audio::{AudioSessionStateActive, ISimpleAudioVolume},
         System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     },
 };
@@ -108,45 +103,24 @@ fn infos(found: &[(SessionInfo, ISimpleAudioVolume)]) -> Vec<SessionInfo> {
 
 /// Discord's sessions on every active render device; other apps' sessions are skipped unread.
 fn sessions() -> WindowsResult<Vec<(SessionInfo, ISimpleAudioVolume)>> {
-    let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }?;
-    let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }?;
     let mut found = Vec::new();
-    for d in 0..unsafe { devices.GetCount() }? {
-        // One device that will not open must not hide Discord on the others.
-        let manager = unsafe { devices.Item(d) }
-            .and_then(|device| unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) });
-        if let Ok(manager) = manager {
-            let _ = device_sessions(&manager, &mut found);
-        }
-    }
-    Ok(found)
-}
-
-fn device_sessions(manager: &IAudioSessionManager2, found: &mut Vec<(SessionInfo, ISimpleAudioVolume)>) -> WindowsResult<()> {
-    let list = unsafe { manager.GetSessionEnumerator() }?;
-    for i in 0..unsafe { list.GetCount() }? {
-        let Ok(control) = (unsafe { list.GetSession(i) }).and_then(|c| c.cast::<IAudioSessionControl2>()) else {
-            continue;
-        };
-        if unsafe { control.IsSystemSoundsSession() } == S_OK {
-            continue;
-        }
+    each_audio_session(|control| {
         let (Ok(state), Ok(pid)) = (unsafe { control.GetState() }, unsafe { control.GetProcessId() }) else {
-            continue;
+            return;
         };
-        if state == AudioSessionStateExpired || !exe_of_pid(pid).is_some_and(|exe| is_discord_exe(&exe)) {
-            continue;
+        if !exe_of_pid(pid).is_some_and(|exe| is_discord_exe(&exe)) {
+            return;
         }
         let (Some(created), Ok(volume)) = (process_created(pid), control.cast::<ISimpleAudioVolume>()) else {
-            continue;
+            return;
         };
         let Ok(muted) = (unsafe { volume.GetMute() }) else {
-            continue;
+            return;
         };
         let active = state == AudioSessionStateActive;
         found.push((SessionInfo { active, created, muted: muted.as_bool() }, volume));
-    }
-    Ok(())
+    })?;
+    Ok(found)
 }
 
 fn process_created(pid: u32) -> Option<u64> {

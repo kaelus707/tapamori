@@ -71,6 +71,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::Previous => tap_media_key(VK_MEDIA_PREV_TRACK),
         Action::Volume { level: Some(level) } => audio::set_volume(*level),
         Action::Volume { level: None } => Err("Volume needs a value".into()),
+        Action::AppVolume { .. } => Err("the player's volume is handled by the media worker".into()),
         Action::Page { .. } => Err("page buttons are handled by the client".into()),
         Action::ObsScene { .. }
         | Action::ObsRecord

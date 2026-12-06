@@ -38,7 +38,7 @@ const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_do
 // ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
-  discord_mute: "media", discord_deafen: "media", discord_sound: "media",
+  discord_mute: "media", discord_deafen: "media", discord_sound: "media", app_volume: "media",
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
 const catOf = (a) => CAT[a] || (a.startsWith("obs_") ? "plugin" : "system");
