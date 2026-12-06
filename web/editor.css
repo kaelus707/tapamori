@@ -3,12 +3,15 @@
 
   Same world as the iPad deck (see app.css), in the same four designs: the
   config's `theme` sets data-theme on <html> (none is matte), and changing
-  it in the top bar previews it here at once, before saving. Each design is
+  it in Settings previews it here at once, before saving. Each design is
   a token block below plus a few rules of its own (marked "Design: …"), and
   has a light mode ("Light mode" below) that `mode` picks the same way.
 
-  This page is a desk tool for mouse and keyboard at 1024px and up, so it
-  stays quiet: three columns (pages, preview, form), plain labels over
+  This page is the Tapamori app on the PC: a quiet sidebar (Overview,
+  Buttons, Connect, Devices, Settings; a tab row below 900px) beside one
+  shared header with Save. It is a desk tool for mouse and keyboard at
+  1024px and up, so it stays quiet: Buttons has three columns (pages,
+  preview, form), the other sections one column of groups, plain labels over
   fields, no cards around cards. The preview keys are the deck's own keys;
   the chosen one is lit like a latched key. Unsaved state is a small accent
   LED, like mute on the deck.
@@ -264,7 +267,19 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
 .btn.primary { border-color: var(--primary-line); background: var(--primary-bg); color: var(--primary-ink); }
 .btn.danger { color: var(--err-text); }
 
-/* Top bar */
+/* Shell: the sidebar, then the shared header and the shown section. */
+.app { flex: 1; min-height: 0; display: grid; grid-template-columns: 208px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.side { display: flex; flex-direction: column; min-height: 0; padding: 12px; overflow-y: auto; border-right: 1px solid var(--col-line); }
+.brand { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0 0 12px; padding: 0 12px; font-size: 15px; font-weight: 600; }
+.nav { margin: 0; padding: 0; list-style: none; }
+.nav a { text-decoration: none; }
+.nav svg { flex: none; width: 20px; height: 20px; }
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.views { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.view { flex: 1; min-height: 0; overflow-y: auto; }
+.view.buttons { display: flex; flex-direction: column; overflow: hidden; }
+
+/* Header: every section shares it, so Save is never out of reach. */
 .top {
   flex: none;
   display: flex;
@@ -275,12 +290,10 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
   padding: 6px 20px;
   border-bottom: 1px solid var(--line);
 }
+.top h1:focus-visible { box-shadow: none; } /* focused only to move the reading point, never a control */
 .mark { border-radius: 6px; }
 .dirty { display: flex; align-items: center; gap: 8px; margin: 0 auto 0 12px; color: var(--muted); font-size: 13px; }
 .dirty:not(:empty)::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-default); }
-.port { display: flex; align-items: center; gap: 8px; margin-right: 8px; color: var(--muted); font-size: 13px; cursor: pointer; }
-.port input { width: 92px; font-variant-numeric: tabular-nums; }
-.port select { width: auto; }
 
 /* Message bar */
 .bar {
@@ -309,7 +322,7 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
   gap: var(--layout-pad);
   padding: var(--layout-pad);
 }
-.col { min-width: 0; overflow-y: auto; padding: 20px; }
+.col { position: relative; min-width: 0; overflow-y: auto; padding: 20px; }
 .pages-col, .form-col { border-radius: var(--panel-r); background: var(--panel); box-shadow: var(--panel-shadow); }
 .pages-col { border-right: 1px solid var(--col-line); }
 .form-col { border-left: 1px solid var(--col-line); }
@@ -320,7 +333,7 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
 
 /* Page list */
 .page-list { margin: 0 0 8px; padding: 0; list-style: none; }
-.page-list button {
+.page-list button, .nav a {
   position: relative;
   display: flex;
   align-items: center;
@@ -337,8 +350,8 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
   text-align: left;
   cursor: pointer;
 }
-.page-list button[aria-current] { background: var(--cur-bg); color: var(--cur-ink); }
-.page-list button[aria-current]::before {
+.page-list button[aria-current], .nav a[aria-current] { background: var(--cur-bg); color: var(--cur-ink); }
+.page-list button[aria-current]::before, .nav a[aria-current]::before {
   content: "";
   position: absolute;
   top: 0; right: 0; bottom: 0; left: 0;
@@ -358,7 +371,7 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
 .field > legend { padding: 0; margin-bottom: 6px; }
 label.field, #f-symbol-h { cursor: pointer; } /* the label focuses its field */
 /* 16px: iOS does not zoom into a field this size. */
-input[type="text"], input[type="number"], input[type="password"], select, textarea {
+input[type="text"], input[type="search"], input[type="number"], input[type="password"], select, textarea {
   width: 100%;
   height: var(--target);
   padding: 0 10px;
@@ -369,9 +382,9 @@ input[type="text"], input[type="number"], input[type="password"], select, textar
   caret-color: var(--accent-default);
   font: 400 16px/1 var(--font);
 }
-input[type="text"]::placeholder, input[type="number"]::placeholder, input[type="password"]::placeholder, textarea::placeholder { color: var(--placeholder); }
+input[type="text"]::placeholder, input[type="search"]::placeholder, input[type="number"]::placeholder, input[type="password"]::placeholder, textarea::placeholder { color: var(--placeholder); }
 /* Border plus a 1px shadow: a 2px accent ring hugging the field. */
-input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus, select:focus, textarea:focus { outline: 2px solid transparent; border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+input[type="text"]:focus, input[type="search"]:focus, input[type="number"]:focus, input[type="password"]:focus, select:focus, textarea:focus { outline: 2px solid transparent; border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
 input:disabled { opacity: .4; }
 textarea { height: auto; padding: 8px 10px; line-height: 1.4; resize: vertical; }
 /* Character counter under a text field. */
@@ -405,7 +418,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 /* Symbol: a button that reads like a field and opens the picker. */
 .sym-btn { display: flex; align-items: center; width: 100%; padding: 0 12px; border-color: var(--field-line); border-radius: var(--field-r); background: var(--field); font: 400 16px/1 var(--font); text-align: left; }
 .sym-btn > svg { flex: none; width: 22px; height: 22px; margin-right: 10px; } /* margins, not flex gap: iPadOS 13 floor */
-.sym-btn > #f-symbol-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sym-btn > #f-symbol-name, .sym-btn > #f-action-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sym-btn > #f-symbol-name.none { color: var(--placeholder); }
 .sym-btn > .sym-act { flex: none; margin-left: 10px; color: var(--muted); font-size: 13px; font-weight: 600; } /* says it opens a picker, not a text field */
 
@@ -598,7 +611,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 @keyframes sheet-in { from { opacity: 0; transform: scale(.96); } }
 dialog[open] { animation: sheet-in var(--dur) ease-out; }
 
-/* Image and symbol pickers, Integrations, Devices */
+/* Image and symbol pickers, the action menu */
 .pick {
   width: min(720px, calc(100% - 32px));
   max-height: min(640px, calc(100% - 64px));
@@ -680,26 +693,97 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 .glyph:focus-visible { box-shadow: var(--face-shadow), var(--ring); }
 .glyph[aria-current]:focus-visible { box-shadow: inset 0 0 0 1px var(--lit, var(--accent-default)), var(--ring); }
 
-/* Integrations: two settings groups side by side, the plain-text warning under both. */
-.integrations { width: min(640px, calc(100% - 32px)); }
-.int-body {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px 24px;
-  padding: 16px 20px 20px;
-  overflow-y: auto;
+/* Action menu: a search field, then one grid of tiles per group; arrows move between them (editor.js). */
+.actions { width: min(760px, calc(100% - 32px)); }
+.am-search { padding: 12px 20px 0; }
+.am-search input { width: 100%; }
+.am-body { padding: 4px 20px 20px; overflow-y: auto; }
+.am-body h3 { margin: 16px 0 8px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.am-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.am-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--face);
+  box-shadow: var(--face-shadow);
+  color: var(--text);
+  font: 400 13px/1.25 var(--font);
+  text-align: left;
+  cursor: pointer;
 }
-.int { display: flex; flex-direction: column; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.am-tile > svg { flex: none; width: 22px; height: 22px; margin-right: 10px; }
+.am-tile > span { min-width: 0; overflow-wrap: anywhere; }
+.am-tile:hover { border-color: var(--line-hover); }
+/* The current action: lit like the chosen key, plus a check so color is not the only mark. */
+.am-tile[aria-pressed="true"] { padding-right: 28px; border-color: var(--lit, var(--accent-default)); background: var(--face-sel); box-shadow: inset 0 0 0 1px var(--lit, var(--accent-default)); color: var(--sel-ink); }
+.am-tile[aria-pressed="true"]::after { content: "\2713"; position: absolute; top: 50%; right: 10px; transform: translateY(-50%); font-size: 13px; font-weight: 700; }
+.am-tile:focus-visible { box-shadow: var(--face-shadow), var(--ring); }
+.am-tile[aria-pressed="true"]:focus-visible { box-shadow: inset 0 0 0 1px var(--lit, var(--accent-default)), var(--ring); }
+
+/* Form blocks: Action, Appearance, Size. */
+.block { display: flex; flex-direction: column; gap: 14px; min-width: 0; margin: 0; padding: 0; }
+.block + .block { padding-top: 14px; border-top: 1px solid var(--line); }
+.block > h3 { margin: 0; color: var(--text); font-size: 13px; font-weight: 600; }
+
+/* Sections other than Buttons: one column of groups. A group is a glass panel in neon and control, a grouped
+   list in ipad, and in matte only a hairline above it: never a card inside a card. */
+.page { padding: 24px 28px 32px; }
+.page > * { max-width: 760px; }
+.grp { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px; border-radius: var(--panel-r); background: var(--panel); box-shadow: var(--panel-shadow); }
+.grp + .grp { margin-top: var(--layout-pad); border-top: 1px solid var(--col-line); }
+.grp > h2 { margin: 0; color: var(--text); font-size: 15px; }
+.grp > .hint, .con-info > .hint { margin: 0; }
+.page > .msg { margin-bottom: 12px; }
+.set-fields { max-width: 320px; }
+.msg { margin: 0; color: var(--err-text); font-size: 13px; }
+.msg:empty { display: none; }
+.err { color: var(--err-text); }
+.warn { margin: 0; color: var(--err-text); }
+.row.start { flex-wrap: wrap; align-items: center; }
+.row.start > .btn { flex: none; }
+.quick { margin-top: 20px; flex-wrap: wrap; }
+.quick > .btn { flex: none; }
+a { color: var(--accent-default); text-underline-offset: 2px; }
+a.btn { display: inline-flex; align-items: center; color: var(--text); text-decoration: none; }
+.upd-out { color: var(--text); font-size: 13px; }
+.upd-out.err { color: var(--err-text); }
+.urls { margin: 0; padding: 0; list-style: none; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.urls li:first-child { color: var(--accent-default); }
+.sub { color: var(--muted); font-size: 13px; }
+
+/* Overview: label and value rows. */
+.facts { margin: 0; }
+.facts > div { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 4px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.facts > div:first-child { padding-top: 0; }
+.facts > div:last-child { padding-bottom: 0; border-bottom: 0; }
+.facts dt { padding-top: 2px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.facts dd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.facts dd > .urls { flex: 0 0 100%; }
+.facts .btn { min-height: 36px; } /* keeps the row height; still above the 24px target minimum */
+
+/* Connect: the QR code on white beside the code, as the old connect page. */
+.connect { flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 24px 32px; }
+.connect > .msg { flex: 0 0 100%; }
+.qr { flex: none; display: flex; flex-direction: column; gap: 12px; width: 224px; }
+.qr img { display: block; width: 224px; height: auto; padding: 12px; border-radius: var(--radius); background: #fff; }
+.con-info { flex: 1 1 240px; display: flex; flex-direction: column; align-items: flex-start; gap: 14px; min-width: 0; }
+.con-info > h2 { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+.code { margin: -8px 0 4px; font-size: 44px; font-weight: 600; letter-spacing: .2em; font-variant-numeric: tabular-nums; }
+
+/* Integrations */
+.int { display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 420px; margin: 0; padding: 0; border: 0; }
 .int > legend { padding: 0; margin-bottom: 12px; color: var(--text); font-size: 14px; font-weight: 600; }
-.int-body > .hint { grid-column: 1 / -1; margin: 0; }
 .setup-msg { margin: -6px 0 0; color: var(--text); font-size: 13px; }
 .setup-msg:empty { display: none; }
 .setup-msg.err { color: var(--err-text); }
 
 /* Devices: one row per paired device; every target is 44px or more. */
-.devices { width: min(640px, calc(100% - 32px)); }
-.dev-hint { margin: 0; padding: 12px 20px 0; }
-.dev-list { margin: 0; padding: 8px 20px 20px; overflow-y: auto; list-style: none; }
+.dev-list { margin: 0; padding: 0; list-style: none; }
 .dev-list li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .dev-list li:last-child { border-bottom: 0; }
 .dev-main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
@@ -726,7 +810,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   .btn.primary:hover:not(:disabled) { border-color: var(--primary-line); background: var(--primary-hover); }
   .btn.danger:hover:not(:disabled) { border-color: var(--err-line); background: var(--err-bg); }
   .bar .btn:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
-  .page-list button:not([aria-current]):hover { color: var(--text); background: var(--raise); }
+  .page-list button:not([aria-current]):hover, .nav a:not([aria-current]):hover { color: var(--text); background: var(--raise); }
   .btn.add:hover:not(:disabled) { color: var(--text); background: transparent; }
   input[type="text"]:hover, input[type="number"]:hover, input[type="password"]:hover, select:hover, textarea:hover, .sym-btn:hover:not(:disabled) { border-color: var(--line-hover); }
   .key:hover::before { opacity: var(--edge-hover); }
@@ -750,8 +834,8 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   opacity: .35;
 }
 :root[data-theme="neon"] .key.is-sel::after { opacity: 1; }
-:root[data-theme="neon"] .page-list button { border-radius: 999px; }
-:root[data-theme="neon"] .page-list button[aria-current]::before { border-color: var(--accent-default); box-shadow: 0 0 12px -2px var(--accent-default); }
+:root[data-theme="neon"] .page-list button, :root[data-theme="neon"] .nav a { border-radius: 999px; }
+:root[data-theme="neon"] .page-list button[aria-current]::before, :root[data-theme="neon"] .nav a[aria-current]::before { border-color: var(--accent-default); box-shadow: 0 0 12px -2px var(--accent-default); }
 
 /* Design: ipad, own rules. Settings-style groups; each key's icon on a square in its category color
    or the button's own, the glyph white or near-black, whichever reads better (editor.js sets ink-dark). */
@@ -761,6 +845,8 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   background: var(--group);
 }
 :root[data-theme="ipad"] .pages-col .fields { margin-top: 20px; border-top: 0; }
+:root[data-theme="ipad"] .grp { background: var(--group); border-radius: 12px; }
+:root[data-theme="ipad"] .grp + .grp { margin-top: 20px; border-top: 0; }
 :root[data-theme="ipad"] .step { border-color: transparent; }
 :root[data-theme="ipad"] .key[data-cat="media"] { --cat: var(--cat-media); --glyph-text: var(--ink-dark); }
 :root[data-theme="ipad"] .key[data-cat="app"] { --cat: var(--cat-app); --glyph-text: var(--ink-dark); }
@@ -928,7 +1014,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 :root[data-mode="light"] .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
 :root[data-mode="light"][data-theme="control"] .key.own-dim-light:not(.is-sel) > .icon:not(.icon-img) { color: var(--text); }
 :root[data-mode="light"][data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 12px -4px var(--accent); }
-:root[data-mode="light"][data-theme="neon"] .page-list button[aria-current]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
+:root[data-mode="light"][data-theme="neon"] .page-list button[aria-current]::before, :root[data-mode="light"][data-theme="neon"] .nav a[aria-current]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
 @media (prefers-contrast: more) {
   :root[data-mode="light"], :root[data-mode="light"][data-theme] { --muted: var(--text); --label: var(--text); }
   :root[data-mode="light"] { --line: #868c94; --field-line: #5c626a; }
@@ -1062,7 +1148,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 :root:not([data-mode="dark"]) .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
 :root:not([data-mode="dark"])[data-theme="control"] .key.own-dim-light:not(.is-sel) > .icon:not(.icon-img) { color: var(--text); }
 :root:not([data-mode="dark"])[data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 12px -4px var(--accent); }
-:root:not([data-mode="dark"])[data-theme="neon"] .page-list button[aria-current]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
+:root:not([data-mode="dark"])[data-theme="neon"] .page-list button[aria-current]::before, :root:not([data-mode="dark"])[data-theme="neon"] .nav a[aria-current]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
 @media (prefers-contrast: more) {
   :root:not([data-mode="dark"]), :root:not([data-mode="dark"])[data-theme] { --muted: var(--text); --label: var(--text); }
   :root:not([data-mode="dark"]) { --line: #868c94; --field-line: #5c626a; }
@@ -1077,6 +1163,17 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 }
 } /* light copy end */
 
+/* Below 900px the sidebar becomes a row of tabs over the header. */
+@media (max-width: 899px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .side { flex-direction: row; align-items: center; padding: 6px 12px; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--line); }
+  .brand { display: none; }
+  .nav { display: flex; gap: 4px; }
+  .nav a { width: auto; margin-bottom: 0; white-space: nowrap; }
+  .page { padding: 20px 16px 28px; }
+  .facts > div { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* Narrow window or 200 % zoom: one column that scrolls as a whole. */
 @media (max-width: 860px) {
   .layout { display: block; overflow-y: auto; }
@@ -1084,7 +1181,6 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   .col + .col { margin-top: var(--layout-pad); }
   .pages-col { border-right: 0; border-bottom: 1px solid var(--col-line); }
   .form-col { border-left: 0; border-top: 1px solid var(--col-line); }
-  .int-body { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Stronger edges: hairlines and muted text step up, every key gets its outline. */

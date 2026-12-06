@@ -55,9 +55,9 @@ test("the editor's categories match the server's", () => {
   const editor = read('editor.js');
   const actions = new Function(between(editor, 'const ACTIONS = {', '};') + '\nreturn ACTIONS;')();
   const steps = new Function(between(editor, 'const STEP_ACTIONS = [', '];') + '\nreturn STEP_ACTIONS;')();
-  const html = read('editor.html');
+  const names = require('./presets.js').ACTION_NAMES;
   for (const a of Object.values(named)) {
-    assert.ok(Object.hasOwn(actions, a) && steps.includes(a) && html.includes(`<option value="${a}">`), a);
+    assert.ok(Object.hasOwn(actions, a) && steps.includes(a) && Object.hasOwn(names, a), a);
   }
 });
 

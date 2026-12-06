@@ -5,6 +5,7 @@ use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
 use crate::obs::{self, ObsCommand, ObsError, ObsReply};
 use crate::pairing::{self, same_secret, Change, PairResult, Pairing};
+use crate::{system::System, update};
 use axum::{
     body::Bytes,
     extract::{
@@ -15,7 +16,7 @@ use axum::{
     http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
     Extension, Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -39,7 +40,7 @@ pub struct AppState {
     pub media_control: Arc<dyn MediaControl>,
     /// Last config error printed, so reloads do not repeat the same console line.
     pub last_error: Mutex<Option<String>>,
-    /// Listening port; `/connect` only answers a `Host` naming it.
+    /// Listening port used by the local editor host check.
     pub port: u16,
     /// `port` from the TOML at startup; differs from `port` when it is 0 and the OS picked one.
     pub config_port: u16,
@@ -54,6 +55,7 @@ pub struct AppState {
     pub wants: Arc<crate::audio::Wants>,
     pub discord: Arc<dyn crate::discord::DiscordAudio>,
     pub mic: Arc<dyn crate::mic::MicAudio>,
+    pub system: Arc<dyn System>,
 }
 
 /// Hands the deck's `[obs]` to its handle; equal settings keep the connection,
@@ -254,18 +256,15 @@ fn category(a: &Action) -> &'static str {
     }
 }
 
-async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
-    if !authorized(&st, &headers) {
-        return err(StatusCode::UNAUTHORIZED, "Not paired");
-    }
-    // Read, parse and publish under the deck lock so overlapping reloads cannot interleave.
-    let mut deck = st.deck.lock().unwrap();
+/// Read, parse and publish tapamori.toml under the caller's deck lock so overlapping reloads cannot interleave.
+/// Returns the parse error, if any; the previous deck stays live then.
+fn reload_config(st: &Shared, deck: &mut Deck) -> Option<String> {
     let loaded = std::fs::read_to_string(&st.config_path)
         .map_err(|e| format!("could not read {}: {e}", st.config_path.display()))
         .and_then(|src| config::parse(&src));
-    let error = match loaded {
+    match loaded {
         Ok(new) => {
-            replace_deck(&st, &mut deck, new);
+            replace_deck(st, deck, new);
             *st.last_error.lock().unwrap() = None;
             None
         }
@@ -277,7 +276,15 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
             }
             Some(e)
         }
-    };
+    }
+}
+
+async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&st, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "Not paired");
+    }
+    let mut deck = st.deck.lock().unwrap();
+    let error = reload_config(&st, &mut deck);
     let refs = image_refs(&deck, &st.images_dir);
     let mut id = 0;
     let pages: Vec<_> = deck
@@ -985,23 +992,6 @@ fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
     addr.ip().is_loopback() && host_ok
 }
 
-/// Connect page: only for this PC, never cached, never framed. It holds no code and no address;
-/// it fetches them from `/api/editor/connect` with the secret the tray puts in the URL fragment.
-async fn connect(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
-    if !local_request(st.port, &addr, &headers) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    (
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
-        ],
-        include_bytes!("../web/connect.html"),
-    )
-        .into_response()
-}
-
 async fn editor_connect(State(st): State<Shared>) -> Response {
     let code = st.pairing.lock().unwrap().code().to_owned();
     ([(header::CACHE_CONTROL, "no-store")], Json(connect_info(&lan_urls(st.port), &code))).into_response()
@@ -1011,6 +1001,118 @@ async fn editor_connect(State(st): State<Shared>) -> Response {
 fn connect_info(urls: &[String], code: &str) -> serde_json::Value {
     let qr = urls.first().map(|first| format!("data:image/svg+xml;base64,{}", STANDARD.encode(qr_svg(first))));
     json!({ "code": code, "urls": urls, "qr": qr, "version": env!("CARGO_PKG_VERSION") })
+}
+
+async fn editor_status(State(st): State<Shared>) -> Response {
+    let devices = st.pairing.lock().unwrap().devices();
+    let online = devices.iter().filter(|device| device.online).count();
+    let obs = if st.obs.settings().is_none() {
+        "off"
+    } else if st.obs.current().is_some() {
+        "connected"
+    } else {
+        "disconnected"
+    };
+    // Same side effects as an iPad poll, so a hand-edited tapamori.toml shows without a deck open.
+    let error = reload_config(&st, &mut st.deck.lock().unwrap());
+    let status = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "port": st.port,
+        "urls": lan_urls(st.port),
+        "devices": { "total": devices.len(), "online": online },
+        "obs": obs,
+        "error": error,
+        "autostart": st.system.autostart(),
+    });
+    ([(header::CACHE_CONTROL, "no-store")], Json(status)).into_response()
+}
+
+async fn editor_set_autostart(
+    State(st): State<Shared>,
+    body: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let Some(on) = body.ok().and_then(|Json(value)| value.get("on")?.as_bool()) else {
+        return err(StatusCode::BAD_REQUEST, "Expected 'on' to be a boolean");
+    };
+    let result = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+        st.system.set_autostart(on)?;
+        Ok(st.system.autostart())
+    })
+    .await;
+    match result {
+        Ok(Ok(autostart)) => Json(json!({ "autostart": autostart })).into_response(),
+        Ok(Err(error)) => err(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        Err(error) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Could not set autostart: {error}"),
+        ),
+    }
+}
+
+async fn editor_new_pairing_code(State(st): State<Shared>) -> Response {
+    let mut pairing = st.pairing.lock().unwrap();
+    match pairing.new_code() {
+        Ok(()) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({ "code": pairing.code() })),
+        )
+            .into_response(),
+        Err(error) => {
+            let message = format!("Could not generate a new pairing code: {error}");
+            logln!("[pairing] {message}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, &message)
+        }
+    }
+}
+
+async fn editor_open_log(State(st): State<Shared>) -> Response {
+    let path = st.system.log_path();
+    editor_open_file(st, path, false).await
+}
+
+async fn editor_open_toml(State(st): State<Shared>) -> Response {
+    let path = st.config_path.clone();
+    editor_open_file(st, path, true).await
+}
+
+async fn editor_open_file(st: Shared, path: PathBuf, notepad_fallback: bool) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        st.system
+            .open_file(&path, notepad_fallback)
+            .map_err(|error| format!("Could not open {}: {error}", path.display()))
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(error)) => err(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        Err(error) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Could not open file: {error}"),
+        ),
+    }
+}
+
+async fn editor_check_update(State(st): State<Shared>) -> Response {
+    let Some(busy) = update::try_begin() else {
+        return err(StatusCode::CONFLICT, "A check is already running");
+    };
+    let outcome = tokio::task::spawn_blocking(move || {
+        let _busy = busy;
+        st.system.check_update()
+    })
+    .await
+    .unwrap_or_else(|error| update::Outcome::Failed(error.to_string()));
+    let result = match outcome {
+        update::Outcome::Newer { latest, url } => {
+            json!({ "status": "newer", "latest": latest, "url": url })
+        }
+        update::Outcome::Current | update::Outcome::NoRelease => json!({ "status": "current" }),
+        update::Outcome::Failed(error) => {
+            logln!("[update] {error}");
+            json!({ "status": "failed", "error": error })
+        }
+    };
+    Json(result).into_response()
 }
 
 /// Editor page: only for this PC, never cached, never framed. It never carries the secret;
@@ -1543,6 +1645,12 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/image/{name}", get(editor_get_image).delete(editor_delete_image))
         .route("/devices", get(editor_list_devices))
         .route("/connect", get(editor_connect))
+        .route("/status", get(editor_status))
+        .route("/autostart", put(editor_set_autostart))
+        .route("/pairing/new", post(editor_new_pairing_code))
+        .route("/open/log", post(editor_open_log))
+        .route("/open/toml", post(editor_open_toml))
+        .route("/update/check", post(editor_check_update))
         .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
         .route("/obs/scenes", get(|State(st)| editor_obs_names(st, ObsCommand::ListScenes)))
         .route("/obs/inputs", get(|State(st)| editor_obs_names(st, ObsCommand::ListInputs)))
@@ -1576,7 +1684,6 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/api/press", post(press).layer(DefaultBodyLimit::max(4096)))
         .route("/api/image/{name}", get(get_image))
         .route("/api/cover/{rev}", get(get_cover))
-        .route("/connect", get(connect))
         .route("/api/live", get(live).layer(Extension(PendingLive::default())))
         .with_state(state)
 }
@@ -1591,7 +1698,64 @@ mod tests {
     };
     use http_body_util::BodyExt;
     use serde_json::Value;
+    use std::collections::VecDeque;
     use tower::ServiceExt;
+
+    #[derive(Debug, PartialEq)]
+    enum SystemCall {
+        SetAutostart(bool),
+        OpenFile(PathBuf, bool),
+        CheckUpdate,
+    }
+
+    #[derive(Default)]
+    struct FakeSystem {
+        autostart: Mutex<bool>,
+        autostart_error: Mutex<Option<String>>,
+        open_error: Mutex<Option<String>>,
+        updates: Mutex<VecDeque<update::Outcome>>,
+        calls: Mutex<Vec<SystemCall>>,
+        log_path: PathBuf,
+    }
+
+    impl System for FakeSystem {
+        fn autostart(&self) -> bool {
+            *self.autostart.lock().unwrap()
+        }
+
+        fn set_autostart(&self, on: bool) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(SystemCall::SetAutostart(on));
+            if let Some(error) = self.autostart_error.lock().unwrap().clone() {
+                return Err(error);
+            }
+            *self.autostart.lock().unwrap() = on;
+            Ok(())
+        }
+
+        fn open_file(&self, path: &Path, notepad_fallback: bool) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(SystemCall::OpenFile(path.to_owned(), notepad_fallback));
+            self.open_error.lock().unwrap().clone().map_or(Ok(()), Err)
+        }
+
+        fn log_path(&self) -> PathBuf {
+            self.log_path.clone()
+        }
+
+        fn check_update(&self) -> update::Outcome {
+            self.calls.lock().unwrap().push(SystemCall::CheckUpdate);
+            self.updates
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("scripted update result")
+        }
+    }
 
     struct RecordingMedia {
         calls: Mutex<Vec<PlayerCmd>>,
@@ -1628,6 +1792,7 @@ mod tests {
         // Keeps `send` working before any socket subscribes.
         _live_rx: tokio::sync::watch::Receiver<crate::audio::LiveState>,
         obs: obs::TestObs,
+        system: Arc<FakeSystem>,
     }
 
     fn fx_with(toml: &str, deck: Deck) -> Fx {
@@ -1657,6 +1822,10 @@ mod tests {
         let (obs, test_obs) = obs::test_handle();
         let discord = Arc::new(crate::discord::FakeDiscord(Mutex::new(Some(false))));
         let mic = Arc::new(crate::mic::FakeMic(Mutex::new(vec![false, false])));
+        let system = Arc::new(FakeSystem {
+            log_path: dir.join("fake.log"),
+            ..Default::default()
+        });
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
             // `port = 0` lets the OS pick; model that with a fixed bound port.
@@ -1675,10 +1844,24 @@ mod tests {
             wants: Default::default(),
             discord: discord.clone(),
             mic: mic.clone(),
+            system: system.clone(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
-        let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, media_control, cfg, discord, mic, live_tx, _live_rx: live_rx, obs: test_obs }
+        let app =
+            router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
+        Fx {
+            app,
+            state,
+            calls,
+            media_control,
+            cfg,
+            discord,
+            mic,
+            live_tx,
+            _live_rx: live_rx,
+            obs: test_obs,
+            system,
+        }
     }
 
     fn fx() -> Fx {
@@ -1853,6 +2036,7 @@ mod tests {
             wants: Default::default(),
             discord: f.state.discord.clone(),
             mic: f.state.mic.clone(),
+            system: f.system.clone(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -2169,47 +2353,13 @@ mod tests {
         assert!(f.calls.lock().unwrap().is_empty());
     }
 
-    async fn get_connect(app: &Router, host: &str) -> (StatusCode, Option<String>, String) {
-        let req = Request::builder().uri("/connect").header("host", host).body(Body::empty()).unwrap();
-        let res = app.clone().oneshot(req).await.unwrap();
-        let cache = res.headers().get("cache-control").map(|v| v.to_str().unwrap().to_owned());
-        let status = res.status();
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        (status, cache, String::from_utf8(bytes.to_vec()).unwrap())
-    }
-
     #[tokio::test]
-    async fn connect_page_never_contains_the_code() {
+    async fn connect_page_is_gone() {
         let f = fx();
-        let port = f.state.port;
-        let code = f.state.pairing.lock().unwrap().code().to_owned();
-        let req = Request::builder().uri("/connect").header("host", format!("127.0.0.1:{port}")).body(Body::empty()).unwrap();
-        let (s, _, h, body) = send(&f, LOCAL, req).await;
-        assert_eq!(s, StatusCode::OK);
-        assert!(h["content-type"].to_str().unwrap().starts_with("text/html"));
-        assert_eq!(h["cache-control"], "no-store");
-        assert_eq!(h["content-security-policy"], "frame-ancestors 'none'");
-        assert!(!body.contains(&code));
-        assert!(body.contains("/api/editor/connect"));
-        for host in [format!("LOCALHOST:{port}"), format!("[::1]:{port}")] {
-            let (s, _, _) = get_connect(&f.app, &host).await;
-            assert_eq!(s, StatusCode::OK, "{host}");
-        }
-    }
-
-    #[tokio::test]
-    async fn connect_accepts_bare_loopback_hosts_only_on_port_80() {
-        let toml = "port = 80";
-        let default_http = fx_with(toml, config::parse(toml).unwrap());
-        let non_default = fx();
-        for host in ["localhost", "LOCALHOST", "127.0.0.1", "[::1]"] {
-            let (s, _, _) = get_connect(&default_http.app, host).await;
-            assert_eq!(s, StatusCode::OK, "{host}");
-            let (s, _, _) = get_connect(&non_default.app, host).await;
-            assert_eq!(s, StatusCode::NOT_FOUND, "{host}");
-        }
-        let (s, _, _) = get_connect(&default_http.app, "localhost:80").await;
-        assert_eq!(s, StatusCode::OK);
+        let req = editor_req(&f, "GET", "/connect", None);
+        let (status, _, _, body) = send(&f, LOCAL, req).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
     }
 
     #[test]
@@ -2266,24 +2416,6 @@ mod tests {
         assert_eq!(v["code"], code);
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
         assert!(v["urls"].is_array());
-    }
-
-    #[tokio::test]
-    async fn connect_rejects_foreign_host_and_remote_peer() {
-        let f = fx();
-        let port = f.state.port;
-        let code = f.state.pairing.lock().unwrap().code().to_owned();
-        let remote = router(f.state.clone()).layer(MockConnectInfo(SocketAddr::from(([192, 168, 1, 5], 5555))));
-        for (app, host) in [
-            (&f.app, format!("evil.example:{port}")),
-            (&remote, format!("localhost:{port}")),
-            (&f.app, "localhost:1".to_owned()),
-            (&f.app, "localhost".to_owned()),
-        ] {
-            let (s, _, body) = get_connect(app, &host).await;
-            assert_eq!(s, StatusCode::NOT_FOUND, "{host}");
-            assert!(!body.contains(&code), "{host}");
-        }
     }
 
     #[tokio::test]
@@ -2430,6 +2562,244 @@ mod tests {
         (status, serde_json::from_str(&text).unwrap_or(Value::Null), headers, text)
     }
 
+    #[tokio::test]
+    async fn status_reports_running_port_devices_obs_error_autostart() {
+        let toml = "port = 0";
+        let f = fx_with(toml, config::parse(toml).unwrap());
+        *f.system.autostart.lock().unwrap() = true;
+        let token = pair(&f).await;
+        pair(&f).await;
+        assert!(f
+            .state
+            .pairing
+            .lock()
+            .unwrap()
+            .connected(&token, 1)
+            .is_some());
+
+        let uri = "/api/editor/status";
+        let (status, value, _, _) = send(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            value,
+            json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "port": 54321,
+                "urls": lan_urls(54321),
+                "devices": { "total": 2, "online": 1 },
+                "obs": "off",
+                "error": null,
+                "autostart": true,
+            }),
+        );
+        std::fs::write(&f.state.config_path, "port = [").unwrap();
+        let (status, value, _, _) = send(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(value["error"].is_string());
+        std::fs::write(&f.state.config_path, "port = 0").unwrap();
+        let (_, value, _, _) = send(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+        assert!(value["error"].is_null());
+
+        let toml = "port = 0\n[obs]\n";
+        let configured = fx_with(toml, config::parse(toml).unwrap());
+        let (status, value, _, _) = send(
+            &configured,
+            LOCAL,
+            editor_req(&configured, "GET", uri, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["obs"], "disconnected");
+        configured
+            .obs
+            .state
+            .send_replace(Some(obs::ObsState::default()));
+        let (status, value, _, _) = send(
+            &configured,
+            LOCAL,
+            editor_req(&configured, "GET", uri, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["obs"], "connected");
+    }
+
+    #[tokio::test]
+    async fn autostart_put_sets_and_returns_state() {
+        let f = fx();
+        let req = editor_req(&f, "PUT", "/api/editor/autostart", Some(r#"{"on":true}"#));
+        let (status, value, _, _) = send(&f, LOCAL, req).await;
+        assert_eq!(
+            (status, value),
+            (StatusCode::OK, json!({ "autostart": true }))
+        );
+        assert_eq!(
+            *f.system.calls.lock().unwrap(),
+            [SystemCall::SetAutostart(true)]
+        );
+    }
+
+    #[tokio::test]
+    async fn autostart_failure_is_500_with_text() {
+        let f = fx();
+        *f.system.autostart_error.lock().unwrap() = Some("denied".into());
+        let req = editor_req(&f, "PUT", "/api/editor/autostart", Some(r#"{"on":true}"#));
+        let (status, value, _, _) = send(&f, LOCAL, req).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(value["error"].as_str().unwrap().contains("denied"));
+    }
+
+    #[tokio::test]
+    async fn autostart_put_rejects_non_bool() {
+        let f = fx();
+        for body in [r#"{"on":"yes"}"#, "{}", "[true]"] {
+            let req = editor_req(&f, "PUT", "/api/editor/autostart", Some(body));
+            let (status, _, _, _) = send(&f, LOCAL, req).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+        assert!(f.system.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pairing_new_unpairs_all_and_returns_code() {
+        let f = fx();
+        let token = pair(&f).await;
+        let old_code = f.state.pairing.lock().unwrap().code().to_owned();
+        assert_eq!(list_devices(&f).await.0.as_array().unwrap().len(), 1);
+        let req = editor_req(&f, "POST", "/api/editor/pairing/new", None);
+        let (status, value, _, _) = send(&f, LOCAL, req).await;
+        assert_eq!(status, StatusCode::OK);
+        let code = value["code"].as_str().unwrap();
+        assert_eq!(code.len(), 6);
+        assert!(code.bytes().all(|byte| byte.is_ascii_digit()));
+        assert_ne!(code, old_code.as_str());
+        assert_eq!(code, f.state.pairing.lock().unwrap().code());
+        assert_eq!(list_devices(&f).await.0, json!([]));
+        assert_eq!(
+            call(&f, "GET", "/api/deck", Some(&token), None).await.0,
+            StatusCode::UNAUTHORIZED,
+        );
+    }
+
+    #[tokio::test]
+    async fn pairing_new_save_failure_keeps_devices() {
+        let f = fx();
+        pair(&f).await;
+        let old_code = f.state.pairing.lock().unwrap().code().to_owned();
+        let state_path = f.cfg.with_file_name("state.json");
+        std::fs::remove_file(&state_path).unwrap();
+        std::fs::create_dir(&state_path).unwrap();
+
+        let req = editor_req(&f, "POST", "/api/editor/pairing/new", None);
+        let (status, value, _, _) = send(&f, LOCAL, req).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(value["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Could not generate a new pairing code: "));
+        assert_eq!(f.state.pairing.lock().unwrap().code(), old_code.as_str());
+        assert_eq!(list_devices(&f).await.0.as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn open_log_and_toml_call_system() {
+        let f = fx();
+        let routes = ["/api/editor/open/log", "/api/editor/open/toml"];
+        for uri in routes {
+            let (status, _, _, body) = send(&f, LOCAL, editor_req(&f, "POST", uri, None)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{uri}");
+            assert!(body.is_empty());
+        }
+        assert_eq!(
+            *f.system.calls.lock().unwrap(),
+            [
+                SystemCall::OpenFile(f.system.log_path.clone(), false),
+                SystemCall::OpenFile(f.cfg.clone(), true),
+            ],
+        );
+        *f.system.open_error.lock().unwrap() = Some("denied".into());
+        for uri in routes {
+            let (status, value, _, _) = send(&f, LOCAL, editor_req(&f, "POST", uri, None)).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            assert!(value["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("Could not open "));
+        }
+    }
+
+    #[tokio::test]
+    async fn update_check_maps_outcomes() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let f = fx();
+        let url = "https://example.invalid/tapamori";
+        f.system.updates.lock().unwrap().extend([
+            update::Outcome::Newer {
+                latest: "v0.16.0".into(),
+                url: url.into(),
+            },
+            update::Outcome::Current,
+            update::Outcome::NoRelease,
+            update::Outcome::Failed("timeout".into()),
+        ]);
+        for expected in [
+            json!({ "status": "newer", "latest": "v0.16.0", "url": url }),
+            json!({ "status": "current" }),
+            json!({ "status": "current" }),
+            json!({ "status": "failed", "error": "timeout" }),
+        ] {
+            let req = editor_req(&f, "POST", "/api/editor/update/check", None);
+            let (status, value, _, _) = send(&f, LOCAL, req).await;
+            assert_eq!((status, value), (StatusCode::OK, expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn update_check_busy_is_409() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let _busy = update::try_begin().unwrap();
+        let f = fx();
+        let req = editor_req(&f, "POST", "/api/editor/update/check", None);
+        let (status, value, _, _) = send(&f, LOCAL, req).await;
+        assert_eq!(
+            (status, value),
+            (
+                StatusCode::CONFLICT,
+                json!({ "error": "A check is already running" })
+            ),
+        );
+        assert!(f.system.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn editor_system_routes_need_secret() {
+        let f = fx();
+        for (method, uri, body) in [
+            ("GET", "/api/editor/status", None),
+            ("PUT", "/api/editor/autostart", Some(r#"{"on":true}"#)),
+            ("POST", "/api/editor/pairing/new", None),
+            ("POST", "/api/editor/open/log", None),
+            ("POST", "/api/editor/open/toml", None),
+            ("POST", "/api/editor/update/check", None),
+        ] {
+            let mut req = editor_req(&f, method, uri, body);
+            req.headers_mut().remove("x-tapamori-editor");
+            let (status, _, _, text) = send(&f, LOCAL, req).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert!(text.is_empty());
+
+            if method != "GET" {
+                let mut req = editor_req(&f, method, uri, body);
+                req.headers_mut()
+                    .insert(header::ORIGIN, "http://example.invalid".parse().unwrap());
+                let (status, _, _, text) = send(&f, LOCAL, req).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "cross-origin {method} {uri}");
+                assert!(text.is_empty());
+            }
+        }
+        assert!(f.system.calls.lock().unwrap().is_empty());
+    }
+
     async fn get_config(f: &Fx) -> Value {
         let (s, v, _, _) = send(f, LOCAL, editor_req(f, "GET", "/api/editor/config", None)).await;
         assert_eq!(s, StatusCode::OK);
@@ -2458,10 +2828,44 @@ mod tests {
         assert!(!body.contains(&secret), "the secret only travels in the tray's URL fragment");
         assert_eq!(h["cache-control"], "no-store");
         assert_eq!(h["content-security-policy"], "frame-ancestors 'none'");
-        for (peer, host) in [(LOCAL, format!("evil.com:{port}")), (REMOTE, format!("127.0.0.1:{port}"))] {
+        for host in [format!("LOCALHOST:{port}"), format!("[::1]:{port}")] {
+            let (s, _, _, _) = send(&f, LOCAL, page(host.clone())).await;
+            assert_eq!(s, StatusCode::OK, "{host}");
+        }
+        for (peer, host) in [
+            (LOCAL, format!("evil.com:{port}")),
+            (REMOTE, format!("127.0.0.1:{port}")),
+            (LOCAL, "localhost:1".to_owned()),
+        ] {
             let (s, _, _, body) = send(&f, peer, page(host.clone())).await;
             assert_eq!(s, StatusCode::NOT_FOUND, "{host}");
             assert!(!body.contains(&secret), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_accepts_bare_loopback_hosts_only_on_port_80() {
+        let toml = "port = 80";
+        let default_http = fx_with(toml, config::parse(toml).unwrap());
+        let non_default = fx();
+        for host in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "[::1]",
+            "localhost:80",
+        ] {
+            for (f, expected) in [
+                (&default_http, StatusCode::OK),
+                (&non_default, StatusCode::NOT_FOUND),
+            ] {
+                let req = Request::builder()
+                    .uri("/edit")
+                    .header("host", host)
+                    .body(Body::empty())
+                    .unwrap();
+                assert_eq!(send(f, LOCAL, req).await.0, expected, "{host}");
+            }
         }
     }
 

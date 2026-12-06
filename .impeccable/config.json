@@ -16,10 +16,10 @@
         "rule": "broken-image",
         "value": "*",
         "files": [
-          "web/connect.html"
+          "web/editor.html"
         ],
         "createdAt": "2026-12-04T08:31:49.062Z",
-        "reason": "controller (Claude): QR img src is set by script once /api/info returns; its container stays hidden until then"
+        "reason": "controller (Claude): QR img src is set by script once /api/editor/connect returns (Connect section, ex connect.html); its container stays hidden until then"
       },
       {
         "rule": "dark-glow",
@@ -56,6 +56,15 @@
         ],
         "createdAt": "2026-12-04T10:29:30.449Z",
         "reason": "controller (Claude): flagged #7fb4ff is the zero-blur 1px focus ring on inputs (matte accent); the only blurred glows are scoped to the neon theme the user chose (edge-only per v0.10 spec)"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "docs/superpowers/specs/assets/v0.10-mockups/apple-variants.html"
+        ],
+        "createdAt": "2026-12-06T15:13:42.006Z",
+        "reason": "Claude: archived v0.10 design mockup, not shipped UI"
       }
     ]
   }

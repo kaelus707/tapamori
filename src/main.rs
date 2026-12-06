@@ -17,6 +17,7 @@ mod obs;
 mod pairing;
 mod server;
 mod symbols;
+mod system;
 mod tray;
 mod update;
 
@@ -34,6 +35,7 @@ use config::{parse, Deck, DEFAULT_TOML};
 use lan::lan_urls;
 use pairing::Pairing;
 use server::{router, AppState};
+use system::WinSystem;
 use tokio::net::TcpListener;
 use tray::Command;
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
@@ -183,6 +185,10 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         wants,
         discord,
         mic,
+        system: Arc::new(WinSystem {
+            exe: exe.to_owned(),
+            dir: dir.to_owned(),
+        }),
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
 
@@ -204,32 +210,33 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
             tray::error_box(&error);
         }
     };
-    let connect = connect_url(port, &state.editor_secret);
-    let open_connect = || {
-        if !tray::open(&connect) {
+    let open_editor = |view: Option<&str>| {
+        let url = editor_url(port, &state.editor_secret, view);
+        if !tray::open(&url) {
             // The secret is shown only in the local dialog, never logged.
-            logln!("[open] Could not open the connect page in the browser");
-            tray::error_box(&format!("Open this address in your browser: {connect}"));
+            logln!("[open] Could not open the editor in the browser");
+            tray::error_box(&editor_open_failed(&url));
         }
     };
     if !state.pairing.lock().unwrap().has_devices() {
-        open_connect();
+        open_editor(Some("connect"));
     }
 
     let tooltip = match lan_urls(port).first() {
         Some(url) => format!("Tapamori – {url}"),
         None => "Tapamori".to_owned(),
     };
-    let result = tray::run(&tooltip, &|| autostart::is_enabled(exe), &mut |command| {
+    let result = tray::run(&tooltip, &|| state.system.autostart(), &mut |command| {
         match command {
-            Command::ShowConnect => open_connect(),
+            Command::OpenApp => open_editor(None),
+            Command::ShowConnect => open_editor(Some("connect")),
             Command::NewCode => {
                 if !tray::confirm("Generate a new code and unpair all devices?") {
                     return;
                 }
                 let result = state.pairing.lock().unwrap().new_code();
                 match result {
-                    Ok(()) => open_connect(),
+                    Ok(()) => open_editor(Some("connect")),
                     Err(error) => {
                         let error = format!("Could not generate a new pairing code: {error}");
                         logln!("[pairing] {error}");
@@ -237,46 +244,34 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
                     }
                 }
             }
-            Command::EditButtons => {
-                let url = editor_url(port, &state.editor_secret);
-                if !tray::open(&url) {
-                    // The secret is shown only in the local dialog, never logged.
-                    logln!("[open] Could not open the editor in the browser");
-                    tray::error_box(&editor_open_failed(&url));
-                }
-            }
+            Command::EditButtons => open_editor(Some("buttons")),
             Command::EditToml => {
-                let path = state.config_path.to_string_lossy();
-                if !tray::open(&path) && !tray::open_with("notepad.exe", &path) {
-                    open_failed(&path);
+                let path = &state.config_path;
+                if state.system.open_file(path, true).is_err() {
+                    open_failed(&path.to_string_lossy());
                 }
             }
             Command::OpenLog => {
-                let path = log::path().unwrap_or_else(|| dir.join("tapamori.log"));
-                let path = path.to_string_lossy();
-                if !tray::open(&path) {
-                    open_failed(&path);
+                let path = state.system.log_path();
+                if state.system.open_file(&path, false).is_err() {
+                    open_failed(&path.to_string_lossy());
                 }
             }
             Command::ToggleAutostart => {
-                let on = !autostart::is_enabled(exe);
-                if let Err(error) = autostart::set_enabled(exe, on) {
+                let on = !state.system.autostart();
+                if let Err(error) = state.system.set_autostart(on) {
                     logln!("[autostart] {error}");
                     tray::error_box(&error);
-                } else if on {
-                    warn_legacy_startup_shortcut();
                 }
             }
             Command::CheckUpdates => {
                 // The network call stays off the tray thread; `busy` keeps a second click out.
                 if let Some(busy) = update::try_begin() {
+                    let system = state.system.clone();
                     std::thread::spawn(move || {
                         let _busy = busy;
                         let current = env!("CARGO_PKG_VERSION");
-                        let outcome = update::outcome(
-                            update::fetch(&update::api_url(), update::TIMEOUT),
-                            current,
-                        );
+                        let outcome = system.check_update();
                         if let update::Outcome::Failed(reason) = &outcome {
                             logln!("[update] {reason}");
                         }
@@ -317,13 +312,11 @@ fn editor_secret() -> String {
 }
 
 /// The secret rides in the fragment: browsers never send it, and it stays out of the log.
-fn editor_url(port: u16, secret: &str) -> String {
-    format!("http://127.0.0.1:{port}/edit#{secret}")
-}
-
-/// Same as the editor: the connect page fetches the pairing code with the secret in the fragment.
-fn connect_url(port: u16, secret: &str) -> String {
-    format!("http://127.0.0.1:{port}/connect#{secret}")
+fn editor_url(port: u16, secret: &str, view: Option<&str>) -> String {
+    match view {
+        Some(view) => format!("http://127.0.0.1:{port}/edit?view={view}#{secret}"),
+        None => format!("http://127.0.0.1:{port}/edit#{secret}"),
+    }
 }
 
 /// The full URL with the secret: the bare `/edit` only shows a hint. Ctrl+C copies the dialog text.
@@ -338,39 +331,31 @@ fn open_failed(path: &str) {
     tray::error_box(&error);
 }
 
-/// A v0.1 Startup shortcut plus the Run key would start Tapamori twice at sign-in.
-fn warn_legacy_startup_shortcut() {
-    let Some(folder) = autostart::startup_folder() else {
-        return;
-    };
-    let names = autostart::legacy_startup_entries(&folder);
-    if names.is_empty() {
-        return;
-    }
-    let text = format!(
-        "A Tapamori shortcut is still in your Startup folder ({}). Delete it, or Tapamori starts twice at sign-in.",
-        names.join(", ")
-    );
-    logln!("[autostart] {text}");
-    tray::info_box(&text);
-    tray::open(&folder.to_string_lossy());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn editor_url_carries_the_secret_only_in_the_fragment() {
-        assert_eq!(editor_url(7878, "ab12"), "http://127.0.0.1:7878/edit#ab12");
-        let message = editor_open_failed(&editor_url(7878, "ab12"));
+        let message = editor_open_failed(&editor_url(7878, "ab12", None));
         assert!(message.ends_with("
 http://127.0.0.1:7878/edit#ab12"), "{message}");
     }
 
     #[test]
-    fn connect_url_carries_the_secret_only_in_the_fragment() {
-        assert_eq!(connect_url(7878, "ab12"), "http://127.0.0.1:7878/connect#ab12");
+    fn editor_url_with_view() {
+        assert_eq!(
+            editor_url(7878, "ab12", Some("connect")),
+            "http://127.0.0.1:7878/edit?view=connect#ab12",
+        );
+        assert_eq!(
+            editor_url(7878, "ab12", Some("buttons")),
+            "http://127.0.0.1:7878/edit?view=buttons#ab12",
+        );
+        assert_eq!(
+            editor_url(7878, "ab12", None),
+            "http://127.0.0.1:7878/edit#ab12"
+        );
     }
 
     #[test]

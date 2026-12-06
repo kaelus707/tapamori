@@ -161,6 +161,10 @@ pub fn api_url() -> String {
 
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
+// Route tests and the update unit test share the process-wide gate.
+#[cfg(test)]
+pub(crate) static CHECK_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub struct Busy;
 
 impl Drop for Busy {
@@ -617,6 +621,7 @@ mod tests {
 
     #[test]
     fn only_one_check_at_a_time() {
+        let _guard = CHECK_TEST_LOCK.blocking_lock();
         let busy = try_begin().unwrap();
         assert!(try_begin().is_none());
         drop(busy);

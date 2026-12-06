@@ -7,29 +7,27 @@
 <meta name="color-scheme" content="dark light">
 <link rel="icon" href="/icon.png">
 <link rel="stylesheet" href="/editor.css">
-<title>Tapamori: edit buttons</title>
+<title>Tapamori</title>
 </head>
 <body>
-<p id="nosecret" class="nosecret" hidden>Open the editor from the Tapamori tray menu (Edit buttons).</p>
+<p id="nosecret" class="nosecret" hidden>Open Tapamori from the tray menu.</p>
 
-<header class="top" id="top" hidden>
-  <img class="mark" src="/icon.png" alt="" width="24" height="24">
-  <h1>Edit buttons</h1>
+<div class="app" id="app" hidden>
+<nav class="side" aria-label="Tapamori">
+  <p class="brand"><img class="mark" src="/icon.png" alt="" width="24" height="24"> Tapamori</p>
+  <ul class="nav">
+    <li><a href="?view=overview" data-view="overview"><svg aria-hidden="true"><use href="/icons.svg#home-simple"/></svg>Overview</a></li>
+    <li><a href="?view=buttons" data-view="buttons"><svg aria-hidden="true"><use href="/icons.svg#view-columns-2"/></svg>Buttons</a></li>
+    <li><a href="?view=connect" data-view="connect"><svg aria-hidden="true"><use href="/icons.svg#link"/></svg>Connect</a></li>
+    <li><a href="?view=devices" data-view="devices"><svg aria-hidden="true"><use href="/icons.svg#antenna-signal"/></svg>Devices</a></li>
+    <li><a href="?view=settings" data-view="settings"><svg aria-hidden="true"><use href="/icons.svg#settings"/></svg>Settings</a></li>
+  </ul>
+</nav>
+
+<div class="main">
+<header class="top" id="top">
+  <h1 id="view-h" tabindex="-1"></h1>
   <p class="dirty" id="dirty" aria-live="polite"></p>
-  <button class="btn" id="integrations-open" type="button" aria-haspopup="dialog">Integrations</button>
-  <button class="btn" id="devices-open" type="button" aria-haspopup="dialog">Devices</button>
-  <label class="port">Design <select id="theme">
-    <option value="matte">Matte</option>
-    <option value="neon">Neon</option>
-    <option value="ipad">iPad</option>
-    <option value="control">Control Center</option>
-  </select></label>
-  <label class="port">Mode <select id="mode">
-    <option value="system">System</option>
-    <option value="dark">Dark</option>
-    <option value="light">Light</option>
-  </select></label>
-  <label class="port">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric"></label>
   <button class="btn" id="discard" type="button">Discard</button>
   <button class="btn primary" id="save" type="button" disabled>Save</button>
 </header>
@@ -37,7 +35,26 @@
 <div class="bar" id="bar" role="alert" hidden><span id="bar-msg"></span><button class="btn" id="bar-act" type="button" hidden></button></div>
 <p class="bar info" id="restart" role="status" hidden>Restart Tapamori to use the new port</p>
 
-<main class="layout" id="editor" hidden>
+<main class="views">
+<section class="view page" data-view="overview" hidden>
+  <p class="msg" id="ov-msg" role="alert"></p>
+  <div class="grp">
+    <dl class="facts">
+      <div><dt>Address</dt><dd><ul class="urls" id="ov-urls"></ul><p class="warn" id="ov-nonet" hidden>No network found. Connect this PC to your local network.</p><span class="sub" id="ov-port"></span></dd></div>
+      <div><dt>Devices</dt><dd><span id="ov-dev"></span> <a href="?view=devices" data-view="devices">Manage</a></dd></div>
+      <div><dt>OBS</dt><dd><span id="ov-obs"></span> <a href="?view=settings" data-view="settings">Settings</a></dd></div>
+      <div id="ov-err-row" hidden><dt>Configuration error</dt><dd class="err" id="ov-err"></dd></div>
+      <div><dt>Version</dt><dd><span id="ov-ver"></span> <button class="btn upd" type="button" data-out="ov-upd">Check for updates</button><span class="upd-out" id="ov-upd" role="status"></span></dd></div>
+    </dl>
+  </div>
+  <div class="row quick">
+    <a class="btn" href="?view=buttons" data-view="buttons">Edit buttons</a>
+    <a class="btn" href="?view=connect" data-view="connect">Connect a device</a>
+  </div>
+</section>
+
+<section class="view buttons" data-view="buttons" hidden>
+<div class="layout" id="editor" hidden>
   <section class="col pages-col" aria-labelledby="pages-h">
     <h2 id="pages-h">Pages</h2>
     <ul class="page-list" id="page-list"></ul>
@@ -65,60 +82,9 @@
     <h2 id="form-h">Button</h2>
     <p class="empty" id="form-empty">Select a button, or add one with + Button.</p>
     <div class="fields" id="form" hidden>
-      <label class="field">Label <input id="f-label" type="text" autocomplete="off"></label>
-      <div class="field">
-        <span id="f-symbol-h" aria-hidden="true">Symbol</span>
-        <button class="btn sym-btn" id="f-symbol" type="button" aria-haspopup="dialog"><span class="sr-only">Symbol: </span><span id="f-symbol-name"></span><span class="sym-act">Choose…</span></button>
-      </div>
-      <label class="field" id="f-icon-row">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
-      <fieldset class="field image" id="f-image-row">
-        <legend>Image</legend>
-        <div class="img-row"><span class="img-view" id="f-img-view"></span><span class="img-name" id="f-img-name"></span></div>
-        <div class="row">
-          <button class="btn" id="img-choose" type="button">Choose…</button>
-          <button class="btn" id="img-upload" type="button">Upload…</button>
-          <button class="btn" id="img-remove" type="button">Remove</button>
-        </div>
-        <input id="img-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
-      </fieldset>
-      <fieldset class="field color">
-        <legend>Color</legend>
-        <input id="f-color" type="color" aria-label="Button color">
-        <label class="check"><input id="f-nocolor" type="checkbox"> None</label>
-      </fieldset>
-      <label class="field">Action
-        <select id="f-action" aria-describedby="f-does">
-          <optgroup label="Custom" id="f-custom">
-          <option value="launch">Own program, file or link…</option>
-          <option value="hotkey">Own key combination…</option>
-          <option value="text">Type text</option>
-          <option value="url">Open a link</option>
-          <option value="multi">Macro: several steps</option>
-          <option value="page">Go to page</option>
-          <option value="volume">Volume slider</option>
-          <option value="volume_up">Volume up</option>
-          <option value="volume_down">Volume down</option>
-          <option value="mute">Mute</option>
-          <option value="now_playing">Now playing: title, play or pause</option>
-          <option value="stat">Show CPU, RAM or the time</option>
-          <option value="play_pause">Play or pause</option>
-          <option value="next">Next track</option>
-          <option value="previous">Previous track</option>
-          <option value="lock">Lock the PC</option>
-          <option value="obs_scene">OBS: switch scene</option>
-          <option value="obs_record">OBS: start or stop recording</option>
-          <option value="obs_stream">OBS: start or stop streaming</option>
-          <option value="obs_mute">OBS: mute or unmute a source</option>
-          <option value="obs_replay">OBS: start or stop the replay buffer</option>
-          <option value="obs_replay_save">OBS: save the replay</option>
-          <option value="obs_virtualcam">OBS: start or stop the virtual camera</option>
-          <option value="obs_studio">OBS: studio mode on or off</option>
-          <option value="obs_transition">OBS: studio mode transition</option>
-          <option value="obs_record_pause">OBS: pause or resume recording</option>
-          <option value="obs_screenshot">OBS: screenshot of the program</option>
-          </optgroup>
-        </select>
-      </label>
+      <section class="block" aria-labelledby="blk-action">
+        <h3 id="blk-action">Action</h3>
+        <button class="btn sym-btn" id="f-action" type="button" aria-haspopup="dialog" aria-describedby="f-does"><span class="sr-only">Action: </span><span id="f-action-name"></span><span class="sym-act">Choose…</span></button>
       <p class="hint" id="f-does" aria-live="polite"></p>
       <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
       <p class="hint" id="f-target-hint" hidden></p>
@@ -142,12 +108,40 @@
         <option value="clock">Clock</option>
       </select></label>
       <label class="field" data-field="page">Page <select id="f-page"></select></label>
-      <label class="field" id="f-size-row">Size <select id="f-size"></select></label>
       <label class="field" id="f-layout-row">Layout <select id="f-layout">
         <option value="player-compact">Compact</option>
         <option value="player-cover">Cover</option>
       </select></label>
       <label class="check" id="f-repeat-row"><input id="f-repeat" type="checkbox"> Repeat while held</label>
+      </section>
+      <section class="block" aria-labelledby="blk-look">
+        <h3 id="blk-look">Appearance</h3>
+      <label class="field">Label <input id="f-label" type="text" autocomplete="off"></label>
+      <div class="field">
+        <span id="f-symbol-h" aria-hidden="true">Symbol</span>
+        <button class="btn sym-btn" id="f-symbol" type="button" aria-haspopup="dialog"><span class="sr-only">Symbol: </span><span id="f-symbol-name"></span><span class="sym-act">Choose…</span></button>
+      </div>
+      <label class="field" id="f-icon-row">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
+      <fieldset class="field image" id="f-image-row">
+        <legend>Image</legend>
+        <div class="img-row"><span class="img-view" id="f-img-view"></span><span class="img-name" id="f-img-name"></span></div>
+        <div class="row">
+          <button class="btn" id="img-choose" type="button">Choose…</button>
+          <button class="btn" id="img-upload" type="button">Upload…</button>
+          <button class="btn" id="img-remove" type="button">Remove</button>
+        </div>
+        <input id="img-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      </fieldset>
+      <fieldset class="field color">
+        <legend>Color</legend>
+        <input id="f-color" type="color" aria-label="Button color">
+        <label class="check"><input id="f-nocolor" type="checkbox"> None</label>
+      </fieldset>
+      </section>
+      <section class="block" aria-labelledby="blk-size">
+        <h3 id="blk-size">Size</h3>
+      <label class="field" id="f-size-row"><span class="sr-only">Size</span> <select id="f-size"></select></label>
+      </section>
       <div class="row" role="group" aria-label="Order in the file">
         <button class="btn" id="b-earlier" type="button">Earlier</button>
         <button class="btn" id="b-later" type="button">Later</button>
@@ -161,25 +155,62 @@
         <kbd>Delete</kbd> deletes, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves.</p>
     </div>
   </section>
-</main>
+</div>
+</section>
 
-<dialog class="ask" id="ask">
-  <form method="dialog">
-    <p id="ask-text"></p>
-    <div class="row end">
-      <button class="btn" value="" type="submit">Cancel</button>
-      <button class="btn primary" id="ask-ok" value="ok" type="submit"></button>
+<section class="view page" data-view="connect" hidden>
+  <div class="grp connect">
+    <p class="msg" id="con-msg" role="alert"></p>
+    <div class="qr" id="con-address" hidden>
+      <img id="con-qr" alt="" width="200" height="200">
+      <ul class="urls" id="con-urls"></ul>
     </div>
-  </form>
-</dialog>
-
-<dialog class="pick integrations" id="integrations" aria-labelledby="int-h">
-  <div class="pick-head">
-    <h2 id="int-h">Integrations</h2>
-    <button class="btn" id="int-close" type="button">Close</button>
+    <p class="warn" id="con-nonet" hidden>No network found. Connect this PC to your local network.</p>
+    <div class="con-info">
+      <p class="hint">Scan the QR code with the iPad camera, then enter the code. The iPad and this PC must be on the same network.</p>
+      <h2 id="con-code-h">Pairing code</h2>
+      <p class="code" id="con-code" aria-labelledby="con-code-h"></p>
+      <button class="btn" id="pair-new" type="button" aria-describedby="pair-note">New pairing code…</button>
+      <p class="hint" id="pair-note">Applies at once: every paired device must enter the new code.</p>
+      <p class="msg" id="pair-msg" role="alert"></p>
+    </div>
   </div>
-  <p class="pick-msg" id="int-msg" role="alert"></p>
-  <div class="int-body">
+</section>
+
+<section class="view page" data-view="devices" hidden>
+  <div class="grp">
+    <p class="hint dev-hint">Applies at once. Renaming and unpairing are not part of tapamori.toml.</p>
+    <p class="msg" id="dev-msg" role="alert"></p>
+    <ul class="dev-list" id="dev-list"></ul>
+    <p class="empty" id="dev-empty" hidden>No devices paired. <a href="?view=connect" data-view="connect">Connect a device</a></p>
+  </div>
+</section>
+
+<section class="view page" data-view="settings" hidden>
+  <div id="draft-settings">
+  <section class="grp" aria-labelledby="deck-h">
+    <h2 id="deck-h">Deck</h2>
+    <div class="fields set-fields">
+      <label class="field">Design <select id="theme">
+        <option value="matte">Matte</option>
+        <option value="neon">Neon</option>
+        <option value="ipad">iPad</option>
+        <option value="control">Control Center</option>
+      </select></label>
+      <label class="field">Mode <select id="mode">
+        <option value="system">System</option>
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+      </select></label>
+      <label class="field">Default columns <input id="columns" type="number" min="1" max="12" step="1" inputmode="numeric"></label>
+      <label class="field">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric" aria-describedby="port-hint"></label>
+      <p class="hint" id="port-hint">Applies after restarting Tapamori</p>
+    </div>
+  </section>
+
+  <section class="grp" aria-labelledby="int-h">
+    <h2 id="int-h">Integrations</h2>
+    <p class="msg" id="int-msg" role="alert"></p>
     <fieldset class="int">
       <legend>OBS</legend>
       <button class="btn" id="obs-setup" type="button" aria-describedby="obs-setup-hint">Set up OBS</button>
@@ -193,18 +224,34 @@
       </div>
     </fieldset>
     <p class="hint">The password is stored as plain text in tapamori.toml.</p>
+  </section>
   </div>
-</dialog>
 
-<dialog class="pick devices" id="devices" aria-labelledby="dev-h">
-  <div class="pick-head">
-    <h2 id="dev-h">Devices</h2>
-    <button class="btn" id="dev-close" type="button">Close</button>
-  </div>
-  <p class="pick-msg" id="dev-msg" role="alert"></p>
-  <p class="hint dev-hint">Renaming and unpairing take effect at once. They are not part of tapamori.toml.</p>
-  <ul class="dev-list" id="dev-list"></ul>
-  <p class="empty" id="dev-empty" hidden>No devices paired. Show the pairing code from the tray menu.</p>
+  <section class="grp" aria-labelledby="sys-h">
+    <h2 id="sys-h">System</h2>
+    <p class="hint">Applies at once</p>
+    <label class="check"><input id="autostart" type="checkbox" role="switch"> Start with Windows</label>
+    <div class="row start"><button class="btn upd" type="button" data-out="set-upd">Check for updates</button><span class="upd-out" id="set-upd" role="status"></span></div>
+    <div class="row start">
+      <button class="btn" id="open-log" type="button">Open log</button>
+      <button class="btn" id="open-toml" type="button" aria-describedby="toml-note">Edit tapamori.toml</button>
+    </div>
+    <p class="hint" id="toml-note" hidden>Save or discard your changes here first</p>
+    <p class="setup-msg" id="sys-msg" role="status"></p>
+  </section>
+</section>
+</main>
+</div>
+</div>
+
+<dialog class="ask" id="ask">
+  <form method="dialog">
+    <p id="ask-text"></p>
+    <div class="row end">
+      <button class="btn" value="" type="submit">Cancel</button>
+      <button class="btn primary" id="ask-ok" value="ok" type="submit"></button>
+    </div>
+  </form>
 </dialog>
 
 <dialog class="pick symbols" id="symbols" aria-labelledby="sym-h">
@@ -213,6 +260,16 @@
     <button class="btn" id="sym-close" type="button">Close</button>
   </div>
   <div class="sym-grid" id="sym-grid" role="group" aria-labelledby="sym-h"></div>
+</dialog>
+
+<dialog class="pick actions" id="action-menu" aria-labelledby="am-h">
+  <div class="pick-head">
+    <h2 id="am-h">Action</h2>
+    <button class="btn" id="am-close" type="button">Close</button>
+  </div>
+  <div class="am-search"><input id="am-q" type="search" autocomplete="off" spellcheck="false" aria-label="Search actions" placeholder="Search actions"></div>
+  <div class="am-body" id="am-body"></div>
+  <p class="empty" id="am-empty" hidden>No matching action</p>
 </dialog>
 
 <dialog class="pick" id="pick" aria-labelledby="pick-h">
