@@ -1,0 +1,50 @@
+[
+  {
+    "name": "v012_flow_5",
+    "columns": 5,
+    "buttons": [{"kind": "key"}, {"kind": "key"}, {"kind": "key"}, {"kind": "key"}, {"kind": "key"}, {"kind": "key"}, {"kind": "key"}],
+    "cells": [[1, 1, 1, 1], [1, 2, 1, 1], [1, 3, 1, 1], [1, 4, 1, 1], [1, 5, 1, 1], [2, 1, 1, 1], [2, 2, 1, 1]]
+  },
+  {
+    "name": "v012_volume_between",
+    "columns": 5,
+    "buttons": [{"kind": "key"}, {"kind": "key"}, {"kind": "key"}, {"kind": "volume"}, {"kind": "key"}, {"kind": "key"}],
+    "cells": [[1, 1, 1, 1], [1, 2, 1, 1], [1, 3, 1, 1], [2, 1, 5, 1], [3, 1, 1, 1], [3, 2, 1, 1]]
+  },
+  {
+    "name": "v012_players",
+    "columns": 5,
+    "buttons": [{"kind": "key"}, {"kind": "player:compact"}, {"kind": "key"}, {"kind": "player:cover"}],
+    "cells": [[1, 1, 1, 1], [2, 1, 5, 2], [4, 1, 1, 1], [5, 1, 5, 4]]
+  },
+  {
+    "name": "columns_3_compact",
+    "columns": 3,
+    "buttons": [{"kind": "player:compact"}],
+    "cells": [[1, 1, 3, 2]]
+  },
+  {
+    "name": "pinned_gap",
+    "columns": 5,
+    "buttons": [{"kind": "key", "row": 1, "col": 3}, {"kind": "key"}, {"kind": "key"}],
+    "cells": [[1, 3, 1, 1], [1, 1, 1, 1], [1, 2, 1, 1]]
+  },
+  {
+    "name": "place_skips_pinned_cells",
+    "columns": 5,
+    "buttons": [{"kind": "key"}, {"kind": "key"}, {"kind": "key", "row": 1, "col": 2, "size": "2x2"}, {"kind": "key"}, {"kind": "key"}],
+    "cells": [[1, 1, 1, 1], [1, 4, 1, 1], [1, 2, 2, 2], [1, 5, 1, 1], [2, 1, 1, 1]]
+  },
+  {
+    "name": "sized_unpinned",
+    "columns": 5,
+    "buttons": [{"kind": "key"}, {"kind": "key"}, {"kind": "key"}, {"kind": "key"}, {"kind": "key", "size": "2x2"}],
+    "cells": [[1, 1, 1, 1], [1, 2, 1, 1], [1, 3, 1, 1], [1, 4, 1, 1], [2, 1, 2, 2]]
+  },
+  {
+    "name": "explicit_full_sizes",
+    "columns": 3,
+    "buttons": [{"kind": "player:compact", "size": "full"}, {"kind": "key", "size": "fullx3"}, {"kind": "key"}],
+    "cells": [[1, 1, 3, 2], [3, 1, 3, 3], [6, 1, 1, 1]]
+  }
+]

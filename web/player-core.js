@@ -42,15 +42,15 @@ var TapamoriPlayer = (function () {
   }
 
   // Player heights in px, as app.css draws them: padding 16 (12 stacked), title + artist 48 (+16 album), progress 44 inline or
-  // 48 with the times under the bar, controls 64, volume 44, and the margins between them. Roomy (pl-roomy) scales them up:
-  // title + artist 68 (+20 album), progress 52 under the bar, controls 88 (the play button), wider margins.
-  var SIDE_MIN = 336, ROOMY_W = 448, ROOMY_INFO = 264; // narrowest text column for five controls in a row, normal and roomy
+  // 48 with the times under the bar, controls 64, volume 44 (Cover has one too), and the margins between them. Roomy (pl-roomy) scales them up:
+  // title + artist 68 (+20 album), progress 52 under the bar, controls 88 (the play button), volume 44 + 16, wider margins.
+  var SIDE_MIN = 336, ROOMY_W = 448, ROOMY_INFO = 324; // narrowest text column for five controls in a row, normal and roomy
 
   // The smallest card height that fits; w and h are the card's outer size.
   function need(cover, stack, w) {
     var pad = stack ? 24 : 32;
     if (!cover) return pad + (stack ? 48 + 8 + 48 + 4 + 64 + 4 + 44 : 64 + 8 + 44 + 4 + 44);
-    return stack ? pad + Math.round((w - pad) * 0.6) + 12 + 172 : pad + 188;
+    return stack ? pad + Math.round((w - pad) * 0.6) + 12 + 220 : pad + 236;
   }
 
   // Compact: one column (title, progress, controls, volume) on a phone or when it is tall; else title and controls share a row.
@@ -63,7 +63,7 @@ var TapamoriPlayer = (function () {
       if (!stack) { col = roomy = ih >= 304 + 24; if (!roomy) roomy = ih >= 212 + 48; }
       return { col: col, roomy: roomy };
     }
-    var info = stack ? 172 : 188;
+    var info = stack ? 220 : 236;
     if (stack) { side = Math.min(Math.round(iw * 0.6), ih - 12 - info); top = true; }
     else if (iw > ih && ih >= ROOMY_INFO + 48 && Math.min(ih, iw - 24 - ROOMY_W) >= 160) {
       side = Math.min(ih, iw - 24 - ROOMY_W); top = false; roomy = true;

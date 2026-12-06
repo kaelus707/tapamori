@@ -1,5 +1,5 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
-use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIMED_OUT, MEDIA_COMMAND_TIMEOUT};
+use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIMED_OUT, MEDIA_COMMAND_TIMEOUT, PLAYER_CHANGED};
 use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
@@ -53,6 +53,7 @@ pub struct AppState {
     /// What the poller reads; set from the deck so nothing is queried for tiles that are not shown.
     pub wants: Arc<crate::audio::Wants>,
     pub discord: Arc<dyn crate::discord::DiscordAudio>,
+    pub mic: Arc<dyn crate::mic::MicAudio>,
 }
 
 /// Hands the deck's `[obs]` to its handle; equal settings keep the connection,
@@ -71,6 +72,7 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
         kinds.contains(&StatKind::Clock),
     );
     st.wants.discord.store(deck.shows_discord_sound(), std::sync::atomic::Ordering::Relaxed);
+    st.wants.mic.store(deck.shows_mic_mute(), std::sync::atomic::Ordering::Relaxed);
 }
 
 type Shared = Arc<AppState>;
@@ -227,11 +229,13 @@ fn category(a: &Action) -> &'static str {
         | Action::VolumeUp
         | Action::VolumeDown
         | Action::Volume { .. }
+        | Action::AppVolume { .. }
         | Action::NowPlaying
         | Action::Player { .. }
         | Action::DiscordMute { .. }
         | Action::DiscordDeafen { .. }
-        | Action::DiscordSound => "media",
+        | Action::DiscordSound
+        | Action::MicMute => "media",
         Action::Launch { .. } | Action::Url { .. } => "app",
         Action::Hotkey { .. } | Action::Text { .. } | Action::Multi { .. } => "key",
         Action::Lock | Action::Page { .. } => "system",
@@ -283,7 +287,8 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
             let buttons: Vec<_> = page
                 .buttons
                 .iter()
-                .map(|b| {
+                .zip(&page.cells)
+                .map(|(b, cell)| {
                     // Only the actions the UI draws state for; the action itself never leaves the PC.
                     let kind = match b.action {
                         Action::Mute => Some("mute"),
@@ -297,9 +302,14 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Player { .. } => Some("player"),
                         Action::Stat { .. } => Some("stat"),
                         Action::DiscordSound => Some("discord_sound"),
+                        Action::MicMute => Some("mic_mute"),
                         _ => b.action.obs_kind(),
                     };
                     let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
+                    button["row"] = json!(cell.row);
+                    button["col"] = json!(cell.col);
+                    button["w"] = json!(cell.w);
+                    button["h"] = json!(cell.h);
                     match &b.action {
                         Action::Page { page } => button["page"] = json!(page),
                         Action::Player { layout } => button["layout"] = json!(layout.as_str()),
@@ -312,8 +322,9 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                     button
                 })
                 .collect();
-            // `apps` stays on the PC.
-            json!({ "name": page.name, "columns": page.columns, "buttons": buttons })
+            // `apps` stays on the PC. `free`: a key has its own row and col, so the deck keeps every column, empty ones too.
+            let free = page.buttons.iter().any(|b| b.pos.is_some());
+            json!({ "name": page.name, "columns": page.columns, "free": free, "buttons": buttons })
         })
         .collect();
     Json(json!({
@@ -335,6 +346,9 @@ struct PressReq {
     /// `None` = omitted; an explicit `null` is `Some(Null)`, so it is rejected like any other bad value.
     #[serde(default, deserialize_with = "present")]
     value: Option<serde_json::Value>,
+    /// A player's `volume`: the live `media.target` the slider gesture started on.
+    #[serde(default)]
+    target: Option<String>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
@@ -384,7 +398,26 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         (button.label.clone(), button.action.clone(), st.obs.settings())
     };
     let action = match (action, req.cmd.as_deref()) {
-        (Action::Player { .. }, Some("volume")) => Action::Volume { level: None },
+        (Action::Player { .. }, Some("volume")) => {
+            let level = match req.value.as_ref().map(|v| v.as_u64().filter(|v| *v <= 100)) {
+                Some(Some(level)) => level as u8,
+                bad => {
+                    logln!("[press] rejected: invalid value for {label}");
+                    let reason = if bad.is_none() { "Missing value" } else { "Value must be a whole number from 0 to 100" };
+                    return err(StatusCode::BAD_REQUEST, reason);
+                }
+            };
+            let Some(target) = req.target.as_deref().and_then(parse_target) else {
+                logln!("[press] rejected: missing target for {label}");
+                return err(StatusCode::BAD_REQUEST, "Missing target");
+            };
+            // The player shows another app than when the gesture started: no mixer change, the deck stops this gesture.
+            if st.live.borrow().media.as_ref().map(|m| m.target) != Some(target) {
+                logln!("[press] {label}: the player changed");
+                return err(StatusCode::PRECONDITION_FAILED, PLAYER_CHANGED);
+            }
+            Action::AppVolume { level, target }
+        }
         (Action::Player { .. }, cmd) => {
             let duration = st.live.borrow().media.as_ref().and_then(|m| m.duration_ms);
             let cmd = match parse_player_command(cmd, req.value.as_ref(), duration) {
@@ -404,6 +437,7 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         (action, None) => action,
     };
     let action = match (action, req.value) {
+        (action @ Action::AppVolume { .. }, _) => action,
         (Action::Volume { .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
             Some(level) => Action::Volume { level: Some(level as u8) },
             None => {
@@ -432,12 +466,23 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             Err(f) => press_result(&label, Err(f)),
         };
     }
+    if action == Action::MicMute {
+        return match run_mic_mute(&st).await {
+            Ok(muted) => Json(json!({ "ok": true, "mic_muted": muted })).into_response(),
+            Err(f) => press_result(&label, Err(f)),
+        };
+    }
     let result = if action == Action::NowPlaying {
         run_player_command(&st, PlayerCmd::PlayPause).await
     } else {
         run_action(&st, action, None).await
     };
     press_result(&label, result)
+}
+
+/// A live `media.target`: 16 hex digits.
+fn parse_target(text: &str) -> Option<u64> {
+    (text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u64::from_str_radix(text, 16).ok()).flatten()
 }
 
 /// `duration_ms`: the latest live track's, if known; a seek past it is refused (Ruling X).
@@ -512,7 +557,9 @@ async fn run_player_command(st: &AppState, cmd: PlayerCmd) -> Result<(), Failure
             Err(MEDIA_COMMAND_TIMED_OUT.into())
         }
     };
-    result.map_err(|message| Failure::new(StatusCode::BAD_GATEWAY, &message))
+    // A volume gesture whose app is gone is refused quietly (412), as in `press`.
+    let gone = |message: &str| matches!(cmd, PlayerCmd::AppVolume { .. }) && message == PLAYER_CHANGED;
+    result.map_err(|message| Failure::new(if gone(&message) { StatusCode::PRECONDITION_FAILED } else { StatusCode::BAD_GATEWAY }, &message))
 }
 
 fn is_integration(action: &Action) -> bool {
@@ -531,6 +578,12 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     if action == Action::DiscordSound {
         return run_discord_sound(st).await.map(|_| ());
     }
+    if action == Action::MicMute {
+        return run_mic_mute(st).await.map(|_| ());
+    }
+    if let Action::AppVolume { level, target } = action {
+        return run_player_command(st, PlayerCmd::AppVolume { level, target }).await;
+    }
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
         Ok(result) => result.map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, &e)),
@@ -548,6 +601,18 @@ async fn run_discord_sound(st: &AppState) -> Result<bool, Failure> {
         Err(_) => return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "Discord did not answer in time")),
     };
     st.live.send_modify(|s| s.discord_sound = Some(muted));
+    Ok(muted)
+}
+
+/// Toggles the default microphones' mute off the async threads and publishes the new state at once, in toggle order.
+async fn run_mic_mute(st: &AppState) -> Result<bool, Failure> {
+    let (mic, live) = (st.mic.clone(), st.live.clone());
+    let job = tokio::task::spawn_blocking(move || crate::mic::toggle(&*mic, |muted| live.send_modify(|s| s.mic_muted = Some(muted))));
+    let muted = match tokio::time::timeout(MEDIA_COMMAND_TIMEOUT, job).await {
+        Ok(Ok(result)) => result.map_err(|e| Failure::new(StatusCode::BAD_GATEWAY, &e))?,
+        Ok(Err(_)) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")),
+        Err(_) => return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "The microphone did not answer in time")),
+    };
     Ok(muted)
 }
 
@@ -863,6 +928,8 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "repeat": m.repeat.map(Repeat::as_str),
             "cover": m.cover.as_ref().map(|c| &c.rev),
             "app": if m.spotify { "spotify" } else { "other" },
+            "app_volume": m.app_volume,
+            "target": format!("{:016x}", m.target),
         })
     });
     let stats = (!kinds.is_empty()).then(|| {
@@ -884,6 +951,9 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     message["obs"] = json!(obs);
     if deck.shows_discord_sound() {
         message["discord_sound"] = json!(s.discord_sound);
+    }
+    if deck.shows_mic_mute() {
+        message["mic_muted"] = json!(s.mic_muted);
     }
     message.to_string()
 }
@@ -979,10 +1049,15 @@ async fn editor_get_config(State(st): State<Shared>) -> Response {
         Ok(bytes) => bytes,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
     };
-    let parsed = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(config::parse_edit);
+    let parsed = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(config::parse_models);
     match parsed {
-        Ok(mut config) => {
+        Ok((deck, mut config)) => {
             config::redact_secrets(&mut config);
+            for (page, edit_page) in deck.pages.iter().zip(&mut config.pages) {
+                for (cell, button) in page.cells.iter().zip(&mut edit_page.buttons) {
+                    button.cell = Some(*cell);
+                }
+            }
             Json(json!({ "rev": rev_hex(&bytes), "config": config, "symbols": crate::symbols::SYMBOLS })).into_response()
         }
         Err(e) => err(
@@ -1490,6 +1565,7 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/icons.svg", get(|| async { asset("image/svg+xml", include_bytes!("../web/icons.svg")) }))
         .route("/presets.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/presets.js")) }))
         .route("/player-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/player-core.js")) }))
+        .route("/grid-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/grid-core.js")) }))
         .route("/keepawake.mp4", get(keepawake))
         .route("/editor.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/editor.css")) }))
         .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
@@ -1529,6 +1605,9 @@ mod tests {
         fn run(&self, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
             self.calls.lock().unwrap().push(cmd);
             self.deadlines.lock().unwrap().push(deadline);
+            if let PlayerCmd::AppVolume { level, target } = cmd {
+                return (self.runner)(&Action::AppVolume { level, target });
+            }
             let outcome = self.outcome.lock().unwrap().clone();
             match outcome {
                 Some(result) => result,
@@ -1544,6 +1623,7 @@ mod tests {
         media_control: Arc<RecordingMedia>,
         cfg: PathBuf,
         discord: Arc<crate::discord::FakeDiscord>,
+        mic: Arc<crate::mic::FakeMic>,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
         // Keeps `send` working before any socket subscribes.
         _live_rx: tokio::sync::watch::Receiver<crate::audio::LiveState>,
@@ -1576,6 +1656,7 @@ mod tests {
         let (live_tx, live_rx) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
         let discord = Arc::new(crate::discord::FakeDiscord(Mutex::new(Some(false))));
+        let mic = Arc::new(crate::mic::FakeMic(Mutex::new(vec![false, false])));
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
             // `port = 0` lets the OS pick; model that with a fixed bound port.
@@ -1593,10 +1674,11 @@ mod tests {
             macro_lock: Default::default(),
             wants: Default::default(),
             discord: discord.clone(),
+            mic: mic.clone(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, media_control, cfg, discord, live_tx, _live_rx: live_rx, obs: test_obs }
+        Fx { app, state, calls, media_control, cfg, discord, mic, live_tx, _live_rx: live_rx, obs: test_obs }
     }
 
     fn fx() -> Fx {
@@ -1656,6 +1738,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deck_json_has_cells() {
+        let src = "columns=5\n[[page]]\nname='Main'\ncolumns=3\n\
+            [[page.button]]\nlabel='Auto'\naction='mute'\n\
+            [[page.button]]\nlabel='Pinned'\naction='mute'\nrow=1\ncol=1\nsize='2x2'\n\
+            [[page]]\nname='Music'\n[[page.button]]\nlabel='Player'\naction='player'\n";
+        let f = fx_with(src, config::parse(src).unwrap());
+        let token = pair(&f).await;
+        let (status, deck, _) = call(&f, "GET", "/api/deck", Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let editor = get_config(&f).await;
+        for (p, b, id, row, col, w, h) in [
+            (0usize, 0usize, 0, 1, 3, 1, 1),
+            (0, 1, 1, 1, 1, 2, 2),
+            (1, 0, 2, 1, 1, 5, 2),
+        ] {
+            let button = &deck["pages"][p]["buttons"][b];
+            assert_eq!(button["id"], id);
+            let cell = json!({"row": row, "col": col, "w": w, "h": h});
+            for field in ["row", "col", "w", "h"] {
+                assert_eq!(button[field], cell[field]);
+            }
+            assert_eq!(editor["config"]["pages"][p]["buttons"][b]["cell"], cell);
+        }
+        let buttons = &editor["config"]["pages"][0]["buttons"];
+        assert!(buttons[0].get("row").is_none());
+        assert_eq!(buttons[1]["row"], 1);
+        assert_eq!(buttons[1]["size"], "2x2");
+        // A page with a pinned key keeps its empty columns on the deck; a page that only flows trims them as in v0.12.
+        assert_eq!((&deck["pages"][0]["free"], &deck["pages"][1]["free"]), (&json!(true), &json!(false)));
+    }
+
+    #[tokio::test]
+    async fn editor_put_resolves_grid_and_ignores_cell() {
+        let f = fx_with(PLAIN_TOML, config::parse(PLAIN_TOML).unwrap());
+        let loaded = get_config(&f).await;
+        let mut config = loaded["config"].clone();
+        let button = &mut config["pages"][0]["buttons"][0];
+        button["row"] = json!(2);
+        button["col"] = json!(1);
+        button["size"] = json!("fullx2");
+        button["cell"] = json!("stale preview");
+        let (status, saved) = put_config(&f, &loaded["rev"], &config).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let after = get_config(&f).await;
+        let button = &after["config"]["pages"][0]["buttons"][0];
+        let columns = after["config"]["columns"].as_u64().unwrap();
+        assert_eq!(button["cell"], json!({"row": 2, "col": 1, "w": columns, "h": 2}));
+        assert_eq!(button["size"], "fullx2");
+        let written = std::fs::read_to_string(&f.cfg).unwrap();
+        assert!(!written.contains("cell"), "{written}");
+
+        config["pages"][0]["buttons"][0]["col"] = json!(2);
+        let (status, rejected) = put_config(&f, &saved["rev"], &config).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+        assert!(rejected["error"].as_str().unwrap().contains(button["label"].as_str().unwrap()));
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), written);
+    }
+
+    #[tokio::test]
+    async fn v012_file_saves_byte_equal_with_layout() {
+        let legacy = config::parse_edit(config::DEFAULT_TOML).unwrap();
+        let canonical = config::to_toml(&legacy).unwrap();
+        let f = fx_with(&canonical, config::parse(&canonical).unwrap());
+        let loaded = get_config(&f).await;
+        let (status, saved) = put_config(&f, &loaded["rev"], &loaded["config"]).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["rev"], loaded["rev"]);
+        assert_eq!(std::fs::read(&f.cfg).unwrap(), canonical.as_bytes());
+        assert_eq!(std::fs::read(bak(&f)).unwrap(), canonical.as_bytes());
+    }
+
+    #[tokio::test]
     async fn deck_without_token_is_401() {
         let f = fx();
         let (s, v, _) = call(&f, "GET", "/api/deck", None, None).await;
@@ -1698,6 +1852,7 @@ mod tests {
             macro_lock: Default::default(),
             wants: Default::default(),
             discord: f.state.discord.clone(),
+            mic: f.state.mic.clone(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -2471,6 +2626,16 @@ mod tests {
         assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
         assert_eq!(h[header::CACHE_CONTROL], "no-cache");
         assert!(String::from_utf8(body).unwrap().contains("var TapamoriPlayer"));
+    }
+
+    #[tokio::test]
+    async fn grid_core_js_is_served() {
+        let f = fx();
+        let (s, h, body) = send_raw(&f, LOCAL, Request::builder().uri("/grid-core.js").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache");
+        assert!(String::from_utf8(body).unwrap().contains("var TapamoriGrid"));
     }
 
     #[tokio::test]
@@ -4259,25 +4424,93 @@ mod tests {
         assert!(deadline >= before + MEDIA_COMMAND_TIMEOUT && deadline <= after + MEDIA_COMMAND_TIMEOUT);
     }
 
+    const TARGET: u64 = 0x5eed_0000_0000_0001;
+
+    /// The live player shows the app with `target`.
+    fn show_player(f: &Fx, target: u64) {
+        let media = crate::audio::Media { title: Some(MARK.into()), app_volume: Some(50), target, ..Default::default() };
+        f.live_tx.send(crate::audio::LiveState { media: Some(media), ..Default::default() }).unwrap();
+    }
+
     #[tokio::test]
     async fn player_cmd_volume() {
         let f = fx_tiles(PLAYER_TOML);
+        show_player(&f, TARGET);
         for value in [0, 42, 100] {
-            let body = json!({ "id": 0, "cmd": "volume", "value": value });
+            let body = json!({ "id": 0, "cmd": "volume", "value": value, "target": "5eed000000000001" });
             assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
         }
-        let missing = json!({ "id": 0, "cmd": "volume" });
+        let missing = json!({ "id": 0, "cmd": "volume", "target": "5eed000000000001" });
         assert_eq!(press_player_body(&f, missing).await.0, StatusCode::BAD_REQUEST);
         for value in [json!(-1), json!(101), json!(1.5), json!(null), json!("42")] {
-            let body = json!({ "id": 0, "cmd": "volume", "value": value });
+            let body = json!({ "id": 0, "cmd": "volume", "value": value, "target": "5eed000000000001" });
             assert_eq!(press_player_body(&f, body).await.0, StatusCode::BAD_REQUEST);
         }
+        let number = json!({ "id": 0, "cmd": "volume", "value": 40, "target": 5 });
+        assert!(press_player_body(&f, number).await.0.is_client_error());
+        for target in [json!(null), json!("5eed00000000001"), json!("5eed00000000000g")] {
+            let body = json!({ "id": 0, "cmd": "volume", "value": 40, "target": target });
+            assert_eq!(press_player_body(&f, body).await, (StatusCode::BAD_REQUEST, json!({ "error": "Missing target" })), "{target}");
+        }
+        assert_eq!(press_player_body(&f, json!({ "id": 0, "cmd": "volume", "value": 40 })).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(*f.calls.lock().unwrap(), [
-            Action::Volume { level: Some(0) },
-            Action::Volume { level: Some(42) },
-            Action::Volume { level: Some(100) },
+            Action::AppVolume { level: 0, target: TARGET },
+            Action::AppVolume { level: 42, target: TARGET },
+            Action::AppVolume { level: 100, target: TARGET },
         ]);
+    }
+
+    #[tokio::test]
+    async fn player_volume_routes_to_app_volume() {
+        let f = fx_tiles(PLAYER_TOML);
+        show_player(&f, TARGET);
+        let body = json!({ "id": 0, "cmd": "volume", "value": 40, "target": "5eed000000000001" });
+        assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        assert_eq!(*f.calls.lock().unwrap(), [Action::AppVolume { level: 40, target: TARGET }]);
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::AppVolume { level: 40, target: TARGET }]);
+    }
+
+    #[tokio::test]
+    async fn player_volume_for_another_app_changes_nothing() {
+        let f = fx_tiles(PLAYER_TOML);
+        let body = json!({ "id": 0, "cmd": "volume", "value": 0, "target": "5eed000000000001" });
+        // No player, then another app: refused before the media worker, so no mixer volume changes.
+        assert_eq!(press_player_body(&f, body.clone()).await, (StatusCode::PRECONDITION_FAILED, json!({ "error": PLAYER_CHANGED })));
+        show_player(&f, TARGET + 1);
+        assert_eq!(press_player_body(&f, body.clone()).await, (StatusCode::PRECONDITION_FAILED, json!({ "error": PLAYER_CHANGED })));
         assert!(f.media_control.calls.lock().unwrap().is_empty());
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_volume_target_gone_on_the_worker_is_412() {
+        // The worker finds another app than the gesture's (it switched after the press arrived).
+        let f = fx_runner(PLAYER_TOML, config::parse(PLAYER_TOML).unwrap(), Arc::new(|_| Err(PLAYER_CHANGED.into())));
+        show_player(&f, TARGET);
+        let body = json!({ "id": 0, "cmd": "volume", "value": 40, "target": "5eed000000000001" });
+        assert_eq!(press_player_body(&f, body).await, (StatusCode::PRECONDITION_FAILED, json!({ "error": PLAYER_CHANGED })));
+    }
+
+    #[tokio::test]
+    async fn volume_key_still_system_volume() {
+        let f = fx();
+        let id = button_id(&f, &Action::Volume { level: None });
+        assert_eq!(press_player_body(&f, json!({ "id": id, "value": 40 })).await.0, StatusCode::OK);
+        assert_eq!(*f.calls.lock().unwrap(), [Action::Volume { level: Some(40) }]);
+        assert!(f.media_control.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn app_volume_null_without_session() {
+        let f = fx_tiles(TILES_TOML);
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        live_json(next_msg(&mut ws).await);
+        f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await)["media"]["app_volume"], json!(null));
+        f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media { app_volume: Some(55), ..Default::default() }), ..Default::default() }).unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await)["media"]["app_volume"], json!(55));
     }
 
     async fn assert_press_rejected(toml: &str, body: Value) {
@@ -4384,6 +4617,7 @@ mod tests {
             cover: crate::audio::Cover::new(COVER_PNG.to_vec()).map(Arc::new),
             spotify: true,
             anchor: 3,
+            target: 0x0123_4567_89ab_cdef,
             ..Default::default()
         };
         crate::audio::LiveState { media: Some(media), ..Default::default() }
@@ -4405,7 +4639,8 @@ mod tests {
             json!({
                 "title": MARK, "artist": MARK_ARTIST, "album": "Album", "playing": true,
                 "position_ms": 42_000, "duration_ms": 215_000, "can_seek": true, "can_prev": false, "can_next": true,
-                "shuffle": false, "repeat": "list", "cover": rev, "app": "spotify",
+                "shuffle": false, "repeat": "list", "cover": rev, "app": "spotify", "app_volume": null,
+                "target": "0123456789abcdef",
             })
         );
         f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
@@ -4415,7 +4650,8 @@ mod tests {
             json!({
                 "title": null, "artist": null, "album": null, "playing": false,
                 "position_ms": 0, "duration_ms": null, "can_seek": false, "can_prev": false, "can_next": false,
-                "shuffle": null, "repeat": null, "cover": null, "app": "other",
+                "shuffle": null, "repeat": null, "cover": null, "app": "other", "app_volume": null,
+                "target": "0000000000000000",
             })
         );
     }
@@ -5066,7 +5302,7 @@ mod tests {
         assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true })));
         assert_eq!(press_id(&f, &t, &rev, 1).await, (StatusCode::OK, json!({ "ok": true })));
         let k = |s: &str| crate::keys::parse_keys(s).unwrap();
-        assert_eq!(calls(&f), [Action::DiscordMute { keys: k("ctrl+shift+m") }, Action::DiscordDeafen { keys: k("ctrl+alt+d") }]);
+        assert_eq!(calls(&f), [Action::DiscordMute { keys: k("ctrl+shift+f13") }, Action::DiscordDeafen { keys: k("ctrl+alt+d") }]);
     }
 
     #[tokio::test]
@@ -5084,7 +5320,7 @@ mod tests {
         assert!(calls(&f).is_empty(), "the hotkey runner never sees discord_sound");
         assert_eq!(press_id(&f, &t, &rev, 3).await, (StatusCode::OK, json!({ "ok": true })));
         assert_eq!(*f.discord.0.lock().unwrap(), Some(true));
-        assert_eq!(calls(&f), [Action::DiscordMute { keys: crate::keys::parse_keys("ctrl+shift+m").unwrap() }]);
+        assert_eq!(calls(&f), [Action::DiscordMute { keys: crate::keys::parse_keys("ctrl+shift+f13").unwrap() }]);
     }
 
     #[tokio::test]
@@ -5098,6 +5334,46 @@ mod tests {
             press_id(&f, &t, &rev, 3).await,
             (StatusCode::BAD_GATEWAY, json!({ "error": "Step 1 of 2 failed: Discord is not playing audio" }))
         );
+    }
+
+    const MIC_TOML: &str = "[[button]]\nlabel='M'\naction='mic_mute'\n\
+        [[button]]\nlabel='X'\naction='multi'\nsteps=[{action='mic_mute'}]\n";
+
+    #[tokio::test]
+    async fn mic_mute_toggles_and_without_microphone_is_502() {
+        let f = fx_tiles(MIC_TOML);
+        let t = pair(&f).await;
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let b = &deck["pages"][0]["buttons"];
+        assert_eq!((&b[0]["kind"], &b[0]["cat"]), (&json!("mic_mute"), &json!("media")));
+        let rev = deck_rev(&f, &t).await;
+        assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true, "mic_muted": true })));
+        assert_eq!(f.state.live.borrow().mic_muted, Some(true));
+        assert_eq!(press_id(&f, &t, &rev, 1).await, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(*f.mic.0.lock().unwrap(), [false, false]);
+        assert!(calls(&f).is_empty(), "the hotkey runner never sees mic_mute");
+        // Console and communications microphones disagree: the press mutes both.
+        *f.mic.0.lock().unwrap() = vec![false, true];
+        assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true, "mic_muted": true })));
+        assert_eq!(*f.mic.0.lock().unwrap(), [true, true]);
+        *f.mic.0.lock().unwrap() = Vec::new();
+        assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::BAD_GATEWAY, json!({ "error": "No microphone found" })));
+    }
+
+    #[tokio::test]
+    async fn live_sends_mic_muted_only_with_its_key() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let state = crate::audio::LiveState { mic_muted: Some(true), ..Default::default() };
+        for (toml, shown) in [(MIC_TOML, true), (PLAIN_TOML, false)] {
+            let f = fx_tiles(toml);
+            assert_eq!(f.state.wants.mic.load(Relaxed), shown, "{toml}");
+            let t = pair(&f).await;
+            f.live_tx.send(state.clone()).unwrap();
+            let addr = live_server(&f).await;
+            let mut ws = live_connect(addr, Some(&t)).await;
+            let v = live_json(next_msg(&mut ws).await);
+            assert_eq!(v.get("mic_muted"), shown.then_some(&json!(true)), "{toml}");
+        }
     }
 
     #[tokio::test]

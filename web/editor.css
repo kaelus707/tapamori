@@ -412,12 +412,17 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 /* Preview: the deck's own keys */
 .grid {
   display: grid;
-  /* --cols columns while keys stay at least 64px wide, else fewer (they wrap, as on the iPad).
-     The .1px keeps rounding from dropping a column when they fit exactly. */
-  grid-template-columns: repeat(auto-fill, minmax(max(64px, calc((100% - (var(--cols, 5) - 1) * var(--gap)) / var(--cols, 5) - .1px)), 1fr));
+  /* Every cell is real, so the rows take the height of an empty cell; keys span them. */
+  grid-template-columns: repeat(var(--cols, 5), minmax(0, 1fr));
   gap: var(--gap);
-  container-type: inline-size; /* the player sizes its rows from the grid width */
+  container-type: inline-size;
+  --cell-line: color-mix(in srgb, var(--text) 60%, transparent); /* the dashed outline of a free cell: 3:1 in every design and mode */
 }
+.cell { align-self: stretch; box-sizing: border-box; aspect-ratio: 1 / .92; border: 1.5px dashed var(--cell-line); border-radius: var(--radius); }
+.cell.is-taken { border-color: transparent; }
+.cell.is-target { border-style: solid; border-color: var(--accent-default); background: var(--accent-wash); }
+.cell.is-bad { border-style: solid; border-color: var(--err); background: color-mix(in srgb, var(--err) 16%, transparent); }
+.btn.add#b-add { margin-top: 14px; }
 .key {
   --accent: var(--own, var(--accent-default));
   position: relative;
@@ -426,7 +431,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   align-items: center;
   justify-content: center;
   min-width: 0;
-  aspect-ratio: 1 / .92;
+  min-height: 0;
   padding: 8px 6px;
   border: 0;
   border-radius: var(--radius);
@@ -488,21 +493,17 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .ph-sub { font-size: clamp(10px, 10cqi, 12px); font-weight: 500; color: var(--muted); }
 .key.is-sel .ph-sub { color: var(--sel-ink); }
 /* The volume slider is a full-row key on the deck too. */
-.key.slider { grid-column: 1 / -1; aspect-ratio: auto; min-height: 64px; flex-direction: row; justify-content: flex-start; padding: 0 20px; }
+.key.slider { min-height: 64px; flex-direction: row; justify-content: flex-start; padding: 0 20px; }
 .key.slider .icon { font-size: 26px; }
 .key.slider .label { margin: 0 0 0 12px; font-size: 14px; -webkit-line-clamp: 1; }
-/* The player: full width, 2 key rows tall (Compact) or 4 (Cover), as on the deck. A placeholder: never a real title. */
+/* The player: sized by its cell like any key (full width, 2 rows Compact or 4 Cover by default). A placeholder: never a real title. */
 .key.player {
-  --kh: calc(max(64px, (100cqi - (var(--cols, 5) - 1) * var(--gap)) / var(--cols, 5)) * .92); /* one key's height */
-  grid-column: 1 / -1;
-  aspect-ratio: auto;
-  height: calc(2 * var(--kh) + var(--gap));
   flex-direction: row;
   justify-content: flex-start;
   padding: 14px 20px;
   text-align: left;
 }
-.key.pl-cover { height: calc(4 * var(--kh) + 3 * var(--gap)); padding: 16px; }
+.key.pl-cover { padding: 16px; }
 .pl-art { flex: none; display: flex; align-items: center; justify-content: center; height: 100%; max-height: 45cqi; aspect-ratio: 1; margin-right: 20px; /* a square, at most 45 % of the width */ border-radius: calc(var(--radius) * .6); background: color-mix(in srgb, currentColor 8%, transparent); }
 .pl-glyph { width: 28%; height: 28%; opacity: .6; }
 .pl-body { flex: 1 1 0; display: flex; flex-direction: column; justify-content: center; min-width: 0; }
@@ -525,9 +526,6 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 /* Control Center: the chosen key turns white, where its white accent would vanish. */
 :root[data-theme="control"] .key.player.is-sel .pl-prog > .pl-fill { background: currentColor; }
 :root[data-theme="control"] .key.player.is-sel .pl-play { box-shadow: inset 0 0 0 1.5px currentColor; }
-.key.add-key { background: transparent; box-shadow: none; color: var(--muted); font-weight: 600; }
-.key.add-key:focus-visible { box-shadow: var(--ring); }
-.key.add-key::before { border: 1px dashed var(--line); opacity: 1; }
 
 /* Image in the form */
 .img-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; min-width: 0; }
@@ -560,6 +558,9 @@ kbd {
 /* Drag: the key lifts out of the grid, a ghost follows the pointer, an accent line marks the slot. */
 .key { touch-action: none; }
 .key.is-lifted { opacity: .35; }
+/* The resize handle: a small corner mark in a 44px hit area. */
+.key .handle { position: absolute; right: 0; bottom: 0; z-index: 3; width: 44px; height: 44px; cursor: nwse-resize; touch-action: none; }
+.key .handle::after { content: ""; position: absolute; right: 8px; bottom: 8px; width: 10px; height: 10px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; border-radius: 0 0 4px 0; opacity: .85; }
 .ghost {
   position: fixed;
   top: 0;
@@ -730,9 +731,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
   input[type="text"]:hover, input[type="number"]:hover, input[type="password"]:hover, select:hover, textarea:hover, .sym-btn:hover:not(:disabled) { border-color: var(--line-hover); }
   .key:hover::before { opacity: var(--edge-hover); }
   .key.is-sel:hover::before { opacity: 1; }
-  .key.add-key:hover { color: var(--text); }
-  .key.add-key:hover::before { border-color: var(--accent-default); }
-  .tile-use:hover, .glyph:hover { border-color: var(--line-hover); color: var(--text); }
+      .tile-use:hover, .glyph:hover { border-color: var(--line-hover); color: var(--text); }
   .glyph[aria-current]:hover { border-color: var(--lit, var(--accent-default)); color: var(--sel-ink); }
   .dev-name:hover { border-color: var(--line); }
 }
@@ -741,7 +740,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
    after uiverse.io/AyuuLima/modern-wasp-21, MIT */
 :root[data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 18px -3px var(--accent); }
 /* Light edge along the foot: after uiverse.io/zanina-yassine/perfect-penguin-77, MIT */
-:root[data-theme="neon"] .key:not(.add-key)::after {
+:root[data-theme="neon"] .key::after {
   top: auto;
   left: 15%;
   right: 15%;
@@ -786,8 +785,6 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 }
 :root[data-theme="ipad"] .key:not(.slider) > .icon.is-text { font-size: calc(var(--sq) * .4); color: var(--glyph-text, var(--glyph, #fff)); } /* small text needs 4.5:1: dark on red, blue, purple too (as app.css) */
 :root[data-theme="ipad"] .key:not(.slider) > .icon.sym { width: var(--sq); padding: calc(var(--sq) * .2); }
-:root[data-theme="ipad"] .key.add-key::before { border-color: var(--line-hover); }
-
 /* Design: control, own rules. The button's color shows on its icon; chosen, the key turns white. */
 :root[data-theme="control"] .key > .icon:not(.icon-img) { color: var(--own, var(--text)); }
 :root[data-theme="control"] .key.own-dim > .icon:not(.icon-img) { color: var(--text); } /* unless it nearly vanishes on the glass (ownInk) */

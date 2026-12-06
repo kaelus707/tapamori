@@ -8,9 +8,11 @@ mod audio;
 mod autostart;
 mod config;
 mod discord;
+mod mic;
 mod images;
 mod keys;
 mod lan;
+mod layout;
 mod obs;
 mod pairing;
 mod server;
@@ -157,7 +159,8 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     let (live_tx, _live_keepalive) = tokio::sync::watch::channel(audio::LiveState::default());
     let wants = Arc::new(audio::Wants::default());
     let discord: Arc<dyn discord::DiscordAudio> = Arc::new(discord::WasapiDiscord);
-    audio::spawn_poller(live_tx.clone(), wants.clone(), discord.clone());
+    let mic: Arc<dyn mic::MicAudio> = Arc::new(mic::WasapiMic);
+    audio::spawn_poller(live_tx.clone(), wants.clone(), discord.clone(), mic.clone());
     // Scoped: the guard borrows the runtime, which `shutdown_background` consumes at the end.
     let obs = {
         let _rt = runtime.enter();
@@ -179,6 +182,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         macro_lock: Default::default(),
         wants,
         discord,
+        mic,
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
 

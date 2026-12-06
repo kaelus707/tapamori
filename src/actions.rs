@@ -71,6 +71,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::Previous => tap_media_key(VK_MEDIA_PREV_TRACK),
         Action::Volume { level: Some(level) } => audio::set_volume(*level),
         Action::Volume { level: None } => Err("Volume needs a value".into()),
+        Action::AppVolume { .. } => Err("the player's volume is handled by the media worker".into()),
         Action::Page { .. } => Err("page buttons are handled by the client".into()),
         Action::ObsScene { .. }
         | Action::ObsRecord
@@ -111,6 +112,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::Url { url } => shell_open(url, None)
             .map_err(|reason| format!("Could not open the link ({reason})")),
         Action::Multi { .. } => Err("macros are run by the server".into()),
+        Action::MicMute => Err("The microphone mute is handled by the server".into()),
         Action::DiscordSound => Err("Discord sound is handled by the server".into()),
         Action::Player { .. } => Err("player buttons need a player command".into()),
         Action::Stat { .. } => Err("Display tiles do nothing".into()),

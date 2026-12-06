@@ -15,7 +15,7 @@ use std::{
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use windows::{
-    core::{Error, Result as WindowsResult, PWSTR},
+    core::{Error, Interface, Result as WindowsResult, PWSTR},
     Foundation::TimeSpan,
     Media::{
         Control::{
@@ -28,11 +28,13 @@ use windows::{
     },
     Storage::Streams::DataReader,
     Win32::{
-        Foundation::{CloseHandle, FILETIME, RPC_E_CHANGED_MODE},
+        Foundation::{CloseHandle, FILETIME, RPC_E_CHANGED_MODE, S_OK},
         Media::Audio::{
-            eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
-            MMDeviceEnumerator,
+            eMultimedia, eRender, AudioSessionStateExpired, Endpoints::IAudioEndpointVolume,
+            IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+            MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
         },
+        Storage::Packaging::Appx::GetPackageFamilyName,
         System::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -56,6 +58,8 @@ pub enum PlayerCmd {
     Seek(u64),
     Shuffle,
     Repeat,
+    /// The playing app's own mixer volume, 0..=100, for the app whose `Media::target` the gesture started on.
+    AppVolume { level: u8, target: u64 },
 }
 
 pub trait MediaControl: Send + Sync {
@@ -69,7 +73,7 @@ const MEDIA_COMMAND_UNAVAILABLE: &str = "Media command worker is unavailable";
 const MEDIA_SESSION_FAILED: &str = "Could not query the media session";
 const MEDIA_COMMAND_FAILED: &str = "Could not run the media command";
 const MEDIA_COMMAND_UNSUPPORTED: &str = "not supported by the player";
-const PLAYER_CHANGED: &str = "the player changed, try again";
+pub const PLAYER_CHANGED: &str = "the player changed, try again";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repeat {
@@ -130,6 +134,10 @@ pub struct Media {
     pub repeat: Option<Repeat>,
     pub cover: Option<Arc<Cover>>,
     pub spotify: bool,
+    /// The playing app's mixer volume (first matching audio session); None without one.
+    pub app_volume: Option<u8>,
+    /// `app_target` of the session's app: a volume gesture names it, so it never moves to another app.
+    pub target: u64,
     /// Bumped on a seek and every 5 s while playing, so the position is pushed then.
     pub anchor: u32,
     /// When `position_ms` was measured; the live message advances it to the moment of sending.
@@ -182,7 +190,7 @@ impl PartialEq for Media {
         fn key(m: &Media) -> impl PartialEq + '_ {
             (
                 (&m.title, &m.artist, &m.album, m.playing, m.duration_ms, m.can_seek),
-                (m.can_prev, m.can_next, m.shuffle, m.repeat, m.cover.as_ref().map(|c| &c.rev), m.spotify, m.anchor),
+                (m.can_prev, m.can_next, m.shuffle, m.repeat, m.cover.as_ref().map(|c| &c.rev), m.spotify, m.anchor, m.app_volume, m.target),
             )
         }
         key(self) == key(other)
@@ -193,6 +201,12 @@ pub struct SessionInfo {
     pub aumid: String,
     pub status: PlaybackStatus,
     pub current: bool,
+}
+
+/// An opaque id of a media session's app (its AppUserModelId), so the deck never sees the id itself.
+pub fn app_target(aumid: &str) -> u64 {
+    let hash = Sha256::digest(aumid.as_bytes());
+    u64::from_be_bytes(hash[..8].try_into().expect("8 bytes"))
 }
 
 /// Spotify's installer and Store builds.
@@ -273,6 +287,9 @@ pub struct LiveState {
     /// Muted, unmuted, or no Discord session; sent only to a deck with a `discord_sound` key.
     #[serde(skip)]
     pub discord_sound: Option<bool>,
+    /// Muted, unmuted, or no microphone; sent only to a deck with a `mic_mute` key.
+    #[serde(skip)]
+    pub mic_muted: Option<bool>,
 }
 
 #[derive(Default)]
@@ -282,14 +299,15 @@ pub struct Wants {
     pub ram: AtomicBool,
     pub clock: AtomicBool,
     pub discord: AtomicBool,
+    pub mic: AtomicBool,
     /// Open live sockets; Discord is only read while one is connected.
     pub decks: AtomicUsize,
 }
 
-/// Discord's state about once a second (every 4th tick) while the deck has the key and a deck is connected;
+/// A source's state (Discord's, the microphone's) about once a second (every 4th tick) while the deck has the key and a deck is connected;
 /// in between the last published value, so a press's fresh state is kept; otherwise `None`.
-fn discord_poll(tick: u64, wants: &Wants, last: Option<bool>, read: impl FnOnce() -> Option<bool>) -> Option<bool> {
-    if !wants.discord.load(Ordering::Relaxed) || wants.decks.load(Ordering::Relaxed) == 0 {
+fn live_poll(tick: u64, wanted: &AtomicBool, wants: &Wants, last: Option<bool>, read: impl FnOnce() -> Option<bool>) -> Option<bool> {
+    if !wanted.load(Ordering::Relaxed) || wants.decks.load(Ordering::Relaxed) == 0 {
         None
     } else if tick % 4 == 0 {
         read()
@@ -610,7 +628,7 @@ pub(crate) fn run_without_media_session(
         PlayerCmd::PlayPause => Action::PlayPause,
         PlayerCmd::Next => Action::Next,
         PlayerCmd::Previous => Action::Previous,
-        PlayerCmd::Seek(_) | PlayerCmd::Shuffle | PlayerCmd::Repeat => {
+        PlayerCmd::Seek(_) | PlayerCmd::Shuffle | PlayerCmd::Repeat | PlayerCmd::AppVolume { .. } => {
             return Err(MEDIA_COMMAND_UNSUPPORTED.into());
         }
     };
@@ -618,6 +636,9 @@ pub(crate) fn run_without_media_session(
 }
 
 fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
+    if let PlayerCmd::AppVolume { level, target } = cmd {
+        return set_app_volume(session, level, target);
+    }
     let failed = |_| MEDIA_COMMAND_FAILED;
     let info = session.GetPlaybackInfo().map_err(failed)?;
     let controls = info.Controls().map_err(failed)?;
@@ -628,6 +649,7 @@ fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant
         PlayerCmd::Seek(_) => controls.IsPlaybackPositionEnabled(),
         PlayerCmd::Shuffle => controls.IsShuffleEnabled(),
         PlayerCmd::Repeat => controls.IsRepeatEnabled(),
+        PlayerCmd::AppVolume { .. } => unreachable!("handled before"),
     };
     if !enabled.map_err(failed)? {
         return Err(MEDIA_COMMAND_UNSUPPORTED.into());
@@ -664,6 +686,7 @@ fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant
             media_command_time_left(deadline)?;
             session.TryChangeAutoRepeatModeAsync(next)
         }
+        PlayerCmd::AppVolume { .. } => unreachable!("handled before"),
     }.map_err(failed)?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     match wait_async!(operation, remaining) {
@@ -688,7 +711,8 @@ impl MediaReader {
             *self = Self::default();
             return None;
         };
-        let spotify = session.SourceAppUserModelId().is_ok_and(|a| is_spotify(&a.to_string_lossy()));
+        let aumid = session.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
+        let spotify = is_spotify(&aumid);
         let session = &*self.session.insert(session);
         let properties = wait_async!(session.TryGetMediaPropertiesAsync().ok()?)?;
         let text = |value: WindowsResult<windows::core::HSTRING>| value.ok().and_then(|v| clean_media_text(&v.to_string_lossy()));
@@ -744,6 +768,8 @@ impl MediaReader {
             repeat,
             cover,
             spotify,
+            app_volume: app_sessions(&aumid).first().and_then(|v| unsafe { v.GetMasterVolume() }.ok()).map(volume_percent),
+            target: app_target(&aumid),
             anchor: 0,
             read_at: Some(Instant::now()),
             session: Some(Arc::new(session.clone())),
@@ -859,6 +885,90 @@ pub fn foreground_exe() -> Option<String> {
     exe_of_pid(pid)
 }
 
+/// Whether an audio session's process belongs to the media session's app: `aumid` is an exe name
+/// (`Spotify.exe`, `chrome`) or a packaged `<family>!<app>`, matched by the process's package family.
+pub fn app_matches(aumid: &str, exe: &str, package_family: Option<&str>) -> bool {
+    if let Some((family, _)) = aumid.split_once('!') {
+        return package_family.is_some_and(|f| f.eq_ignore_ascii_case(family));
+    }
+    let bare = |s: &str| s.to_lowercase().trim_end_matches(".exe").to_owned();
+    !aumid.is_empty() && bare(aumid) == bare(exe)
+}
+
+fn volume_percent(level: f32) -> u8 {
+    (level.clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
+fn package_family(pid: u32) -> Option<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 128];
+    let mut len = buf.len() as u32;
+    let rc = unsafe { GetPackageFamilyName(process, &mut len, Some(PWSTR(buf.as_mut_ptr()))) };
+    let _ = unsafe { CloseHandle(process) };
+    // `len` counts the terminating nul; an unpackaged process is an error, so None.
+    (rc.0 == 0).then(|| String::from_utf16(buf.get(..(len as usize).checked_sub(1)?)?).ok()).flatten()
+}
+
+/// S_OK means this IS the system-sounds session (S_FALSE: an app's); expired sessions are dead.
+fn skip_session(is_system_sounds: windows::core::HRESULT, expired: bool) -> bool {
+    is_system_sounds == S_OK || expired
+}
+
+/// Every live, non-system audio session on every active render device; COM must be initialized.
+pub(crate) fn each_audio_session(mut f: impl FnMut(IAudioSessionControl2)) -> WindowsResult<()> {
+    let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }?;
+    let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }?;
+    for d in 0..unsafe { devices.GetCount() }? {
+        // One device that will not open must not hide the others.
+        let manager = unsafe { devices.Item(d) }
+            .and_then(|device| unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) });
+        let Ok(list) = manager.and_then(|m| unsafe { m.GetSessionEnumerator() }) else { continue };
+        for i in 0..unsafe { list.GetCount() }.unwrap_or(0) {
+            let Ok(control) = (unsafe { list.GetSession(i) }).and_then(|c| c.cast::<IAudioSessionControl2>()) else {
+                continue;
+            };
+            let expired = unsafe { control.GetState() }.is_ok_and(|s| s == AudioSessionStateExpired);
+            if skip_session(unsafe { control.IsSystemSoundsSession() }, expired) {
+                continue;
+            }
+            f(control);
+        }
+    }
+    Ok(())
+}
+
+/// The mixer volumes of the audio sessions of the app behind `aumid`.
+fn app_sessions(aumid: &str) -> Vec<ISimpleAudioVolume> {
+    let packaged = aumid.contains('!');
+    let mut found = Vec::new();
+    let _ = each_audio_session(|control| {
+        let Ok(pid) = (unsafe { control.GetProcessId() }) else { return };
+        let Some(exe) = exe_of_pid(pid) else { return };
+        let family = packaged.then(|| package_family(pid)).flatten();
+        if app_matches(aumid, &exe, family.as_deref()) {
+            found.extend(control.cast::<ISimpleAudioVolume>());
+        }
+    });
+    found
+}
+
+fn set_app_volume(session: &MediaSession, level: u8, target: u64) -> Result<(), String> {
+    let aumid = session.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
+    // Another app took the player since the gesture started: leave every mixer volume alone.
+    if app_target(&aumid) != target {
+        return Err(PLAYER_CHANGED.into());
+    }
+    let sessions = app_sessions(&aumid);
+    if sessions.is_empty() {
+        return Err("The player has no audio session to set".into());
+    }
+    for volume in &sessions {
+        unsafe { volume.SetMasterVolume(f32::from(level) / 100.0, ptr::null()) }
+            .map_err(|_| "Could not set the player's volume".to_owned())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn exe_of_pid(pid: u32) -> Option<String> {
     if pid == 0 || pid == process::id() {
         return None;
@@ -932,6 +1042,7 @@ pub fn spawn_poller(
     tx: watch::Sender<LiveState>,
     wants: Arc<Wants>,
     discord: Arc<dyn crate::discord::DiscordAudio>,
+    mic: Arc<dyn crate::mic::MicAudio>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let apartment = MediaApartment::initialize();
@@ -950,8 +1061,12 @@ pub fn spawn_poller(
             next.foreground = foreground_exe();
             // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
-            let last = tx.borrow().discord_sound;
-            next.discord_sound = discord_poll(tick, &wants, last, || discord.muted());
+            let (last_discord, last_mic) = {
+                let live = tx.borrow();
+                (live.discord_sound, live.mic_muted)
+            };
+            next.discord_sound = live_poll(tick, &wants.discord, &wants, last_discord, || discord.muted());
+            next.mic_muted = live_poll(tick, &wants.mic, &wants, last_mic, || crate::mic::muted(&*mic));
             tick = tick.wrapping_add(1);
             // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
             tx.send_if_modified(|current| {
@@ -1073,6 +1188,16 @@ mod tests {
     }
 
     #[test]
+    fn app_target_is_stable_and_per_app() {
+        assert_eq!(app_target("Spotify.exe"), app_target("Spotify.exe"));
+        assert_ne!(app_target("Spotify.exe"), app_target("chrome.exe"));
+        assert_ne!(app_target("Spotify.exe"), app_target(""));
+        let a = Media { target: app_target("Spotify.exe"), ..Default::default() };
+        let b = Media { target: app_target("chrome.exe"), ..Default::default() };
+        assert!(a != b, "a new app is pushed to the deck even with the same track");
+    }
+
+    #[test]
     fn discord_is_read_once_a_second_only_while_wanted_and_watched() {
         let wants = Wants::default();
         let reads = std::cell::Cell::new(0);
@@ -1080,16 +1205,16 @@ mod tests {
             reads.set(reads.get() + 1);
             v
         };
-        assert_eq!(discord_poll(0, &wants, Some(true), || read(Some(true))), None);
+        assert_eq!(live_poll(0, &wants.discord, &wants, Some(true), || read(Some(true))), None);
         wants.discord.store(true, Ordering::Relaxed);
-        assert_eq!(discord_poll(0, &wants, Some(true), || read(Some(true))), None, "no deck connected");
+        assert_eq!(live_poll(0, &wants.discord, &wants, Some(true), || read(Some(true))), None, "no deck connected");
         assert_eq!(reads.get(), 0);
         wants.decks.store(1, Ordering::Relaxed);
-        assert_eq!(discord_poll(0, &wants, None, || read(Some(false))), Some(false));
+        assert_eq!(live_poll(0, &wants.discord, &wants, None, || read(Some(false))), Some(false));
         for tick in 1..4 {
-            assert_eq!(discord_poll(tick, &wants, Some(true), || read(None)), Some(true), "keeps a press's value");
+            assert_eq!(live_poll(tick, &wants.discord, &wants, Some(true), || read(None)), Some(true), "keeps a press's value");
         }
-        assert_eq!(discord_poll(4, &wants, Some(true), || read(None)), None);
+        assert_eq!(live_poll(4, &wants.discord, &wants, Some(true), || read(None)), None);
         assert_eq!(reads.get(), 2);
     }
 
@@ -1472,6 +1597,25 @@ mod tests {
             assert_eq!(choose_session(sessions), expected, "case {i}");
         }
         assert_eq!(choose_session(&[]), None);
+    }
+
+    #[test]
+    fn app_matches_desktop_and_packaged() {
+        let family = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0";
+        assert!(app_matches("Spotify.exe", "Spotify.exe", None));
+        assert!(app_matches("chrome", "chrome.exe", None));
+        assert!(app_matches(&format!("{family}!Spotify"), "Spotify.exe", Some(family)));
+        assert!(!app_matches("Spotify.exe", "chrome.exe", None));
+        assert!(!app_matches(&format!("{family}!Spotify"), "Spotify.exe", None));
+        assert!(!app_matches("", "chrome.exe", None));
+    }
+
+    #[test]
+    fn skip_session_keeps_app_sessions() {
+        use windows::Win32::Foundation::S_FALSE;
+        assert!(skip_session(S_OK, false), "system sounds");
+        assert!(!skip_session(S_FALSE, false), "an app");
+        assert!(skip_session(S_FALSE, true), "expired");
     }
 
     #[test]

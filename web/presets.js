@@ -35,7 +35,8 @@ var TapamoriPresets = (function () {
       { id: 'volume-down', name: 'Volume down', action: 'volume_down', symbol: 'sound-low' },
       { id: 'volume-slider', name: 'Volume slider', action: 'volume', symbol: 'sound-min' },
       { id: 'player-compact', name: 'Player (compact)', action: 'player', symbol: 'music-double-note' },
-      { id: 'player-cover', name: 'Player (cover)', action: 'player', layout: 'cover', symbol: 'music-double-note' }
+      { id: 'player-cover', name: 'Player (cover)', action: 'player', layout: 'cover', symbol: 'music-double-note' },
+      { id: 'mic-mute', name: 'Mute microphone', action: 'mic_mute', symbol: 'microphone-mute' }
     ] },
     { name: 'Discord', presets: [
       { id: 'discord-mute', name: 'Mute', action: 'discord_mute', symbol: 'microphone-mute' },
@@ -169,6 +170,7 @@ var TapamoriPresets = (function () {
       case 'player': return 'Shows what the PC plays and controls it';
       case 'discord_mute': return 'Mutes or unmutes your microphone in Discord';
       case 'discord_deafen': return 'Deafens or undeafens you in Discord';
+      case 'mic_mute': return 'Mutes or unmutes your microphone for every app';
       case 'discord_sound': return 'Mutes or unmutes Discord on the PC';
       case 'obs_replay': return 'Starts or stops the OBS replay buffer';
       case 'obs_replay_save': return 'Saves the OBS replay buffer';

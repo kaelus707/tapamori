@@ -1,4 +1,5 @@
 use crate::keys::parse_keys;
+use crate::layout::{self, Cell, Size};
 use crate::symbols::is_symbol;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::collections::HashMap;
@@ -67,6 +68,12 @@ pub enum Action {
     Volume {
         level: Option<u8>,
     },
+    /// The playing app's volume; made by the server from a player's `volume` command, never parsed from the TOML.
+    AppVolume {
+        level: u8,
+        /// `Media::target` of the app the slider gesture started on.
+        target: u64,
+    },
     ObsScene {
         scene: String,
     },
@@ -91,6 +98,8 @@ pub enum Action {
     },
     /// The Windows mute of Discord's voice audio session.
     DiscordSound,
+    /// The Windows mute of the default microphone, for every app.
+    MicMute,
     /// Typed on the PC like a keyboard.
     Text {
         text: String,
@@ -141,8 +150,8 @@ pub enum Step {
 /// Discord's default keybinds; `keys` is optional for these two actions.
 pub fn discord_default_keys(action: &str) -> Option<&'static str> {
     match action {
-        "discord_mute" => Some("Ctrl+Shift+M"),
-        "discord_deafen" => Some("Ctrl+Shift+D"),
+        "discord_mute" => Some("Ctrl+Shift+F13"),
+        "discord_deafen" => Some("Ctrl+Shift+F14"),
         _ => None,
     }
 }
@@ -210,6 +219,8 @@ pub struct Button {
     pub color: Option<String>,
     pub action: Action,
     pub repeat: bool,
+    pub pos: Option<(u32, u32)>,
+    pub size: Option<Size>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +229,8 @@ pub struct Page {
     pub columns: u32,
     pub apps: Vec<String>,
     pub buttons: Vec<Button>,
+    /// Resolved by the config loader, in the same order as `buttons`.
+    pub cells: Vec<Cell>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -297,6 +310,7 @@ impl Deck {
                 columns: 5,
                 apps: Vec::new(),
                 buttons: Vec::new(),
+                cells: Vec::new(),
             }],
             obs: None,
         }
@@ -316,6 +330,11 @@ impl Deck {
             Action::ObsScene { scene } => Some(scene),
             _ => None,
         })
+    }
+
+    /// True if any button (not a macro step) is `mic_mute`.
+    pub fn shows_mic_mute(&self) -> bool {
+        self.buttons().any(|b| b.action == Action::MicMute)
     }
 
     /// True if any button (not a macro step) is `discord_sound`.
@@ -483,9 +502,23 @@ pub struct EditButton {
     pub stat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    /// The editor sends back the full GET payload. Only the server sets the resolved cell.
+    #[serde(default, deserialize_with = "ignore_cell", skip_serializing_if = "Option::is_none")]
+    pub cell: Option<Cell>,
     /// Last: the TOML writer emits sub-tables after the plain values.
     #[serde(default)]
     pub steps: Option<Vec<EditStep>>,
+}
+
+fn ignore_cell<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Cell>, D::Error> {
+    IgnoredAny::deserialize(d)?;
+    Ok(None)
 }
 
 fn none_if_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -586,6 +619,9 @@ struct RawButton {
     // Untyped, so an invalid stat or layout gets the same error regardless of type.
     stat: RawField,
     layout: RawField,
+    row: RawField,
+    col: RawField,
+    size: RawField,
     // Untyped, so a wrong type is reported with its step number (toml would only give a line).
     wait: RawField,
     steps: Option<Vec<Spanned<RawButton>>>,
@@ -682,7 +718,7 @@ pub fn parse_edit(src: &str) -> Result<EditConfig, String> {
     parse_models(src).map(|(_, edit)| edit)
 }
 
-fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
+pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     let raw: RawDeck = toml::from_str(src).map_err(|e| {
         let span = e.span().unwrap_or(0..0);
         let line = line_of(src, span.clone());
@@ -755,27 +791,34 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     };
     let mut page_indices = HashMap::new();
     let obs = deck.obs.is_some();
-    let parse_buttons = |raw: Vec<Spanned<RawButton>>, pages: &HashMap<String, usize>| {
+    let parse_buttons = |raw: Vec<Spanned<RawButton>>, pages: &HashMap<String, usize>, columns| {
         let ctx = Ctx {
             pages,
             obs,
         };
         let mut buttons = Vec::with_capacity(raw.len());
         let mut edit_buttons = Vec::with_capacity(raw.len());
+        let mut spans = Vec::with_capacity(raw.len());
         for raw_button in raw {
+            spans.push(raw_button.span());
             let (button, edit_button) = parse_button(src, raw_button, &ctx)?;
             buttons.push(button);
             edit_buttons.push(edit_button);
         }
-        Ok::<_, String>((buttons, edit_buttons))
+        let cells = layout::place(columns, &buttons).map_err(|(index, message)| {
+            let label = &buttons[index].label;
+            err(spans[index].clone(), format!("{label:?}: {message}"))
+        })?;
+        Ok::<_, String>((buttons, edit_buttons, cells))
     };
 
     if raw.page.is_empty() {
         let main = &mut deck.pages[0];
         page_indices.insert(main.name.to_lowercase(), 0);
         main.columns = columns;
-        let (buttons, edit_buttons) = parse_buttons(raw.button, &page_indices)?;
+        let (buttons, edit_buttons, cells) = parse_buttons(raw.button, &page_indices, columns)?;
         main.buttons = buttons;
+        main.cells = cells;
         edit.pages.push(EditPage {
             name: main.name.clone(),
             columns: None,
@@ -844,12 +887,13 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
             columns,
             apps,
             buttons: Vec::new(),
+            cells: Vec::new(),
         });
     }
 
     for ((page, edit_page), raw_page) in deck.pages.iter_mut().zip(&mut edit.pages).zip(raw.page) {
-        (page.buttons, edit_page.buttons) =
-            parse_buttons(raw_page.into_inner().button, &page_indices)?;
+        (page.buttons, edit_page.buttons, page.cells) =
+            parse_buttons(raw_page.into_inner().button, &page_indices, page.columns)?;
     }
     Ok((deck, edit))
 }
@@ -906,6 +950,7 @@ fn parse_action(
             }
         }
         "discord_sound" => Action::DiscordSound,
+        "mic_mute" => Action::MicMute,
         "volume_up" => Action::VolumeUp,
         "volume_down" => Action::VolumeDown,
         "mute" => Action::Mute,
@@ -1022,6 +1067,9 @@ fn parse_step(
         ("image", s.image.is_some()),
         ("color", s.color.is_some()),
         ("repeat", s.repeat.is_some()),
+        ("row", s.row.is_some()),
+        ("col", s.col.is_some()),
+        ("size", s.size.is_some()),
         ("steps", s.steps.is_some()),
         // A stat or player step says `cannot be a step` below instead.
         ("stat", s.stat.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "stat")),
@@ -1178,6 +1226,7 @@ fn parse_button(
                 | Action::DiscordMute { .. }
                 | Action::DiscordDeafen { .. }
                 | Action::DiscordSound
+                | Action::MicMute
         ))
     {
         return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
@@ -1185,6 +1234,24 @@ fn parse_button(
     let repeat = b
         .repeat
         .unwrap_or(matches!(action, Action::VolumeUp | Action::VolumeDown));
+    let coordinate = |raw: RawField, name: &str| {
+        raw.map(|field| {
+            field.get_ref().as_integer().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| {
+                err(span.clone(), format!("`{name}` must be a nonnegative integer"))
+            })
+        })
+        .transpose()
+    };
+    let row = coordinate(b.row, "row")?;
+    let col = coordinate(b.col, "col")?;
+    if row.is_some() != col.is_some() {
+        return Err(err(span, "`row` and `col` must be set together".into()));
+    }
+    let raw_size = raw_string(src, &span, &b.size, "size", "")?;
+    let size = raw_size
+        .as_deref()
+        .map(|value| Size::parse(value, &action).map_err(|message| err(span.clone(), message.into())))
+        .transpose()?;
     let edit = EditButton {
         label,
         icon: b.icon,
@@ -1199,6 +1266,10 @@ fn parse_button(
         text: raw_string(src, &span, &b.text, "text", "")?,
         stat: raw_string(src, &span, &b.stat, "stat", "")?,
         layout: raw_string(src, &span, &b.layout, "layout", "")?,
+        row,
+        col,
+        size: raw_size,
+        cell: None,
         steps: edit_steps,
     };
     let button = Button {
@@ -1209,6 +1280,8 @@ fn parse_button(
         color: edit.color.clone(),
         action,
         repeat,
+        pos: row.zip(col),
+        size,
     };
     Ok((button, edit))
 }
@@ -1270,6 +1343,7 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
                     .iter()
                     .cloned()
                     .map(|mut button| {
+                        button.cell = None;
                         // Keep invalid fields so the editor PUT's parse can report them.
                         if button.action == "player"
                             && button.layout.as_deref() == Some(PlayerLayout::Compact.as_str())
@@ -1341,6 +1415,94 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlap_is_line_error() {
+        let src = "columns = 5\n\
+            [[button]]\nlabel='First'\naction='mute'\nrow=1\ncol=2\nsize='2x2'\n\
+            [[button]]\nlabel='Later'\naction='mute'\nrow=2\ncol=3\n";
+        let error = parse(src).unwrap_err();
+        assert!(error.starts_with("line 8:") && error.contains("overlap"), "{error}");
+    }
+
+    #[test]
+    fn sticks_out_is_line_error() {
+        let src = "columns=5\n[[page]]\nname='Small'\ncolumns=3\n\
+            [[page.button]]\nlabel='Wide'\naction='mute'\nrow=1\ncol=3\nsize='2x2'\n";
+        let error = parse(src).unwrap_err();
+        assert!(error.starts_with("line 5:") && error.contains("columns"), "{error}");
+    }
+
+    #[test]
+    fn below_min_is_line_error() {
+        for fields in [
+            "action='volume'\nsize='1x1'",
+            "action='player'\nsize='3x2'",
+            "action='player'\nsize='fullx1'",
+            "action='player'\nlayout='cover'\nsize='fullx3'",
+        ] {
+            let error = parse(&format!("[[button]]\nlabel='Small'\n{fields}\n")).unwrap_err();
+            assert!(error.starts_with("line 1:") && error.contains("minimum"), "{error}");
+        }
+    }
+
+    #[test]
+    fn row_without_col_is_line_error() {
+        for field in ["row", "col"] {
+            let src = format!("[[button]]\nlabel='Half pinned'\naction='mute'\n{field}=1\n");
+            let error = parse(&src).unwrap_err();
+            assert!(error.starts_with("line 1:") && error.contains("`row`") && error.contains("`col`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn invalid_grid_fields_are_line_errors() {
+        for (fields, field) in [
+            ("row=0\ncol=1", "row"),
+            ("row=-1\ncol=1", "row"),
+            ("row=101\ncol=1", "row"),
+            ("row=1\ncol=0", "col"),
+            ("row=1\ncol=6", "col"),
+            ("row=1\ncol='1'", "col"),
+            ("size=1", "size"),
+            ("size=' 1x1'", "size"),
+            ("size='1X1'", "size"),
+            ("size='1x0'", "size"),
+            ("size='fullx7'", "size"),
+            ("size='6x1'", "size"),
+        ] {
+            let src = format!("[[button]]\nlabel='Invalid'\naction='mute'\n{fields}\n");
+            let error = parse(&src).unwrap_err();
+            assert!(error.starts_with("line 1:") && error.contains(&format!("`{field}`")), "{error}");
+        }
+        let error = parse("[[button]]\nlabel='Volume'\naction='volume'\nsize='fullx2'\n").unwrap_err();
+        assert!(error.starts_with("line 1:") && error.contains("height"), "{error}");
+    }
+
+    #[test]
+    fn size_in_step_is_error() {
+        for (field, value) in [("row", "1"), ("col", "1"), ("size", "'full'")] {
+            let src = format!("[[button]]\nlabel='Macro'\naction='multi'\n\
+                [[button.steps]]\naction='mute'\n{field}={value}\n");
+            assert_eq!(parse(&src).unwrap_err(), format!("line 4: step 1: steps do not take `{field}`"));
+        }
+    }
+
+    #[test]
+    fn pinned_fields_round_trip() {
+        for (size, height) in [("full", 2), ("fullx3", 3)] {
+            let src = format!("[[button]]\nlabel='Music'\naction='player'\nrow=4\ncol=1\nsize='{size}'\n");
+            let edit = parse_edit(&src).unwrap();
+            let written = to_toml(&edit).unwrap();
+            for field in ["row = 4".into(), "col = 1".into(), format!("size = {size:?}")] {
+                assert!(written.lines().any(|line| line == field.as_str()), "{written}");
+            }
+            assert_eq!(parse_edit(&written).unwrap(), edit);
+            let widened = written.replace("columns = 5", "columns = 6");
+            let deck = parse(&widened).unwrap();
+            assert_eq!(deck.pages[0].cells, [Cell { row: 4, col: 1, w: 6, h: height }]);
+        }
+    }
 
     #[test] fn theme_defaults_to_matte() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().theme, Theme::Matte); }
     #[test] fn theme_parses_all_four() { for t in ["matte","neon","ipad","control"] { assert_eq!(parse(&format!("theme = '{t}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().theme.as_str(), t); } }
@@ -2535,15 +2697,15 @@ action = \"adguard_protection\"
         )
         .unwrap();
         let k = |s: &str| parse_keys(s).unwrap();
-        assert_eq!(d.button(0).unwrap().action, Action::DiscordMute { keys: k("ctrl+shift+m") });
+        assert_eq!(d.button(0).unwrap().action, Action::DiscordMute { keys: k("ctrl+shift+f13") });
         assert_eq!(d.button(1).unwrap().action, Action::DiscordDeafen { keys: k("ctrl+alt+d") });
         assert_eq!(d.button(2).unwrap().action, Action::DiscordSound);
         assert_eq!(
             d.button(3).unwrap().action,
             Action::Multi {
                 steps: vec![
-                    Step::Run(Action::DiscordMute { keys: k("ctrl+shift+m") }),
-                    Step::Run(Action::DiscordDeafen { keys: k("ctrl+shift+d") }),
+                    Step::Run(Action::DiscordMute { keys: k("ctrl+shift+f13") }),
+                    Step::Run(Action::DiscordDeafen { keys: k("ctrl+shift+f14") }),
                     Step::Run(Action::DiscordSound),
                 ]
             }
@@ -2569,15 +2731,43 @@ repeat=false
     }
 
     #[test]
+    fn discord_defaults_are_f13_f14() {
+        let src = "[[button]]\nlabel='m'\naction='discord_mute'\n[[button]]\nlabel='d'\naction='discord_deafen'\n";
+        let d = parse(src).unwrap();
+        assert_eq!(d.button(0).unwrap().action, Action::DiscordMute { keys: parse_keys("ctrl+shift+f13").unwrap() });
+        assert_eq!(d.button(1).unwrap().action, Action::DiscordDeafen { keys: parse_keys("ctrl+shift+f14").unwrap() });
+        assert!(!to_toml(&parse_edit(src).unwrap()).unwrap().contains("keys"));
+    }
+
+    #[test]
+    fn v012_explicit_ctrl_shift_m_kept() {
+        let src = "[[button]]\nlabel = \"m\"\naction = \"discord_mute\"\nkeys = \"ctrl+shift+m\"\n";
+        let t = to_toml(&parse_edit(src).unwrap()).unwrap();
+        assert!(t.contains("keys = \"ctrl+shift+m\""), "{t}");
+        assert_eq!(parse(&t).unwrap().pages, parse(src).unwrap().pages);
+    }
+
+    #[test]
+    fn mic_mute_parses_and_rejects_repeat() {
+        let d = parse("[[button]]\nlabel='m'\naction='mic_mute'\n[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='mic_mute'}]\n").unwrap();
+        assert_eq!(d.button(0).unwrap().action, Action::MicMute);
+        assert_eq!(d.button(1).unwrap().action, Action::Multi { steps: vec![Step::Run(Action::MicMute)] });
+        assert!(d.shows_mic_mute());
+        assert!(!parse("[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='mic_mute'}]\n").unwrap().shows_mic_mute());
+        let e = parse("[[button]]\nlabel='x'\naction='mic_mute'\nrepeat=true\n").unwrap_err();
+        assert_eq!(e, "line 1: `mic_mute` does not take `repeat`");
+    }
+
+    #[test]
     fn to_toml_omits_default_discord_keys() {
-        let src = "[[button]]\nlabel='m'\naction='discord_mute'\nkeys='Ctrl+Shift+M'\n\
-                   [[button]]\nlabel='d'\naction='discord_deafen'\nkeys='ctrl + SHIFT + d'\n\
+        let src = "[[button]]\nlabel='m'\naction='discord_mute'\nkeys='Ctrl+Shift+F13'\n\
+                   [[button]]\nlabel='d'\naction='discord_deafen'\nkeys='ctrl + SHIFT + f14'\n\
                    [[button]]\nlabel='o'\naction='discord_mute'\nkeys='ctrl+alt+m'\n\
-                   [[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_deafen', keys='Ctrl+Shift+D'}]\n\
-                   [[button]]\nlabel='h'\naction='hotkey'\nkeys='Ctrl+Shift+M'\n";
+                   [[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_deafen', keys='Ctrl+Shift+F14'}]\n\
+                   [[button]]\nlabel='h'\naction='hotkey'\nkeys='Ctrl+Shift+F13'\n";
         let t = to_toml(&parse_edit(src).unwrap()).unwrap();
         assert_eq!(t.matches("keys = ").count(), 2, "{t}");
-        assert!(t.contains("keys = \"ctrl+alt+m\"") && t.contains("keys = \"Ctrl+Shift+M\""), "{t}");
+        assert!(t.contains("keys = \"ctrl+alt+m\"") && t.contains("keys = \"Ctrl+Shift+F13\""), "{t}");
         assert_eq!(parse(&t).unwrap().pages, parse(src).unwrap().pages);
     }
 

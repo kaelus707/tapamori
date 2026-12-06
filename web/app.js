@@ -68,13 +68,15 @@ var pressGen = 0;     // bumped when queued taps must not run any more (offline,
 var deckReq = 0, deckSeen = 0; // deck request ids: last started, newest valid reply accepted
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
-var buttonCount = 0, columns = 5, kinds = [];
+var buttonCount = 0, columns = 5, placed = []; // placed: the page's cells from the PC, in button order
+var free = false;     // the page has a key with its own row and col: all its columns show, empty ones too
 var live = null;      // the current live socket; events from any other (older) socket are ignored
 var liveTimer = 0, liveDelay = LIVE_MIN_MS;
 var liveState = null; // { volume, muted, playing } from the open socket; null = neutral
-var drag = null;      // the one slider gesture: { sl, pointerId, x0, y0, axis: null|'x'|'y', sid, rev, halt: null|'stop'|'deck' }
-// The one slider sender; all sliders set the same PC volume, so the newest value of any of them wins.
-var out = { want: null, cur: null, last: 0, timer: 0, expire: 0 }; // want: { g, v } waiting; cur: the gesture on the wire
+var drag = null;      // the one slider gesture: { sl, pointerId, x0, y0, axis: null|'x'|'y', sid, rev, target, halt: null|'stop'|'deck' }
+// The one slider sender. Two targets: the PC volume (volume keys) and the playing app's (player bars). Per target the
+// newest value wins; a value waiting for the other target still goes out.
+var out = { want: [], cur: null, last: 0, timer: 0, expire: 0 }; // want: [{ g, v }] waiting, one per target; cur: the gesture on the wire
 var lastDown = 0, toastTimer = 0;
 var pages = [], current = 0; // the deck's pages and the index of the one shown
 var returnPage = null, autoPage = null; // page names: where a profile switch came from / which page it chose
@@ -212,6 +214,7 @@ function setLive(s) {
     volume: Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100 ? s.volume : null,
     muted: bool(s.muted),
     discord_sound: bool(s.discord_sound),
+    mic_muted: bool(s.mic_muted),
     playing: bool(s.playing),
     page: typeof s.page === 'string' ? s.page : null,
     obs: liveObs(s.obs),
@@ -234,6 +237,8 @@ function liveMedia(m) {
   return {
     title: t, artist: a, album: str(m.album), playing: m.playing === true, at: Date.now(),
     pos: ms(m.position_ms) || 0, dur: ms(m.duration_ms),
+    appVolume: Number.isInteger(m.app_volume) && m.app_volume >= 0 && m.app_volume <= 100 ? m.app_volume : null,
+    target: typeof m.target === 'string' && /^[0-9a-f]{16}$/.test(m.target) ? m.target : null, // the app a volume gesture names
     canSeek: m.can_seek === true, canPrev: m.can_prev === true, canNext: m.can_next === true,
     shuffle: typeof m.shuffle === 'boolean' ? m.shuffle : null,
     repeat: ['off', 'list', 'track'].indexOf(m.repeat) >= 0 ? m.repeat : null,
@@ -280,9 +285,9 @@ function repaint() { Array.prototype.forEach.call(grid.children, paintKey); plCl
 // Shows the live state on a key that has one; unknown values and no socket look neutral.
 function paintKey(el) {
   var s = liveState || {}, k = el.kind;
-  if (k === 'mute' || k === 'discord_sound' || k === 'play_pause' || k === 'now_playing') {
+  if (k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'play_pause' || k === 'now_playing') {
     // A now_playing key with a session follows that session; play_pause follows Windows' current one, as its key does.
-    var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'now_playing' && s.media ? s.media.playing : s.playing;
+    var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'mic_mute' ? s.mic_muted : k === 'now_playing' && s.media ? s.media.playing : s.playing;
     el.classList.toggle('is-on', on === true);
     if (on == null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
     if (k === 'now_playing') paintMedia(el, s);
@@ -369,7 +374,7 @@ function goOffline() {
   stopHold();
   liveClose(); // its socket is as dead as the PC; a fresh one opens when the deck is back
   pressGen++; // taps queued before the outage are not replayed after reconnecting
-  out.want = null; // nor is a waiting slider value, and the finger still down stops sending until it lifts
+  out.want = []; // nor are waiting slider values, and the finger still down stops sending until it lifts
   if (drag) drag.halt = 'stop';
   if (pollTimer) return;
   offline.hidden = false;
@@ -438,10 +443,10 @@ function validDeck(d) {
   // theme, mode, symbol and cat may be missing (an older PC); an unknown theme draws as matte, an unknown mode as system.
   return obj(d) && (d.error == null || str(d.error)) && (d.theme === undefined || str(d.theme)) && (d.mode === undefined || str(d.mode)) && str(d.rev) && Array.isArray(d.pages) && d.pages.length > 0 &&
     d.pages.every(function (p) {
-      return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && Array.isArray(p.buttons) &&
+      return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && (p.free === undefined || typeof p.free === 'boolean') && Array.isArray(p.buttons) &&
         p.buttons.every(function (b) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
-            typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
+            typeof b.repeat === 'boolean' && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
             (b.kind === 'obs_scene' || b.kind === 'obs_mute' ? str(b.target) : b.target === undefined) &&
             (b.kind === 'stat' ? ['cpu', 'ram', 'clock'].indexOf(b.stat) >= 0 : b.stat === undefined) &&
@@ -502,8 +507,9 @@ function showPage(i, manual) {
     if (autoPage !== null) returnPage = autoPage = null;
   }
   columns = p.columns;
+  free = p.free === true;
   buttonCount = p.buttons.length;
-  kinds = p.buttons.map(function (b) { return b.kind === 'player' ? 'player:' + b.layout : b.kind; });
+  placed = p.buttons.map(function (b) { return { row: b.row, col: b.col, w: b.w, h: b.h }; });
   grid.textContent = '';
   p.buttons.forEach(function (b) {
     var el = b.kind === 'volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : b.kind === 'player' ? makePlayer(b) : makeKey(b);
@@ -737,7 +743,7 @@ function makeKey(b) {
   btn.runKey = rev + ' ' + b.id;
   face(btn, b);
   if (b.kind === 'multi' && pendingMacro === btn.runKey) running(btn, true);
-  if (b.kind === 'mute' || b.kind === 'discord_sound' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn.face, 'dot').setAttribute('aria-hidden', 'true');
+  if (b.kind === 'mute' || b.kind === 'discord_sound' || b.kind === 'mic_mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn.face, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
     btn.level = span(btn.face, 'level');
@@ -826,14 +832,14 @@ function makePlayer(b) {
   p.play.classList.add('pl-play');
   p.next = plButton(ctrls, el, 'next', 'Next track', 'skip-next');
   if (cover) p.repeat = plButton(ctrls, el, 'repeat', 'Repeat', 'repeat');
-  if (!cover) {
+  {
     var vol = span(body, 'pl-vol');
     vol.appendChild(sym('sound-low', 'pl-ic'));
     var vb = plBar(vol, 'Volume');
     vol.appendChild(sym('sound-high', 'pl-ic'));
     vb.setAttribute('aria-valuemin', '0');
     vb.setAttribute('aria-valuemax', '100');
-    el.sl = { el: vb, id: b.id, value: null, release: false, fill: vb.fill, track: vb, cmd: 'volume' };
+    el.sl = { el: vb, id: b.id, value: null, release: false, fill: vb.fill, track: vb, cmd: 'volume', app: true };
     sliderInput(vb, el.sl);
   }
   seekInput(el);
@@ -961,7 +967,7 @@ function paintPlayer(el) {
     p.repeat.setAttribute('aria-label', r === 'track' ? 'Repeat: one' : r === 'list' ? 'Repeat: all' : 'Repeat: off');
   }
   if (p.art) paintArt(el, m);
-  if (el.sl) paintVolume(el.sl);
+  if (el.sl) { able(el.sl.el, shown(el.sl) != null); paintVolume(el.sl); }
   paintProgress(el);
 }
 
@@ -1123,10 +1129,10 @@ function makeSlider(b) {
 function sliderInput(el, sl) {
   // Nothing is sent yet: the touch becomes a drag, a tap or a scroll (see the window listeners).
   el.addEventListener('pointerdown', function (e) {
-    if (e.button > 0 || drag) return;
+    if (e.button > 0 || drag || el.getAttribute('aria-disabled') === 'true') return;
     try { el.setPointerCapture(e.pointerId); } catch (x) { /* window listeners still see the moves */ }
     // Like a tap, it keeps the session and deck it was touched on.
-    drag = { sl: sl, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, axis: null, sid: session, rev: rev, halt: null };
+    drag = { sl: sl, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, axis: null, sid: session, rev: rev, target: appTarget(sl), halt: null };
     el.classList.add('is-down');
   });
   el.addEventListener('keydown', function (e) {
@@ -1135,8 +1141,13 @@ function sliderInput(el, sl) {
     e.preventDefault();
     var cur = shown(sl);
     if (cur == null) return; // no live value yet: a step from a guess would set a random volume
-    slideTo({ sl: sl, sid: session, rev: rev, halt: null }, Math.max(0, Math.min(100, cur + d)));
+    slideTo({ sl: sl, sid: session, rev: rev, target: appTarget(sl), halt: null }, Math.max(0, Math.min(100, cur + d)));
   });
+}
+
+// A player bar's gesture keeps the app it started on, so it never sets another app's volume; null for other sliders.
+function appTarget(sl) {
+  return sl.app && liveState && liveState.media ? liveState.media.target : null;
 }
 
 // The value under the finger on the drawn line, so the knob lands under it.
@@ -1145,7 +1156,12 @@ function valueAt(sl, e) {
   return Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
 }
 
-function shown(sl) { return sl.value !== null ? sl.value : liveState && liveState.volume; }
+// A player's bar shows the playing app's volume, every other slider the PC's.
+function shown(sl) {
+  if (sl.value !== null) return sl.value;
+  if (!liveState) return null;
+  return sl.app ? (liveState.media ? liveState.media.appVolume : null) : liveState.volume;
+}
 
 function paintSlider(sl) {
   var v = shown(sl);
@@ -1158,7 +1174,7 @@ function paintSlider(sl) {
 
 // This slider is being dragged, or a value of its own waits or is on the wire.
 function busy(sl) {
-  return (drag !== null && drag.sl === sl) || (out.want !== null && out.want.g.sl === sl) || (out.cur !== null && out.cur.sl === sl);
+  return (drag !== null && drag.sl === sl) || out.want.some(function (w) { return w.g.sl === sl; }) || (out.cur !== null && out.cur.sl === sl);
 }
 
 function dragging(e) { return drag !== null && e.pointerId === drag.pointerId; }
@@ -1196,9 +1212,11 @@ function endDrag() {
 function slideTo(g, v) {
   g.sl.value = v;
   paintSlider(g.sl);
-  if (g.halt) return;
+  if (g.halt || (g.sl.app && g.target === null)) return;
   clearTimeout(out.expire);
-  out.want = { g: g, v: v }; // replaces a value still waiting to go out
+  // Replaces a value for the same target still waiting to go out.
+  out.want = out.want.filter(function (w) { return !w.g.sl.app !== !g.sl.app; });
+  out.want.push({ g: g, v: v });
   pump();
 }
 
@@ -1207,8 +1225,8 @@ function slideTo(g, v) {
 async function pump() {
   clearTimeout(out.timer);
   if (out.cur) return;
-  var w = out.want;
-  if (w === null) {
+  var w = out.want[0];
+  if (!w) {
     repaint(); // nothing left to send: sliders that are done may show live again
     // The PC pushes no change when the volume ends where it was (e.g. rounding), so the sent value must not stay forever.
     if (!drag) {
@@ -1222,26 +1240,33 @@ async function pump() {
   }
   var wait = out.last + SLIDE_MS - Date.now();
   if (w.g === drag && wait > 0) { out.timer = setTimeout(pump, wait); return; }
-  out.want = null;
+  out.want.shift();
   var sl = w.g.sl;
   if (w.g.sid !== session || pollTimer) { sl.release = true; pump(); return; } // unpaired or offline meanwhile
   out.cur = w.g;
   out.last = Date.now();
   sl.release = false; // live news from before this send may predate it
-  var r = await api('POST', '/api/press', sl.cmd ? { id: sl.id, cmd: sl.cmd, value: w.v } : { id: sl.id, value: w.v }, w.g.rev);
+  var body = { id: sl.id, value: w.v };
+  if (sl.cmd) body.cmd = sl.cmd;
+  if (sl.app) body.target = w.g.target;
+  var r = await api('POST', '/api/press', body, w.g.rev);
   out.cur = null;
   if (!stale(r) && (r.net || r.status !== 200)) {
     sl.release = true; // the value did not (surely) take: show live again
-    if (r.net || r.status === 409) {
+    if (r.status === 412) {
+      // The player shows another app now: this gesture quietly stops, the bar shows the new app's volume.
+      out.want = out.want.filter(function (x) { return x.g !== w.g; });
+      if (drag === w.g) drag.halt = 'stop';
+    } else if (r.net || r.status === 409) {
       // The PC or the deck is gone: everything queued is void, and the finger still down waits for release.
-      out.want = null;
+      out.want = [];
       if (drag) drag.halt = r.status === 409 ? 'deck' : 'stop';
       if (r.timeout) { flash(sl.el, false); toast('No answer from the PC – the volume may still have changed'); }
       else if (r.net) goOffline();
       else if (!drag) { toast('Deck changed – tap again'); loadDeck(); }
     } else {
       // Only this gesture failed: drop its own work, a newer gesture keeps going.
-      if (out.want !== null && out.want.g === w.g) out.want = null;
+      out.want = out.want.filter(function (x) { return x.g !== w.g; });
       if (drag === w.g) drag.halt = 'stop';
       flash(sl.el, false);
       toast(r.data.error || 'Request failed (HTTP ' + r.status + ')');
@@ -1331,10 +1356,11 @@ function toast(msg) {
   toastTimer = setTimeout(function () { toastEl.classList.remove('is-shown'); }, 3500);
 }
 
-// Columns are capped so every key stays >= 44px wide (order kept, it just wraps into more rows).
+// Keys sit on the PC's grid cells (row, col, w, h). Columns are capped so every key stays >= 44px wide; when that
+// cuts the page's columns the keys flow in reading order instead (TapamoriGrid.flow).
 // Rows fill the viewport when they fit, up to KEY_ASPECT x the key width; otherwise each keeps
-// --key-min and the deck scrolls. A deck with fewer buttons than columns keeps the key width and
-// is centered (CSS centers the grid both ways).
+// --key-min and the deck scrolls. A page without placed keys that uses fewer columns than it has keeps the key width
+// and is centered (CSS centers the grid both ways), as in v0.12; a page with placed keys keeps its empty columns, as in the editor.
 function layout() {
   if (deck.hidden || !buttonCount) return;
   var ds = getComputedStyle(deck), gs = getComputedStyle(grid);
@@ -1342,34 +1368,38 @@ function layout() {
   var width = grid.clientWidth;
   var cols = Math.max(1, Math.min(columns, Math.floor((width + gap) / (MIN_KEY_W + gap))));
   var min = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--key-min')) || 96;
-  // A slider (1 row) or player (2 or 4) spans the width; keys before it leave their row short (sparse auto-placement).
-  var rows = 0, pos = cols;
-  kinds.forEach(function (k) {
-    var n = fullRows(k);
-    if (n) { rows += n; pos = cols; return; }
-    if (pos === cols) { rows++; pos = 0; }
-    pos++;
-  });
+  var cells = cols < columns ? TapamoriGrid.flow(placed, cols) : placed;
+  var rows = TapamoriGrid.rows(cells), used = 0;
+  cells.forEach(function (c) { used = Math.max(used, c.col + c.w - 1); });
   var availH = deck.clientHeight - parseFloat(ds.paddingTop) - parseFloat(ds.paddingBottom);
   var colW = (width - gap * (cols - 1)) / cols;
-  // Only full-width rows with a Cover player: no key to keep from stretching, so the cover takes the whole height.
-  var aspect = kinds.every(fullRows) && kinds.indexOf('player:cover') >= 0 ? Infinity : KEY_ASPECT;
+  var players = [];
+  Array.prototype.forEach.call(grid.children, function (el, i) { if (el.pl) players.push(i); });
+  // Only full-width keys with a Cover player: no key to keep from stretching, so the cover takes the whole height.
+  var aspect = players.some(function (i) { return grid.children[i].pl.cover; }) && cells.every(function (c) { return c.w >= cols; }) ? Infinity : KEY_ASPECT;
   var rowH = Math.max(min, Math.min(Math.floor(colW * aspect), Math.floor((availH - gap * (rows - 1)) / rows)));
+  var spanW = function (c) { return colW * c.w + gap * (c.w - 1); };
+  var spanH = function (c) { return rowH * c.h + gap * (c.h - 1); };
   // Rows grow until every player's content fits (a phone-width deck stacks it); the page scrolls if it must.
-  var players = Array.prototype.filter.call(grid.children, function (el) { return el.pl; }), stack = width < 500;
-  players.forEach(function (el) {
-    var n = el.pl.cover ? 4 : 2;
-    rowH = Math.max(rowH, Math.ceil((TapamoriPlayer.need(el.pl.cover, stack, width) - gap * (n - 1)) / n));
+  players.forEach(function (i) {
+    var c = cells[i], pw = spanW(c);
+    rowH = Math.max(rowH, Math.ceil((TapamoriPlayer.need(grid.children[i].pl.cover, pw < 500, pw) - gap * (c.h - 1)) / c.h));
   });
-  players.forEach(function (el) { var n = el.pl.cover ? 4 : 2; plShape(el, stack, width, n * rowH + gap * (n - 1)); });
-  // A full-width key spans every track, so with one the grid keeps all columns even when there are few keys.
-  grid.style.setProperty('--cols', kinds.some(fullRows) ? cols : Math.min(cols, buttonCount));
+  players.forEach(function (i) { var c = cells[i], pw = spanW(c); plShape(grid.children[i], pw < 500, pw, spanH(c)); });
+  var icon = function (w, h) { return Math.round(Math.max(22, Math.min(72, Math.min(h * 0.34, w * 0.42)))); };
+  Array.prototype.forEach.call(grid.children, function (el, i) {
+    var c = cells[i];
+    el.style.gridRow = c.row + ' / span ' + c.h;
+    el.style.gridColumn = c.col + ' / span ' + c.w;
+    // A bigger key scales its icon and tile value with its own size; sliders and players keep the grid's.
+    if (el.classList.contains('slider') || el.pl || c.w * c.h === 1) el.style.removeProperty('--icon');
+    else el.style.setProperty('--icon', icon(spanW(c), spanH(c)) + 'px');
+  });
+  grid.style.setProperty('--cols', free && cols === columns ? columns : used);
   grid.style.setProperty('--col', colW + 'px');
   grid.style.setProperty('--row', rowH + 'px');
-  grid.style.setProperty('--icon', Math.round(Math.max(22, Math.min(72, Math.min(rowH * 0.34, colW * 0.42)))) + 'px');
+  grid.style.setProperty('--icon', icon(colW, rowH) + 'px');
 }
-
-function fullRows(k) { return k === 'volume' ? 1 : k === 'player:cover' ? 4 : k === 'player:compact' ? 2 : 0; }
 
 async function submitPair() {
   var code = codeInput.value.replace(/\D/g, '');
