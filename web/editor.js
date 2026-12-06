@@ -811,10 +811,35 @@ function settle(pg, k) {
 }
 
 const FIT_MSG = "That size does not fit here";
+const KIND_MSG = "That change does not fit this page. Make room for the key first.";
+const DRAFT_MSG = "The keys on this page do not fit together yet. Undo the last change, or Discard.";
+
+/** The cells of the page exactly as the deck will lay them out, or null when the draft is one the server would refuse. */
+const exactCells = (pg) => TapamoriGrid.place(colsOf(pg), pg.buttons.map(specOf));
+
+/** Runs change(), which edits key k. If the page was valid before and no longer is, the key takes its new kind's default size,
+ *  then its minimum; if that still does not fit, the change is undone and refused. Returns whether it stayed. */
+function guarded(pg, k, change) {
+  const was = !!exactCells(pg), before = Object.assign({}, k), link = linkOf.get(k), fresh = freshLabel.has(k);
+  change();
+  if (!was || exactCells(pg)) return true;
+  const cols = colsOf(pg), b = TapamoriGrid.bounds(kindOf(k), cols);
+  for (const size of [null, TapamoriGrid.sizeString(kindOf(k), cols, b.minW, b.minH, false)]) {
+    k.size = size;
+    if (exactCells(pg)) return true;
+  }
+  Object.keys(k).forEach((f) => delete k[f]);
+  Object.assign(k, before);
+  if (link) linkOf.set(k, link); else linkOf.delete(k);
+  if (fresh) freshLabel.add(k);
+  showBar(KIND_MSG, "error");
+  render(); // the selects go back to what the key still is
+  return false;
+}
 
 /** Pins every key of the page to the cell it shows now, then puts keys[i] at row/col (and size, unless undefined). */
 function relayout(pg, i, row, col, size) {
-  TapamoriGrid.pin(pg.buttons, cellsOf(pg));
+  TapamoriGrid.pin(pg.buttons, exactCells(pg)); // never the fallback preview: callers have checked the layout is valid
   const k = pg.buttons[i];
   k.row = row;
   k.col = col;
@@ -825,22 +850,25 @@ function relayout(pg, i, row, col, size) {
 
 /** false when the key cannot sit there: off the page or on another key. Nothing changes then. */
 function moveKey(pg, i, row, col) {
-  const cells = cellsOf(pg), c = cells[i];
+  const cells = exactCells(pg);
+  if (!cells) { showBar(DRAFT_MSG, "error"); return false; }
+  const c = cells[i];
   if (row === c.row && col === c.col) return true;
   if (!TapamoriGrid.fits(cells, i, row, col, c.w, c.h, colsOf(pg))) return false;
   relayout(pg, i, row, col);
   return true;
 }
 
-function resizeKey(pg, i, w, h) {
-  const cells = cellsOf(pg), c = cells[i], cols = colsOf(pg), kind = kindOf(pg.buttons[i]);
-  const b = TapamoriGrid.bounds(kind, cols);
+function resizeKey(pg, i, w, h, full) {
+  const cells = exactCells(pg), cols = colsOf(pg), kind = kindOf(pg.buttons[i]);
+  if (!cells) { showBar(DRAFT_MSG, "error"); return false; }
+  const c = cells[i], b = TapamoriGrid.bounds(kind, cols);
   if (w === c.w && h === c.h) return true;
-  if (w < b.minW || h < b.minH || !TapamoriGrid.fits(cells, i, c.row, c.col, w, h, cols)) {
+  if (w < b.minW || h < b.minH || h > b.maxH || !TapamoriGrid.fits(cells, i, c.row, c.col, w, h, cols)) {
     showBar(FIT_MSG, "error");
     return false;
   }
-  relayout(pg, i, c.row, c.col, TapamoriGrid.sizeString(kind, cols, w, h));
+  relayout(pg, i, c.row, c.col, TapamoriGrid.sizeString(kind, cols, w, h, full));
   return true;
 }
 
@@ -1033,6 +1061,8 @@ function renderForm() {
   if (at < 0) size.append(new Option("Current (" + cell.w + "x" + cell.h + ")", "cur"));
   size.value = at < 0 ? "cur" : String(at);
 
+  $("b-earlier").disabled = sel.b === 0;
+  $("b-later").disabled = sel.b === page().buttons.length - 1;
   $("f-repeat-row").hidden = NO_REPEAT.includes(k.action);
   // A player takes no icon or image; its two layouts are its two presets.
   $("f-icon-row").hidden = $("f-image-row").hidden = k.action === "player";
@@ -1354,11 +1384,16 @@ function wireDrag() {
   const keys = () => [...grid.querySelectorAll(".key")];
   /** The cell under a point, or null outside the grid. clamp: the nearest cell instead. */
   const cellAt = (x, y, clamp) => {
-    const cells = grid.querySelectorAll(".cell"), r = cells[0].getBoundingClientRect();
-    const gap = parseFloat(getComputedStyle(grid).columnGap) || 0, cols = colsOf(page()), rows = cells.length / cols;
-    let col = Math.floor((x - r.left) / (r.width + gap)) + 1, row = Math.floor((y - r.top) / (r.height + gap)) + 1;
-    if (clamp) return { row: Math.min(Math.max(row, 1), rows), col: Math.min(Math.max(col, 1), cols) };
-    return row >= 1 && row <= rows && col >= 1 && col <= cols && x >= r.left && y >= r.top ? { row, col } : null;
+    // Against the real cell boxes: a row with a slider or player can be taller than its neighbours.
+    const els = grid.querySelectorAll(".cell"), cols = colsOf(page()), rows = els.length / cols;
+    const lefts = [], tops = [];
+    for (let c = 0; c < cols; c++) lefts.push(els[c].getBoundingClientRect().left);
+    for (let r = 0; r < rows; r++) tops.push(els[r * cols].getBoundingClientRect().top);
+    const last = els[els.length - 1].getBoundingClientRect();
+    const at = (edges, v) => { let n = 0; edges.forEach((e, i) => { if (v >= e) n = i + 1; }); return n; };
+    const col = at(lefts, x), row = at(tops, y);
+    if (clamp) return { row: Math.max(row, 1), col: Math.max(col, 1) };
+    return col && row && x <= last.right && y <= last.bottom ? { row, col } : null;
   };
   grid.addEventListener("click", (e) => {
     const el = e.target.closest(".key");
@@ -1371,6 +1406,7 @@ function wireDrag() {
     const i = keys().indexOf(el);
     const resize = !!e.target.closest(".handle") && i === sel.b;
     selectKey(i);
+    if (!exactCells(page())) return showBar(DRAFT_MSG, "error"); // a draft that does not fit is never dragged: that would pin the fallback preview
     drag = { i, el, p: sel.p, key: page().buttons[i], id: e.pointerId, x: e.clientX, y: e.clientY, on: false, resize, ghost: null, at: null, toPage: -1 };
     if (resize) startDrag(e); // no threshold: the handle only does this
   });
@@ -1396,7 +1432,7 @@ function wireDrag() {
     document.body.classList.add("is-dragging");
     const pg = page();
     drag.cols = colsOf(pg);
-    drag.cells = cellsOf(pg, drag.cols);
+    drag.cells = exactCells(pg);
     drag.cellEls = [...grid.querySelectorAll(".cell")];
     const c = drag.cells[drag.i];
     if (drag.resize) {
@@ -1426,7 +1462,7 @@ function wireDrag() {
     const c = drag.cells[drag.i];
     if (drag.resize) {
       const t = cellAt(x, y, true);
-      const b = drag.bounds, r = TapamoriGrid.fitSize(drag.cells, drag.i, t.col - c.col + 1, t.row - c.row + 1, b.minW, b.minH, drag.cols);
+      const b = drag.bounds, r = TapamoriGrid.fitSize(drag.cells, drag.i, t.col - c.col + 1, t.row - c.row + 1, b.minW, b.minH, b.maxH, drag.cols);
       if (r) {
         drag.size = r;
         placeKey(drag.el, { row: c.row, col: c.col, w: r.w, h: r.h });
@@ -1498,6 +1534,12 @@ function shortcut(e) {
     return;
   }
   if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.key === "PageUp" || e.key === "PageDown") {
+    e.preventDefault();
+    const to = sel.p + (e.key === "PageUp" ? -1 : 1);
+    if (cfg.pages[to]) moveToPage(sel.p, sel.b, to);
+    return;
+  }
   const step = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
   if (!step) return;
   e.preventDefault(); // Alt+Left would otherwise go back in history
@@ -1624,22 +1666,27 @@ function wire() {
       changed();
       return;
     }
-    linkOf.delete(k);
     if (next.startsWith("preset:")) {
-      if (freshLabel.delete(k)) k.label = ""; // the untouched default counts as empty, once, so the preset names the key
-      TapamoriPresets.apply(k, next.slice(7), formPreset);
+      if (!guarded(page(), k, () => {
+        linkOf.delete(k);
+        if (freshLabel.delete(k)) k.label = ""; // the untouched default counts as empty, once, so the preset names the key
+        TapamoriPresets.apply(k, next.slice(7), formPreset);
+      })) return;
       formPreset = next.slice(7);
       changed();
       return;
     }
-    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
+    if (!guarded(page(), k, () => {
+      linkOf.delete(k);
+      Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
+    })) return;
     formPreset = null;
     changed();
   });
   $("f-stat").addEventListener("change", (e) => { button().stat = e.target.value; changed(); });
   // Same as picking the other player preset, so a default label or symbol follows it.
   $("f-layout").addEventListener("change", (e) => {
-    TapamoriPresets.apply(button(), e.target.value, formPreset);
+    if (!guarded(page(), button(), () => TapamoriPresets.apply(button(), e.target.value, formPreset))) return;
     formPreset = e.target.value;
     changed();
   });
@@ -1665,6 +1712,15 @@ function wire() {
     changed();
   };
   $("b-del").onclick = deleteButton;
+  // Order in the file. On a page without pinned keys that is the reading order of the deck; on a pinned page it changes nothing visible.
+  const reorder = (d) => {
+    const list = page().buttons, to = sel.b + d;
+    [list[sel.b], list[to]] = [list[to], list[sel.b]];
+    sel.b = to;
+    changed();
+  };
+  $("b-earlier").onclick = () => reorder(-1);
+  $("b-later").onclick = () => reorder(1);
   $("b-add").onclick = () => {
     const pg = page(), k = { label: "New button", action: "launch" };
     freshLabel.add(k);
@@ -1677,7 +1733,7 @@ function wire() {
   };
   $("f-size").addEventListener("change", (e) => {
     const pg = page(), o = TapamoriGrid.sizeOptions(kindOf(button()), colsOf(pg))[e.target.value];
-    if (o && !resizeKey(pg, sel.b, o.w, o.h)) renderForm(); // the menu goes back to the size it has
+    if (o && !resizeKey(pg, sel.b, o.w, o.h, o.label === "Full width")) renderForm(); // the menu goes back to the size it has
   });
 
   // Image

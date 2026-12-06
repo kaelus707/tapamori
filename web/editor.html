@@ -148,12 +148,16 @@
         <option value="player-cover">Cover</option>
       </select></label>
       <label class="check" id="f-repeat-row"><input id="f-repeat" type="checkbox"> Repeat while held</label>
+      <div class="row" role="group" aria-label="Order in the file">
+        <button class="btn" id="b-earlier" type="button">Earlier</button>
+        <button class="btn" id="b-later" type="button">Later</button>
+      </div>
       <div class="row">
         <button class="btn" id="b-dup" type="button">Duplicate</button>
         <button class="btn danger" id="b-del" type="button">Delete</button>
       </div>
       <p class="hint keys-hint">Drag a button to any cell, or onto a page in the list to move it there. Drag the corner of the chosen button, or use Size, to resize it.
-        Keys: <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> move one cell,
+        Keys: <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> move one cell, <kbd>Alt</kbd>+<kbd>PgUp</kbd> <kbd>PgDn</kbd> move to the previous or next page, Earlier and Later change the order in the file,
         <kbd>Delete</kbd> deletes, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves.</p>
     </div>
   </section>

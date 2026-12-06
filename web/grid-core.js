@@ -44,14 +44,14 @@ var TapamoriGrid = (function () {
   // Default and minimum size of a kind on a page of `columns`: { w, h, minW, minH }.
   function bounds(kind, columns) {
     var d = DEFAULTS[kind] || [1, 1], m = MINS[kind] || [1, 1];
-    return { w: d[0] || columns, h: d[1], minW: Math.min(m[0], columns), minH: m[1] };
+    return { w: d[0] || columns, h: d[1], minW: Math.min(m[0], columns), minH: m[1], maxH: kind === 'volume' ? 1 : 6 }; // a volume slider stays one row
   }
 
-  // The file's size value for w x h: null for the kind's default, else "fullxH" or "WxH".
-  function sizeString(kind, columns, w, h) {
+  // The file's size value for w x h: null for the kind's default, else "fullxH" (only when `full`, the user's choice) or "WxH".
+  function sizeString(kind, columns, w, h, full) {
     var b = bounds(kind, columns);
     if (w === b.w && h === b.h) return null;
-    return (w === columns ? 'full' : w) + 'x' + h;
+    return (full ? 'full' : w) + 'x' + h;
   }
 
   // The Size menu: the kind's default first, then the fixed sizes at or above its minimum that fit the page width.
@@ -59,20 +59,20 @@ var TapamoriGrid = (function () {
     var b = bounds(kind, columns), out = [], seen = {};
     [['Default', b.w, b.h], ['1x1', 1, 1], ['2x1', 2, 1], ['1x2', 1, 2], ['2x2', 2, 2], ['4x2', 4, 2], ['Full width', columns, b.h]].forEach(function (o) {
       var key = o[1] + 'x' + o[2];
-      if (o[1] < b.minW || o[2] < b.minH || o[1] > columns || seen[key]) return;
+      if (o[1] < b.minW || o[2] < b.minH || o[2] > b.maxH || o[1] > columns || seen[key]) return;
       seen[key] = true;
-      out.push({ label: o[0] === 'Default' ? 'Default (' + (o[1] === columns ? 'full' : o[1]) + 'x' + o[2] + ')' : o[0], w: o[1], h: o[2], size: sizeString(kind, columns, o[1], o[2]) });
+      out.push({ label: o[0] === 'Default' ? 'Default (' + (o[1] === columns ? 'full' : o[1]) + 'x' + o[2] + ')' : o[0], w: o[1], h: o[2], size: sizeString(kind, columns, o[1], o[2], o[0] === 'Full width') });
     });
     return out;
   }
 
   // The size nearest to dw x dh (not below the minimum) that cells[idx] can take at its row/col, or null.
-  function fitSize(cells, idx, dw, dh, minW, minH, columns) {
+  function fitSize(cells, idx, dw, dh, minW, minH, maxH, columns) {
     var c = cells[idx], best = null, bd = Infinity;
-    for (var h = minH; h <= Math.max(dh, minH); h++) {
+    for (var h = minH; h <= Math.min(Math.max(dh, minH), maxH); h++) {
       for (var w = minW; w <= Math.max(dw, minW); w++) {
         var d = Math.abs(dw - w) + Math.abs(dh - h);
-        if (d < bd && h <= 6 && fits(cells, idx, c.row, c.col, w, h, columns)) { bd = d; best = { w: w, h: h }; }
+        if (d < bd && fits(cells, idx, c.row, c.col, w, h, columns)) { bd = d; best = { w: w, h: h }; }
       }
     }
     return best;
@@ -99,7 +99,7 @@ var TapamoriGrid = (function () {
         w = p[1] === 'full' ? columns : parseInt(p[1], 10);
         h = p[2] === undefined ? d[1] : parseInt(p[2], 10);
       }
-      if (w < 1 || w > columns || h < 1 || h > 6 || w < Math.min(m[0], columns) || h < m[1]) return null;
+      if (w < 1 || w > columns || h < 1 || h > 6 || w < Math.min(m[0], columns) || h < m[1] || (b.kind === 'volume' && h !== 1)) return null;
       var c = { row: 1, col: 1, w: w, h: h };
       if (b.row !== undefined && b.row !== null) {
         c.row = b.row; c.col = b.col;

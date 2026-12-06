@@ -47,7 +47,7 @@ test('rows_counts_tall_keys', () => {
 test('size_menu_filters_by_minimum', () => {
   const sizes = (kind, cols) => G.sizeOptions(kind, cols).map((o) => o.label);
   assert.deepStrictEqual(sizes('key', 5), ['Default (1x1)', '2x1', '1x2', '2x2', '4x2', 'Full width']);
-  assert.deepStrictEqual(sizes('volume', 5), ['Default (fullx1)', '2x1', '2x2', '4x2']);
+  assert.deepStrictEqual(sizes('volume', 5), ['Default (fullx1)', '2x1']); // a volume slider stays one row
   assert.deepStrictEqual(sizes('player:cover', 5), ['Default (fullx4)']);
   assert.deepStrictEqual(sizes('key', 2), ['Default (1x1)', '2x1', '1x2', '2x2']);
   assert.strictEqual(G.sizeOptions('key', 5)[0].size, null);
@@ -58,10 +58,10 @@ test('size_menu_filters_by_minimum', () => {
 
 test('fit_size_stops_at_neighbours_and_minimum', () => {
   const cells = [{ row: 1, col: 1, w: 1, h: 1 }, { row: 1, col: 3, w: 1, h: 1 }];
-  assert.deepStrictEqual(G.fitSize(cells, 0, 4, 1, 1, 1, 5), { w: 2, h: 1 });
-  assert.deepStrictEqual(G.fitSize(cells, 0, 4, 3, 1, 1, 5), { w: 2, h: 3 });
-  assert.deepStrictEqual(G.fitSize(cells, 0, 0, 0, 1, 1, 5), { w: 1, h: 1 });
-  assert.strictEqual(G.fitSize([{ row: 1, col: 1, w: 4, h: 2 }, { row: 1, col: 3, w: 1, h: 1 }], 0, 4, 2, 4, 2, 5), null);
+  assert.deepStrictEqual(G.fitSize(cells, 0, 4, 1, 1, 1, 6, 5), { w: 2, h: 1 });
+  assert.deepStrictEqual(G.fitSize(cells, 0, 4, 3, 1, 1, 6, 5), { w: 2, h: 3 });
+  assert.deepStrictEqual(G.fitSize(cells, 0, 0, 0, 1, 1, 6, 5), { w: 1, h: 1 });
+  assert.strictEqual(G.fitSize([{ row: 1, col: 1, w: 4, h: 2 }, { row: 1, col: 3, w: 1, h: 1 }], 0, 4, 2, 4, 2, 6, 5), null);
 });
 
 test('pin_page_writes_every_cell', () => {
@@ -72,4 +72,35 @@ test('pin_page_writes_every_cell', () => {
   assert.strictEqual(G.isPinned(buttons), true);
   assert.deepStrictEqual(buttons.map((b) => [b.row, b.col]), [[1, 1], [1, 2], [2, 1]]);
   assert.deepStrictEqual(G.place(3, buttons).map((c) => [c.row, c.col, c.w, c.h]), cells.map((c) => [c.row, c.col, c.w, c.h]));
+});
+
+test('volume_height_is_fixed_at_one_like_rust', () => {
+  assert.strictEqual(G.bounds('volume', 5).maxH, 1);
+  assert.strictEqual(G.place(5, [{ kind: 'volume', size: '2x2' }]), null);
+  assert.strictEqual(G.place(5, [{ kind: 'volume', size: 'fullx2' }]), null);
+  assert.deepStrictEqual(G.place(5, [{ kind: 'volume', size: '3x1' }])[0], { row: 1, col: 1, w: 3, h: 1 });
+  const b = G.bounds('volume', 5);
+  // the handle may not make it taller, whatever the pointer asks for
+  assert.deepStrictEqual(G.fitSize([{ row: 1, col: 1, w: 2, h: 1 }], 0, 5, 4, b.minW, b.minH, b.maxH, 5), { w: 5, h: 1 });
+});
+
+test('player_minimums_match_rust', () => {
+  assert.deepStrictEqual([G.bounds('player:compact', 5).minW, G.bounds('player:compact', 5).minH], [4, 2]);
+  assert.deepStrictEqual([G.bounds('player:cover', 5).minW, G.bounds('player:cover', 5).minH], [4, 4]);
+  assert.strictEqual(G.place(5, [{ kind: 'player:cover', size: 'fullx3' }]), null);
+});
+
+test('full_is_written_only_when_chosen', () => {
+  assert.strictEqual(G.sizeString('key', 4, 4, 2, false), '4x2');
+  assert.strictEqual(G.sizeString('key', 4, 4, 2, true), 'fullx2');
+});
+
+test('kind_change_that_breaks_a_pinned_page_is_detected_by_place', () => {
+  // A compact player (4x2 at row 1) with a key below it: switching it to cover (default fullx4) no longer fits.
+  const page = (kind, size) => [{ kind, row: 1, col: 1, size }, { kind: 'key', row: 3, col: 1 }];
+  assert.ok(G.place(5, page('player:compact')));
+  assert.strictEqual(G.place(5, page('player:cover')), null);
+  // a 1x2 key turned into a volume key is refused too, until its size is reset
+  assert.strictEqual(G.place(5, [{ kind: 'volume', size: '1x2' }]), null);
+  assert.ok(G.place(5, [{ kind: 'volume' }]));
 });

@@ -418,7 +418,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   container-type: inline-size;
   --cell-line: color-mix(in srgb, var(--text) 60%, transparent); /* the dashed outline of a free cell: 3:1 in every design and mode */
 }
-.cell { box-sizing: border-box; aspect-ratio: 1 / .92; border: 1.5px dashed var(--cell-line); border-radius: var(--radius); }
+.cell { align-self: stretch; box-sizing: border-box; aspect-ratio: 1 / .92; border: 1.5px dashed var(--cell-line); border-radius: var(--radius); }
 .cell.is-taken { border-color: transparent; }
 .cell.is-target { border-style: solid; border-color: var(--accent-default); background: var(--accent-wash); }
 .cell.is-bad { border-style: solid; border-color: var(--err); background: color-mix(in srgb, var(--err) 16%, transparent); }
@@ -740,7 +740,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
    after uiverse.io/AyuuLima/modern-wasp-21, MIT */
 :root[data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 18px -3px var(--accent); }
 /* Light edge along the foot: after uiverse.io/zanina-yassine/perfect-penguin-77, MIT */
-:root[data-theme="neon"] .key:not(.add-key)::after {
+:root[data-theme="neon"] .key::after {
   top: auto;
   left: 15%;
   right: 15%;
@@ -785,7 +785,6 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 }
 :root[data-theme="ipad"] .key:not(.slider) > .icon.is-text { font-size: calc(var(--sq) * .4); color: var(--glyph-text, var(--glyph, #fff)); } /* small text needs 4.5:1: dark on red, blue, purple too (as app.css) */
 :root[data-theme="ipad"] .key:not(.slider) > .icon.sym { width: var(--sq); padding: calc(var(--sq) * .2); }
-:root[data-theme="ipad"] 
 /* Design: control, own rules. The button's color shows on its icon; chosen, the key turns white. */
 :root[data-theme="control"] .key > .icon:not(.icon-img) { color: var(--own, var(--text)); }
 :root[data-theme="control"] .key.own-dim > .icon:not(.icon-img) { color: var(--text); } /* unless it nearly vanishes on the glass (ownInk) */

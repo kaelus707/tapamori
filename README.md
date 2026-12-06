@@ -70,6 +70,8 @@ Pages are on the left, the buttons of the chosen page in the middle, and the for
 - **Ctrl+S**: save (also while typing in a field).
 - **Delete**: delete the chosen button, after a confirmation.
 - **Alt+Arrow keys**: move the chosen button one cell.
+- **Alt+PageUp / Alt+PageDown**: move the chosen button to the previous or next page.
+- **Earlier / Later** (in the form): change the button's place in the file.
 - **Esc**: cancel a drag.
 
 The **Action** menu has presets for common tasks.
