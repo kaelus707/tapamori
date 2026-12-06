@@ -896,6 +896,11 @@ fn package_family(pid: u32) -> Option<String> {
     (rc.0 == 0).then(|| String::from_utf16(buf.get(..(len as usize).checked_sub(1)?)?).ok()).flatten()
 }
 
+/// S_OK means this IS the system-sounds session (S_FALSE: an app's); expired sessions are dead.
+fn skip_session(is_system_sounds: windows::core::HRESULT, expired: bool) -> bool {
+    is_system_sounds == S_OK || expired
+}
+
 /// Every live, non-system audio session on every active render device; COM must be initialized.
 pub(crate) fn each_audio_session(mut f: impl FnMut(IAudioSessionControl2)) -> WindowsResult<()> {
     let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }?;
@@ -909,9 +914,8 @@ pub(crate) fn each_audio_session(mut f: impl FnMut(IAudioSessionControl2)) -> Wi
             let Ok(control) = (unsafe { list.GetSession(i) }).and_then(|c| c.cast::<IAudioSessionControl2>()) else {
                 continue;
             };
-            if unsafe { control.IsSystemSoundsSession() } != S_OK
-                || unsafe { control.GetState() }.is_ok_and(|s| s == AudioSessionStateExpired)
-            {
+            let expired = unsafe { control.GetState() }.is_ok_and(|s| s == AudioSessionStateExpired);
+            if skip_session(unsafe { control.IsSystemSoundsSession() }, expired) {
                 continue;
             }
             f(control);
@@ -1572,6 +1576,14 @@ mod tests {
         assert!(!app_matches("Spotify.exe", "chrome.exe", None));
         assert!(!app_matches(&format!("{family}!Spotify"), "Spotify.exe", None));
         assert!(!app_matches("", "chrome.exe", None));
+    }
+
+    #[test]
+    fn skip_session_keeps_app_sessions() {
+        use windows::Win32::Foundation::S_FALSE;
+        assert!(skip_session(S_OK, false), "system sounds");
+        assert!(!skip_session(S_FALSE, false), "an app");
+        assert!(skip_session(S_FALSE, true), "expired");
     }
 
     #[test]
