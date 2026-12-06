@@ -43,6 +43,7 @@ test("the editor's categories match the server's", () => {
   }
   assert.equal(server.play_pause, 'media');
   assert.equal(server.discord_sound, 'media');
+  assert.equal(server.mic_mute, 'media');
   assert.equal(server.adguard_protection, undefined);
   for (const a of ['obs_replay', 'obs_replay_save', 'obs_virtualcam', 'obs_studio', 'obs_transition', 'obs_record_pause', 'obs_screenshot']) {
     assert.equal(server[a], 'plugin', a);

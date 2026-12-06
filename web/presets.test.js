@@ -4,11 +4,11 @@ const { GROUPS, byId, normKeys, match, apply, describe } = require('./presets.js
 
 test('catalog matches spec', () => {
   assert.deepEqual(GROUPS.map(({ name, presets }) => [name, presets.length]), [
-    ['Open', 9], ['Shortcut', 11], ['Media', 9], ['Discord', 3], ['System', 1], ['OBS', 7],
+    ['Open', 9], ['Shortcut', 11], ['Media', 10], ['Discord', 3], ['System', 1], ['OBS', 7],
   ]);
   const presets = GROUPS.flatMap(group => group.presets);
-  assert.equal(presets.length, 40);
-  assert.equal(new Set(presets.map(preset => preset.id)).size, 40);
+  assert.equal(presets.length, 41);
+  assert.equal(new Set(presets.map(preset => preset.id)).size, 41);
   assert.equal(byId('screenshot').keys, 'win+shift+s');
   assert.equal(byId('screenshot').symbol, 'screenshot');
   assert.equal(byId('unknown'), null);
@@ -65,6 +65,7 @@ test('match', () => {
   assert.equal(match({ action: 'discord_mute', keys: 'ctrl+alt+m' }), 'discord-mute');
   assert.equal(match({ action: 'discord_deafen' }), 'discord-deafen');
   assert.equal(match({ action: 'discord_sound' }), 'discord-sound');
+  assert.equal(match({ action: 'mic_mute' }), 'mic-mute');
 });
 
 test('match does not mutate', () => {
@@ -143,6 +144,7 @@ test('describe', () => {
   assert.equal(describe({ action: 'player' }), 'Shows what the PC plays and controls it');
   assert.equal(describe({ action: 'discord_mute' }), 'Mutes or unmutes your microphone in Discord');
   assert.equal(describe({ action: 'discord_deafen' }), 'Deafens or undeafens you in Discord');
+  assert.equal(describe({ action: 'mic_mute' }), 'Mutes or unmutes your microphone for every app');
   assert.equal(describe({ action: 'discord_sound' }), 'Mutes or unmutes Discord on the PC');
   assert.equal(describe({ action: 'text', text: 'hi' }), '');
 });

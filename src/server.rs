@@ -53,6 +53,7 @@ pub struct AppState {
     /// What the poller reads; set from the deck so nothing is queried for tiles that are not shown.
     pub wants: Arc<crate::audio::Wants>,
     pub discord: Arc<dyn crate::discord::DiscordAudio>,
+    pub mic: Arc<dyn crate::mic::MicAudio>,
 }
 
 /// Hands the deck's `[obs]` to its handle; equal settings keep the connection,
@@ -71,6 +72,7 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
         kinds.contains(&StatKind::Clock),
     );
     st.wants.discord.store(deck.shows_discord_sound(), std::sync::atomic::Ordering::Relaxed);
+    st.wants.mic.store(deck.shows_mic_mute(), std::sync::atomic::Ordering::Relaxed);
 }
 
 type Shared = Arc<AppState>;
@@ -232,7 +234,8 @@ fn category(a: &Action) -> &'static str {
         | Action::Player { .. }
         | Action::DiscordMute { .. }
         | Action::DiscordDeafen { .. }
-        | Action::DiscordSound => "media",
+        | Action::DiscordSound
+        | Action::MicMute => "media",
         Action::Launch { .. } | Action::Url { .. } => "app",
         Action::Hotkey { .. } | Action::Text { .. } | Action::Multi { .. } => "key",
         Action::Lock | Action::Page { .. } => "system",
@@ -298,6 +301,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Player { .. } => Some("player"),
                         Action::Stat { .. } => Some("stat"),
                         Action::DiscordSound => Some("discord_sound"),
+                        Action::MicMute => Some("mic_mute"),
                         _ => b.action.obs_kind(),
                     };
                     let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
@@ -441,6 +445,12 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             Err(f) => press_result(&label, Err(f)),
         };
     }
+    if action == Action::MicMute {
+        return match run_mic_mute(&st).await {
+            Ok(muted) => Json(json!({ "ok": true, "mic_muted": muted })).into_response(),
+            Err(f) => press_result(&label, Err(f)),
+        };
+    }
     let result = if action == Action::NowPlaying {
         run_player_command(&st, PlayerCmd::PlayPause).await
     } else {
@@ -540,6 +550,9 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     if action == Action::DiscordSound {
         return run_discord_sound(st).await.map(|_| ());
     }
+    if action == Action::MicMute {
+        return run_mic_mute(st).await.map(|_| ());
+    }
     if let Action::AppVolume { level } = action {
         return run_player_command(st, PlayerCmd::AppVolume(level)).await;
     }
@@ -560,6 +573,19 @@ async fn run_discord_sound(st: &AppState) -> Result<bool, Failure> {
         Err(_) => return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "Discord did not answer in time")),
     };
     st.live.send_modify(|s| s.discord_sound = Some(muted));
+    Ok(muted)
+}
+
+/// Toggles the default microphone's mute off the async threads and publishes the new state at once.
+async fn run_mic_mute(st: &AppState) -> Result<bool, Failure> {
+    let mic = st.mic.clone();
+    let job = tokio::task::spawn_blocking(move || mic.toggle_mic());
+    let muted = match tokio::time::timeout(MEDIA_COMMAND_TIMEOUT, job).await {
+        Ok(Ok(result)) => result.map_err(|e| Failure::new(StatusCode::BAD_GATEWAY, &e))?,
+        Ok(Err(_)) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")),
+        Err(_) => return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "The microphone did not answer in time")),
+    };
+    st.live.send_modify(|s| s.mic_muted = Some(muted));
     Ok(muted)
 }
 
@@ -897,6 +923,9 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     message["obs"] = json!(obs);
     if deck.shows_discord_sound() {
         message["discord_sound"] = json!(s.discord_sound);
+    }
+    if deck.shows_mic_mute() {
+        message["mic_muted"] = json!(s.mic_muted);
     }
     message.to_string()
 }
@@ -1560,6 +1589,7 @@ mod tests {
         media_control: Arc<RecordingMedia>,
         cfg: PathBuf,
         discord: Arc<crate::discord::FakeDiscord>,
+        mic: Arc<crate::mic::FakeMic>,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
         // Keeps `send` working before any socket subscribes.
         _live_rx: tokio::sync::watch::Receiver<crate::audio::LiveState>,
@@ -1592,6 +1622,7 @@ mod tests {
         let (live_tx, live_rx) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
         let discord = Arc::new(crate::discord::FakeDiscord(Mutex::new(Some(false))));
+        let mic = Arc::new(crate::mic::FakeMic(Mutex::new(Some(false))));
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
             // `port = 0` lets the OS pick; model that with a fixed bound port.
@@ -1609,10 +1640,11 @@ mod tests {
             macro_lock: Default::default(),
             wants: Default::default(),
             discord: discord.clone(),
+            mic: mic.clone(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app = router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
-        Fx { app, state, calls, media_control, cfg, discord, live_tx, _live_rx: live_rx, obs: test_obs }
+        Fx { app, state, calls, media_control, cfg, discord, mic, live_tx, _live_rx: live_rx, obs: test_obs }
     }
 
     fn fx() -> Fx {
@@ -1714,6 +1746,7 @@ mod tests {
             macro_lock: Default::default(),
             wants: Default::default(),
             discord: f.state.discord.clone(),
+            mic: f.state.mic.clone(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
         f.state = st;
@@ -5111,7 +5144,7 @@ mod tests {
         assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true })));
         assert_eq!(press_id(&f, &t, &rev, 1).await, (StatusCode::OK, json!({ "ok": true })));
         let k = |s: &str| crate::keys::parse_keys(s).unwrap();
-        assert_eq!(calls(&f), [Action::DiscordMute { keys: k("ctrl+shift+m") }, Action::DiscordDeafen { keys: k("ctrl+alt+d") }]);
+        assert_eq!(calls(&f), [Action::DiscordMute { keys: k("ctrl+shift+f13") }, Action::DiscordDeafen { keys: k("ctrl+alt+d") }]);
     }
 
     #[tokio::test]
@@ -5129,7 +5162,7 @@ mod tests {
         assert!(calls(&f).is_empty(), "the hotkey runner never sees discord_sound");
         assert_eq!(press_id(&f, &t, &rev, 3).await, (StatusCode::OK, json!({ "ok": true })));
         assert_eq!(*f.discord.0.lock().unwrap(), Some(true));
-        assert_eq!(calls(&f), [Action::DiscordMute { keys: crate::keys::parse_keys("ctrl+shift+m").unwrap() }]);
+        assert_eq!(calls(&f), [Action::DiscordMute { keys: crate::keys::parse_keys("ctrl+shift+f13").unwrap() }]);
     }
 
     #[tokio::test]
@@ -5143,6 +5176,42 @@ mod tests {
             press_id(&f, &t, &rev, 3).await,
             (StatusCode::BAD_GATEWAY, json!({ "error": "Step 1 of 2 failed: Discord is not playing audio" }))
         );
+    }
+
+    const MIC_TOML: &str = "[[button]]\nlabel='M'\naction='mic_mute'\n\
+        [[button]]\nlabel='X'\naction='multi'\nsteps=[{action='mic_mute'}]\n";
+
+    #[tokio::test]
+    async fn mic_mute_toggles_and_without_microphone_is_502() {
+        let f = fx_tiles(MIC_TOML);
+        let t = pair(&f).await;
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let b = &deck["pages"][0]["buttons"];
+        assert_eq!((&b[0]["kind"], &b[0]["cat"]), (&json!("mic_mute"), &json!("media")));
+        let rev = deck_rev(&f, &t).await;
+        assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true, "mic_muted": true })));
+        assert_eq!(f.state.live.borrow().mic_muted, Some(true));
+        assert_eq!(press_id(&f, &t, &rev, 1).await, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(*f.mic.0.lock().unwrap(), Some(false));
+        assert!(calls(&f).is_empty(), "the hotkey runner never sees mic_mute");
+        *f.mic.0.lock().unwrap() = None;
+        assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::BAD_GATEWAY, json!({ "error": "No microphone found" })));
+    }
+
+    #[tokio::test]
+    async fn live_sends_mic_muted_only_with_its_key() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let state = crate::audio::LiveState { mic_muted: Some(true), ..Default::default() };
+        for (toml, shown) in [(MIC_TOML, true), (PLAIN_TOML, false)] {
+            let f = fx_tiles(toml);
+            assert_eq!(f.state.wants.mic.load(Relaxed), shown, "{toml}");
+            let t = pair(&f).await;
+            f.live_tx.send(state.clone()).unwrap();
+            let addr = live_server(&f).await;
+            let mut ws = live_connect(addr, Some(&t)).await;
+            let v = live_json(next_msg(&mut ws).await);
+            assert_eq!(v.get("mic_muted"), shown.then_some(&json!(true)), "{toml}");
+        }
     }
 
     #[tokio::test]

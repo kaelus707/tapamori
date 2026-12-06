@@ -15,12 +15,12 @@ const ACTIONS = {
   obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [],
   obs_replay: [], obs_replay_save: [], obs_virtualcam: [], obs_studio: [], obs_transition: [], obs_record_pause: [], obs_screenshot: [],
   now_playing: [], stat: ["stat"], player: [],
-  discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [],
+  discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [], mic_mute: [],
 };
 // Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
-const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+M", discord_deafen: "Ctrl+Shift+D" };
+const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+F13", discord_deafen: "Ctrl+Shift+F14" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
@@ -31,14 +31,14 @@ const TARGET_FIELD = {
 // Steps have no presets, so "Own …" would read oddly there.
 const STEP_NAMES = {
   launch: "Launch a program, file or URL", hotkey: "Hotkey",
-  discord_mute: "Discord: mute", discord_deafen: "Discord: deafen", discord_sound: "Discord: sound",
+  discord_mute: "Discord: mute", discord_deafen: "Discord: deafen", discord_sound: "Discord: sound", mic_mute: "Mute microphone",
 };
 const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute",
-  "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound"];
+  "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
 // ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
-  discord_mute: "media", discord_deafen: "media", discord_sound: "media", app_volume: "media",
+  discord_mute: "media", discord_deafen: "media", discord_sound: "media", mic_mute: "media", app_volume: "media",
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
 const catOf = (a) => CAT[a] || (a.startsWith("obs_") ? "plugin" : "system");
@@ -193,7 +193,7 @@ function failText(status, data) {
 function discordKeysHint() {
   const p = document.createElement("p");
   p.className = "hint";
-  p.textContent = "Must match a keybind in Discord (User Settings > Keybinds).";
+  p.textContent = "Add this keybind in Discord: User Settings > Keybinds > Toggle Mute (or Toggle Deafen). Record it by pressing this key on the iPad.";
   return p;
 }
 

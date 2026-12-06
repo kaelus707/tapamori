@@ -95,6 +95,8 @@ pub enum Action {
     },
     /// The Windows mute of Discord's voice audio session.
     DiscordSound,
+    /// The Windows mute of the default microphone, for every app.
+    MicMute,
     /// Typed on the PC like a keyboard.
     Text {
         text: String,
@@ -145,8 +147,8 @@ pub enum Step {
 /// Discord's default keybinds; `keys` is optional for these two actions.
 pub fn discord_default_keys(action: &str) -> Option<&'static str> {
     match action {
-        "discord_mute" => Some("Ctrl+Shift+M"),
-        "discord_deafen" => Some("Ctrl+Shift+D"),
+        "discord_mute" => Some("Ctrl+Shift+F13"),
+        "discord_deafen" => Some("Ctrl+Shift+F14"),
         _ => None,
     }
 }
@@ -320,6 +322,11 @@ impl Deck {
             Action::ObsScene { scene } => Some(scene),
             _ => None,
         })
+    }
+
+    /// True if any button (not a macro step) is `mic_mute`.
+    pub fn shows_mic_mute(&self) -> bool {
+        self.buttons().any(|b| b.action == Action::MicMute)
     }
 
     /// True if any button (not a macro step) is `discord_sound`.
@@ -910,6 +917,7 @@ fn parse_action(
             }
         }
         "discord_sound" => Action::DiscordSound,
+        "mic_mute" => Action::MicMute,
         "volume_up" => Action::VolumeUp,
         "volume_down" => Action::VolumeDown,
         "mute" => Action::Mute,
@@ -1182,6 +1190,7 @@ fn parse_button(
                 | Action::DiscordMute { .. }
                 | Action::DiscordDeafen { .. }
                 | Action::DiscordSound
+                | Action::MicMute
         ))
     {
         return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
@@ -2539,15 +2548,15 @@ action = \"adguard_protection\"
         )
         .unwrap();
         let k = |s: &str| parse_keys(s).unwrap();
-        assert_eq!(d.button(0).unwrap().action, Action::DiscordMute { keys: k("ctrl+shift+m") });
+        assert_eq!(d.button(0).unwrap().action, Action::DiscordMute { keys: k("ctrl+shift+f13") });
         assert_eq!(d.button(1).unwrap().action, Action::DiscordDeafen { keys: k("ctrl+alt+d") });
         assert_eq!(d.button(2).unwrap().action, Action::DiscordSound);
         assert_eq!(
             d.button(3).unwrap().action,
             Action::Multi {
                 steps: vec![
-                    Step::Run(Action::DiscordMute { keys: k("ctrl+shift+m") }),
-                    Step::Run(Action::DiscordDeafen { keys: k("ctrl+shift+d") }),
+                    Step::Run(Action::DiscordMute { keys: k("ctrl+shift+f13") }),
+                    Step::Run(Action::DiscordDeafen { keys: k("ctrl+shift+f14") }),
                     Step::Run(Action::DiscordSound),
                 ]
             }
@@ -2573,15 +2582,43 @@ repeat=false
     }
 
     #[test]
+    fn discord_defaults_are_f13_f14() {
+        let src = "[[button]]\nlabel='m'\naction='discord_mute'\n[[button]]\nlabel='d'\naction='discord_deafen'\n";
+        let d = parse(src).unwrap();
+        assert_eq!(d.button(0).unwrap().action, Action::DiscordMute { keys: parse_keys("ctrl+shift+f13").unwrap() });
+        assert_eq!(d.button(1).unwrap().action, Action::DiscordDeafen { keys: parse_keys("ctrl+shift+f14").unwrap() });
+        assert!(!to_toml(&parse_edit(src).unwrap()).unwrap().contains("keys"));
+    }
+
+    #[test]
+    fn v012_explicit_ctrl_shift_m_kept() {
+        let src = "[[button]]\nlabel = \"m\"\naction = \"discord_mute\"\nkeys = \"ctrl+shift+m\"\n";
+        let t = to_toml(&parse_edit(src).unwrap()).unwrap();
+        assert!(t.contains("keys = \"ctrl+shift+m\""), "{t}");
+        assert_eq!(parse(&t).unwrap().pages, parse(src).unwrap().pages);
+    }
+
+    #[test]
+    fn mic_mute_parses_and_rejects_repeat() {
+        let d = parse("[[button]]\nlabel='m'\naction='mic_mute'\n[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='mic_mute'}]\n").unwrap();
+        assert_eq!(d.button(0).unwrap().action, Action::MicMute);
+        assert_eq!(d.button(1).unwrap().action, Action::Multi { steps: vec![Step::Run(Action::MicMute)] });
+        assert!(d.shows_mic_mute());
+        assert!(!parse("[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='mic_mute'}]\n").unwrap().shows_mic_mute());
+        let e = parse("[[button]]\nlabel='x'\naction='mic_mute'\nrepeat=true\n").unwrap_err();
+        assert_eq!(e, "line 1: `mic_mute` does not take `repeat`");
+    }
+
+    #[test]
     fn to_toml_omits_default_discord_keys() {
-        let src = "[[button]]\nlabel='m'\naction='discord_mute'\nkeys='Ctrl+Shift+M'\n\
-                   [[button]]\nlabel='d'\naction='discord_deafen'\nkeys='ctrl + SHIFT + d'\n\
+        let src = "[[button]]\nlabel='m'\naction='discord_mute'\nkeys='Ctrl+Shift+F13'\n\
+                   [[button]]\nlabel='d'\naction='discord_deafen'\nkeys='ctrl + SHIFT + f14'\n\
                    [[button]]\nlabel='o'\naction='discord_mute'\nkeys='ctrl+alt+m'\n\
-                   [[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_deafen', keys='Ctrl+Shift+D'}]\n\
-                   [[button]]\nlabel='h'\naction='hotkey'\nkeys='Ctrl+Shift+M'\n";
+                   [[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_deafen', keys='Ctrl+Shift+F14'}]\n\
+                   [[button]]\nlabel='h'\naction='hotkey'\nkeys='Ctrl+Shift+F13'\n";
         let t = to_toml(&parse_edit(src).unwrap()).unwrap();
         assert_eq!(t.matches("keys = ").count(), 2, "{t}");
-        assert!(t.contains("keys = \"ctrl+alt+m\"") && t.contains("keys = \"Ctrl+Shift+M\""), "{t}");
+        assert!(t.contains("keys = \"ctrl+alt+m\"") && t.contains("keys = \"Ctrl+Shift+F13\""), "{t}");
         assert_eq!(parse(&t).unwrap().pages, parse(src).unwrap().pages);
     }
 

@@ -279,6 +279,9 @@ pub struct LiveState {
     /// Muted, unmuted, or no Discord session; sent only to a deck with a `discord_sound` key.
     #[serde(skip)]
     pub discord_sound: Option<bool>,
+    /// Muted, unmuted, or no microphone; sent only to a deck with a `mic_mute` key.
+    #[serde(skip)]
+    pub mic_muted: Option<bool>,
 }
 
 #[derive(Default)]
@@ -288,14 +291,15 @@ pub struct Wants {
     pub ram: AtomicBool,
     pub clock: AtomicBool,
     pub discord: AtomicBool,
+    pub mic: AtomicBool,
     /// Open live sockets; Discord is only read while one is connected.
     pub decks: AtomicUsize,
 }
 
-/// Discord's state about once a second (every 4th tick) while the deck has the key and a deck is connected;
+/// A source's state (Discord's, the microphone's) about once a second (every 4th tick) while the deck has the key and a deck is connected;
 /// in between the last published value, so a press's fresh state is kept; otherwise `None`.
-fn discord_poll(tick: u64, wants: &Wants, last: Option<bool>, read: impl FnOnce() -> Option<bool>) -> Option<bool> {
-    if !wants.discord.load(Ordering::Relaxed) || wants.decks.load(Ordering::Relaxed) == 0 {
+fn live_poll(tick: u64, wanted: &AtomicBool, wants: &Wants, last: Option<bool>, read: impl FnOnce() -> Option<bool>) -> Option<bool> {
+    if !wanted.load(Ordering::Relaxed) || wants.decks.load(Ordering::Relaxed) == 0 {
         None
     } else if tick % 4 == 0 {
         read()
@@ -1025,6 +1029,7 @@ pub fn spawn_poller(
     tx: watch::Sender<LiveState>,
     wants: Arc<Wants>,
     discord: Arc<dyn crate::discord::DiscordAudio>,
+    mic: Arc<dyn crate::mic::MicAudio>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let apartment = MediaApartment::initialize();
@@ -1043,8 +1048,12 @@ pub fn spawn_poller(
             next.foreground = foreground_exe();
             // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
-            let last = tx.borrow().discord_sound;
-            next.discord_sound = discord_poll(tick, &wants, last, || discord.muted());
+            let (last_discord, last_mic) = {
+                let live = tx.borrow();
+                (live.discord_sound, live.mic_muted)
+            };
+            next.discord_sound = live_poll(tick, &wants.discord, &wants, last_discord, || discord.muted());
+            next.mic_muted = live_poll(tick, &wants.mic, &wants, last_mic, || mic.mic_muted());
             tick = tick.wrapping_add(1);
             // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
             tx.send_if_modified(|current| {
@@ -1173,16 +1182,16 @@ mod tests {
             reads.set(reads.get() + 1);
             v
         };
-        assert_eq!(discord_poll(0, &wants, Some(true), || read(Some(true))), None);
+        assert_eq!(live_poll(0, &wants.discord, &wants, Some(true), || read(Some(true))), None);
         wants.discord.store(true, Ordering::Relaxed);
-        assert_eq!(discord_poll(0, &wants, Some(true), || read(Some(true))), None, "no deck connected");
+        assert_eq!(live_poll(0, &wants.discord, &wants, Some(true), || read(Some(true))), None, "no deck connected");
         assert_eq!(reads.get(), 0);
         wants.decks.store(1, Ordering::Relaxed);
-        assert_eq!(discord_poll(0, &wants, None, || read(Some(false))), Some(false));
+        assert_eq!(live_poll(0, &wants.discord, &wants, None, || read(Some(false))), Some(false));
         for tick in 1..4 {
-            assert_eq!(discord_poll(tick, &wants, Some(true), || read(None)), Some(true), "keeps a press's value");
+            assert_eq!(live_poll(tick, &wants.discord, &wants, Some(true), || read(None)), Some(true), "keeps a press's value");
         }
-        assert_eq!(discord_poll(4, &wants, Some(true), || read(None)), None);
+        assert_eq!(live_poll(4, &wants.discord, &wants, Some(true), || read(None)), None);
         assert_eq!(reads.get(), 2);
     }
 

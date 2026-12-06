@@ -212,6 +212,7 @@ function setLive(s) {
     volume: Number.isInteger(s.volume) && s.volume >= 0 && s.volume <= 100 ? s.volume : null,
     muted: bool(s.muted),
     discord_sound: bool(s.discord_sound),
+    mic_muted: bool(s.mic_muted),
     playing: bool(s.playing),
     page: typeof s.page === 'string' ? s.page : null,
     obs: liveObs(s.obs),
@@ -281,9 +282,9 @@ function repaint() { Array.prototype.forEach.call(grid.children, paintKey); plCl
 // Shows the live state on a key that has one; unknown values and no socket look neutral.
 function paintKey(el) {
   var s = liveState || {}, k = el.kind;
-  if (k === 'mute' || k === 'discord_sound' || k === 'play_pause' || k === 'now_playing') {
+  if (k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'play_pause' || k === 'now_playing') {
     // A now_playing key with a session follows that session; play_pause follows Windows' current one, as its key does.
-    var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'now_playing' && s.media ? s.media.playing : s.playing;
+    var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'mic_mute' ? s.mic_muted : k === 'now_playing' && s.media ? s.media.playing : s.playing;
     el.classList.toggle('is-on', on === true);
     if (on == null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
     if (k === 'now_playing') paintMedia(el, s);
@@ -738,7 +739,7 @@ function makeKey(b) {
   btn.runKey = rev + ' ' + b.id;
   face(btn, b);
   if (b.kind === 'multi' && pendingMacro === btn.runKey) running(btn, true);
-  if (b.kind === 'mute' || b.kind === 'discord_sound' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn.face, 'dot').setAttribute('aria-hidden', 'true');
+  if (b.kind === 'mute' || b.kind === 'discord_sound' || b.kind === 'mic_mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn.face, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
     btn.level = span(btn.face, 'level');
