@@ -105,6 +105,7 @@ If the file has a mistake, the iPad shows an error bar with the line number. The
 | `port` | TCP port the server listens on | `7878` |
 | `columns` | Default buttons per row for all pages, 1 to 12 | `5` |
 | `theme` | Design for the deck and editor. See Design. | `"matte"` |
+| `mode` | `system`, `dark` or `light`. See Design. | `"system"` |
 
 Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button, shown in file order.
 
@@ -150,6 +151,13 @@ Choose **Matte** (the default), **Neon**, **iPad** or **Control Center** in the 
 
 You can also add `theme = "ipad"` at the top level of `tapamori.toml`, before any `[[page]]` or `[[button]]` tables. The accepted values are `matte`, `neon`, `ipad` and `control`. If you leave out `theme`, Tapamori uses Matte. The editor omits `theme` when it writes a Matte configuration.
 
+Each design has a dark and a light look. Choose it in the editor's **Mode** menu:
+
+- **System** (the default) follows each device's own setting: the iPad follows iPadOS, and the editor follows Windows.
+- **Dark** or **Light** forces that look on every device.
+
+In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level. The editor omits `mode` for System. A change reaches the deck within about 5 seconds, as a design change does. Under System, the iPad's status bar colour follows the mode the deck had when it was opened from the Home Screen.
+
 ## Actions
 
 | Action | What it does | Fields | `repeat` |
@@ -168,6 +176,15 @@ You can also add `theme = "ipad"` at the top level of `tapamori.toml`, before an
 | `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
 | `obs_record`, `obs_stream` | Toggle recording or streaming in OBS. | | no |
 | `obs_mute` | Mute or unmute an OBS audio source. | `target` (source name, required) | no |
+| `obs_record_pause` | Pause or resume the recording. Fails while OBS is not recording. | | no |
+| `obs_replay` | Start or stop the replay buffer. | | no |
+| `obs_replay_save` | Save the replay buffer. Fails while the buffer is off. | | no |
+| `obs_virtualcam` | Start or stop the virtual camera. | | no |
+| `obs_studio` | Turn studio mode on or off. | | no |
+| `obs_transition` | In studio mode, move the preview to program. Fails outside studio mode. | | no |
+| `obs_screenshot` | Save a PNG of the program scene in OBS's recording folder, named `Tapamori yyyy-mm-dd hh-mm-ss.png`. | | no |
+| `discord_mute`, `discord_deafen` | Press Discord's Toggle Mute or Toggle Deafen shortcut. See Discord. | `keys` (optional, default `ctrl+shift+m` / `ctrl+shift+d`) | no |
+| `discord_sound` | Mute or unmute Discord's voice audio on the PC. Lights up while muted. See Discord. | | no |
 | `now_playing` | Show the current media title. See Live tiles. | | no |
 | `player` | A full-width media player for Spotify or any player on the PC. See Media player. | `layout` (`compact` or `cover`, optional) | no |
 | `stat` | Show CPU, RAM or the clock. See Live tiles. | `stat` (`cpu`, `ram` or `clock`, required) | no |
@@ -302,7 +319,7 @@ target = "Main"
 
 ## Integrations
 
-Tapamori can control OBS Studio. The `[obs]` section is optional; without it, the integration does not run.
+Tapamori can control OBS Studio and Discord. The `[obs]` section is optional; without it, the OBS integration does not run.
 
 AdGuard Home support was removed in 0.12. An old `[adguard]` section is ignored and dropped the next time the editor saves, and a button with `action = "adguard_protection"` is an error until you remove it.
 
@@ -325,11 +342,38 @@ action = "obs_mute"
 target = "Mic/Aux"
 ```
 
-**OBS** (version 28 or newer): in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
+**OBS** (version 28 or newer): start OBS once, then open **Integrations** in the editor and choose **Set up OBS**. Tapamori turns on OBS's WebSocket server with a password if needed and fills in `[obs]` for you. It changes OBS's settings only when you choose that button. If the server had to be turned on, restart OBS once. If OBS's server already runs without a password, Tapamori leaves OBS as it is and asks you to turn on authentication in OBS.
 
-Buttons light up for the active scene, for recording, streaming or mute while on. When OBS cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
+To set it up by hand instead: in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
+
+While OBS is connected, the editor offers its scenes and audio sources as a list for `obs_scene` and `obs_mute`. You can still type any name.
+
+Buttons light up for the active scene and while recording, streaming, paused, the replay buffer, the virtual camera, studio mode or a mute is on. When OBS cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
 
 Changes to this section apply without restarting Tapamori. In the editor, open **Integrations** to set it. The stored password is never shown: the field stays empty, and leaving it empty keeps the old password.
+
+### Discord
+
+Discord needs no setup in Tapamori.
+
+- **Mute** and **Deafen** press Discord's own shortcuts, `Ctrl+Shift+M` and `Ctrl+Shift+D`, which work while Discord is in the background. If you changed them in Discord (`User Settings -> Keybinds`), enter the same keys in the button's `keys`. Tapamori cannot read Discord's mute state, so these buttons do not light up.
+- **Discord sound** mutes Discord's audio in the Windows volume mixer, so you hear nothing from the call while Discord itself stays unchanged. Tapamori picks the audio Windows reports as Discord's active one, so notification sounds may go quiet too. The button lights up while muted. When Discord plays no audio, a press shows "Discord is not playing audio".
+
+```toml
+[[button]]
+label = "Mute"
+symbol = "microphone-mute"
+action = "discord_mute"
+
+[[button]]
+label = "Deafen"
+action = "discord_deafen"
+keys = "ctrl+alt+d"
+
+[[button]]
+label = "Discord sound"
+action = "discord_sound"
+```
 
 ## Live tiles
 
