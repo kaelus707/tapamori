@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
+    sync::Arc,
     time::Duration,
 };
 
@@ -46,6 +47,10 @@ pub struct ObsState {
     pub scene: Option<String>,
     pub recording: bool,
     pub streaming: bool,
+    pub replay: Option<bool>,
+    pub virtualcam: Option<bool>,
+    pub studio: Option<bool>,
+    pub record_paused: Option<bool>,
     pub inputs_muted: BTreeMap<String, bool>,
 }
 
@@ -55,12 +60,29 @@ pub enum ObsCommand {
     ToggleRecord,
     ToggleStream,
     ToggleMute(String),
+    ToggleReplay,
+    SaveReplay,
+    ToggleVirtualCam,
+    ToggleStudio,
+    Transition,
+    ToggleRecordPause,
+    Screenshot,
+    ListScenes,
+    ListInputs,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ObsReply {
+    Done,
+    Names(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObsError {
     NotConnected,
     Failed(String),
+    /// A local precondition failed. The message contains no OBS-supplied values.
+    Unavailable(&'static str),
     Timeout,
     /// The settings differ from the ones the caller approved; nothing was sent.
     Changed,
@@ -99,7 +121,7 @@ impl Timing {
     };
 }
 
-type Response = oneshot::Sender<Result<(), ObsError>>;
+type Response = oneshot::Sender<Result<ObsReply, ObsError>>;
 /// The middle field is the settings the caller approved, if any; another session must not run it.
 type Command = (ObsCommand, Option<ObsSettings>, Response);
 
@@ -109,6 +131,7 @@ pub struct ObsHandle {
     state: watch::Receiver<Option<ObsState>>,
     commands: mpsc::Sender<Command>,
     request_timeout: Duration,
+    studio_toggle: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ObsHandle {
@@ -130,9 +153,19 @@ impl ObsHandle {
     }
 
     /// With `approved`, the worker answers `Changed` instead of sending `cmd` on a session with other settings.
-    pub async fn request(&self, cmd: ObsCommand, approved: Option<&ObsSettings>) -> Result<(), ObsError> {
+    pub async fn request(
+        &self,
+        cmd: ObsCommand,
+        approved: Option<&ObsSettings>,
+    ) -> Result<ObsReply, ObsError> {
         let approved = approved.cloned();
         time::timeout(self.request_timeout, async {
+            // A second toggle must read OBS after the first setter completes.
+            let _studio = if matches!(&cmd, ObsCommand::ToggleStudio) {
+                Some(self.studio_toggle.lock().await)
+            } else {
+                None
+            };
             let (response, receiver) = oneshot::channel();
             self.commands
                 .send((cmd, approved, response))
@@ -185,6 +218,7 @@ fn channels(timing: Timing) -> (ObsHandle, Worker) {
             state: state_rx,
             commands: command_tx,
             request_timeout: timing.request,
+            studio_toggle: Default::default(),
         },
         Worker {
             settings,
@@ -201,7 +235,9 @@ pub fn auth_string(password: &str, salt: &str, challenge: &str) -> String {
 }
 
 fn identify(hello: &Value, password: Option<&str>) -> Result<String, &'static str> {
-    let mut message = json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 77}});
+    // General, Scenes, Inputs, Outputs and Ui (studio mode).
+    let mut message =
+        json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 77 | (1 << 10)}});
     if let Some(auth) = hello["d"].get("authentication") {
         let password = password.ok_or("OBS requires a password; set it in [obs]")?;
         let salt = auth["salt"]
@@ -215,12 +251,53 @@ fn identify(hello: &Value, password: Option<&str>) -> Result<String, &'static st
     Ok(message.to_string())
 }
 
-fn command_request(cmd: &ObsCommand) -> (&'static str, Option<Value>) {
+fn command_request(cmd: &ObsCommand) -> (&'static str, Option<Value>, FollowUp) {
     match cmd {
-        ObsCommand::SetScene(name) => ("SetCurrentProgramScene", Some(json!({"sceneName": name}))),
-        ObsCommand::ToggleRecord => ("ToggleRecord", None),
-        ObsCommand::ToggleStream => ("ToggleStream", None),
-        ObsCommand::ToggleMute(name) => ("ToggleInputMute", Some(json!({"inputName": name}))),
+        ObsCommand::SetScene(name) => (
+            "SetCurrentProgramScene",
+            Some(json!({"sceneName": name})),
+            FollowUp::Done,
+        ),
+        ObsCommand::ToggleRecord => ("ToggleRecord", None, FollowUp::Done),
+        ObsCommand::ToggleStream => ("ToggleStream", None, FollowUp::Done),
+        ObsCommand::ToggleMute(name) => (
+            "ToggleInputMute",
+            Some(json!({"inputName": name})),
+            FollowUp::Done,
+        ),
+        ObsCommand::ToggleReplay => ("ToggleReplayBuffer", None, FollowUp::Done),
+        ObsCommand::SaveReplay => (
+            "GetReplayBufferStatus",
+            None,
+            FollowUp::CheckActive {
+                field: "outputActive",
+                request: "SaveReplayBuffer",
+                inactive: "OBS replay buffer is inactive",
+            },
+        ),
+        ObsCommand::ToggleVirtualCam => ("ToggleVirtualCam", None, FollowUp::Done),
+        ObsCommand::ToggleStudio => ("GetStudioModeEnabled", None, FollowUp::ToggleStudio),
+        ObsCommand::Transition => (
+            "GetStudioModeEnabled",
+            None,
+            FollowUp::CheckActive {
+                field: "studioModeEnabled",
+                request: "TriggerStudioModeTransition",
+                inactive: "OBS studio mode is off",
+            },
+        ),
+        ObsCommand::ToggleRecordPause => (
+            "GetRecordStatus",
+            None,
+            FollowUp::CheckActive {
+                field: "outputActive",
+                request: "ToggleRecordPause",
+                inactive: "OBS is not recording",
+            },
+        ),
+        ObsCommand::Screenshot => ("GetRecordDirectory", None, FollowUp::ScreenshotDirectory),
+        ObsCommand::ListScenes => ("GetSceneList", None, FollowUp::ListScenes),
+        ObsCommand::ListInputs => ("GetInputList", None, FollowUp::ListInputs),
     }
 }
 
@@ -228,6 +305,9 @@ enum Query {
     Scene,
     Record,
     Stream,
+    Replay,
+    VirtualCam,
+    Studio,
     InputMute(String),
 }
 
@@ -237,7 +317,31 @@ impl Query {
             Self::Scene => ("GetCurrentProgramScene", None),
             Self::Record => ("GetRecordStatus", None),
             Self::Stream => ("GetStreamStatus", None),
+            Self::Replay => ("GetReplayBufferStatus", None),
+            Self::VirtualCam => ("GetVirtualCamStatus", None),
+            Self::Studio => ("GetStudioModeEnabled", None),
             Self::InputMute(name) => ("GetInputMute", Some(json!({"inputName": name}))),
+        }
+    }
+
+    fn superseded_by(&self, event: &Value) -> bool {
+        let data = &event["eventData"];
+        match (self, event["eventType"].as_str()) {
+            (Self::Replay, Some("ReplayBufferStateChanged"))
+            | (Self::VirtualCam, Some("VirtualcamStateChanged")) => {
+                data["outputActive"].is_boolean()
+            }
+            (Self::Studio, Some("StudioModeStateChanged")) => {
+                data["studioModeEnabled"].is_boolean()
+            }
+            (Self::Record, Some("RecordStateChanged")) => match data["outputState"].as_str() {
+                Some("OBS_WEBSOCKET_OUTPUT_PAUSED" | "OBS_WEBSOCKET_OUTPUT_RESUMED") => true,
+                Some("OBS_WEBSOCKET_OUTPUT_STARTED" | "OBS_WEBSOCKET_OUTPUT_STOPPED") => {
+                    data["outputActive"].is_boolean()
+                }
+                _ => false,
+            },
+            _ => false,
         }
     }
 }
@@ -253,12 +357,18 @@ fn apply_query(state: &mut ObsState, q: &Query, response_data: &Value) {
             if let Some(active) = response_data["outputActive"].as_bool() {
                 state.recording = active;
             }
+            if let Some(paused) = response_data["outputPaused"].as_bool() {
+                state.record_paused = Some(paused);
+            }
         }
         Query::Stream => {
             if let Some(active) = response_data["outputActive"].as_bool() {
                 state.streaming = active;
             }
         }
+        Query::Replay => state.replay = response_data["outputActive"].as_bool(),
+        Query::VirtualCam => state.virtualcam = response_data["outputActive"].as_bool(),
+        Query::Studio => state.studio = response_data["studioModeEnabled"].as_bool(),
         Query::InputMute(name) => {
             if let Some(muted) = response_data["inputMuted"].as_bool() {
                 state.inputs_muted.insert(name.clone(), muted);
@@ -281,15 +391,34 @@ fn apply_event(state: &mut ObsState, d: &Value) -> bool {
         Some("CurrentProgramSceneChanged") => data["sceneName"]
             .as_str()
             .is_some_and(|name| replace_if_changed(&mut state.scene, Some(name.to_owned()))),
-        // Paused reports outputActive false, yet GetRecordStatus and ToggleRecord treat it as recording.
-        Some("RecordStateChanged") => match data["outputState"].as_str() {
-            Some("OBS_WEBSOCKET_OUTPUT_PAUSED" | "OBS_WEBSOCKET_OUTPUT_RESUMED") => Some(true),
-            _ => data["outputActive"].as_bool(),
+        Some("RecordStateChanged") => {
+            let (active, paused) = match data["outputState"].as_str() {
+                // A pause event can report outputActive false while the recording still exists.
+                Some("OBS_WEBSOCKET_OUTPUT_PAUSED") => (Some(true), Some(true)),
+                Some("OBS_WEBSOCKET_OUTPUT_RESUMED") => (Some(true), Some(false)),
+                Some("OBS_WEBSOCKET_OUTPUT_STARTED" | "OBS_WEBSOCKET_OUTPUT_STOPPED") => {
+                    (data["outputActive"].as_bool(), Some(false))
+                }
+                _ => (data["outputActive"].as_bool(), None),
+            };
+            let recording_changed =
+                active.is_some_and(|active| replace_if_changed(&mut state.recording, active));
+            let pause_changed = paused
+                .is_some_and(|paused| replace_if_changed(&mut state.record_paused, Some(paused)));
+            recording_changed || pause_changed
         }
-        .is_some_and(|active| replace_if_changed(&mut state.recording, active)),
         Some("StreamStateChanged") => data["outputActive"]
             .as_bool()
             .is_some_and(|active| replace_if_changed(&mut state.streaming, active)),
+        Some("ReplayBufferStateChanged") => data["outputActive"]
+            .as_bool()
+            .is_some_and(|active| replace_if_changed(&mut state.replay, Some(active))),
+        Some("VirtualcamStateChanged") => data["outputActive"]
+            .as_bool()
+            .is_some_and(|active| replace_if_changed(&mut state.virtualcam, Some(active))),
+        Some("StudioModeStateChanged") => data["studioModeEnabled"]
+            .as_bool()
+            .is_some_and(|enabled| replace_if_changed(&mut state.studio, Some(enabled))),
         Some("InputMuteStateChanged") => {
             let (Some(name), Some(muted)) =
                 (data["inputName"].as_str(), data["inputMuted"].as_bool())
@@ -544,7 +673,132 @@ fn socket_error(error: WebSocketError) -> SessionEnd {
 
 enum Pending {
     Query(Query),
-    Command(Response),
+    Command(Response, FollowUp),
+}
+
+enum FollowUp {
+    Done,
+    CheckActive {
+        field: &'static str,
+        request: &'static str,
+        inactive: &'static str,
+    },
+    ToggleStudio,
+    ScreenshotDirectory,
+    ScreenshotScene(String),
+    ListScenes,
+    ListInputs,
+    AudioProbes(Vec<String>),
+}
+
+impl FollowUp {
+    fn advance(self, d: &Value) -> Result<ReplyStep, ObsError> {
+        let data = &d["responseData"];
+        let invalid = || ObsError::Failed("OBS returned an incomplete response".into());
+        Ok(match self {
+            Self::Done => ReplyStep::Reply(ObsReply::Done),
+            Self::CheckActive {
+                field,
+                request,
+                inactive,
+            } => {
+                if !data[field].as_bool().ok_or_else(invalid)? {
+                    return Err(ObsError::Unavailable(inactive));
+                }
+                ReplyStep::Request(request, None, Self::Done)
+            }
+            Self::ToggleStudio => {
+                let enabled = data["studioModeEnabled"].as_bool().ok_or_else(invalid)?;
+                ReplyStep::Request(
+                    "SetStudioModeEnabled",
+                    Some(json!({"studioModeEnabled": !enabled})),
+                    Self::Done,
+                )
+            }
+            Self::ScreenshotDirectory => {
+                let directory = data["recordDirectory"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(invalid)?;
+                ReplyStep::Request(
+                    "GetCurrentProgramScene",
+                    None,
+                    Self::ScreenshotScene(directory.into()),
+                )
+            }
+            Self::ScreenshotScene(directory) => {
+                let scene = data["currentProgramSceneName"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(invalid)?;
+                // OBS opens this path on its host. Keep Unix paths usable for remote OBS.
+                let separator = if directory.ends_with('/')
+                    || (directory.ends_with('\\') && !directory.starts_with('/'))
+                {
+                    ""
+                } else if directory.contains('\\') && !directory.starts_with('/') {
+                    "\\"
+                } else {
+                    "/"
+                };
+                let path = format!("{directory}{separator}{}", screenshot_filename());
+                ReplyStep::Request(
+                    "SaveSourceScreenshot",
+                    Some(json!({
+                        "sourceName": scene, "imageFormat": "png", "imageFilePath": path,
+                    })),
+                    Self::Done,
+                )
+            }
+            Self::ListScenes => ReplyStep::Reply(ObsReply::Names(
+                response_names(data, "scenes", "sceneName").ok_or_else(invalid)?,
+            )),
+            Self::ListInputs => {
+                let names = response_names(data, "inputs", "inputName").ok_or_else(invalid)?;
+                if names.is_empty() {
+                    ReplyStep::Reply(ObsReply::Names(names))
+                } else {
+                    ReplyStep::ProbeAudio(names)
+                }
+            }
+            Self::AudioProbes(names) => {
+                let results = d["results"]
+                    .as_array()
+                    .filter(|r| r.len() == names.len())
+                    .ok_or_else(invalid)?;
+                let audio = names
+                    .into_iter()
+                    .zip(results)
+                    .filter(|(_, result)| result["requestStatus"]["result"].as_bool() == Some(true))
+                    .map(|(name, _)| name)
+                    .collect();
+                ReplyStep::Reply(ObsReply::Names(audio))
+            }
+        })
+    }
+}
+
+enum ReplyStep {
+    Reply(ObsReply),
+    Request(&'static str, Option<Value>, FollowUp),
+    ProbeAudio(Vec<String>),
+}
+
+fn response_names(data: &Value, array: &str, field: &str) -> Option<Vec<String>> {
+    data[array]
+        .as_array()?
+        .iter()
+        .map(|row| row[field].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn screenshot_filename() -> String {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let t = unsafe { GetLocalTime() };
+    format!(
+        "Tapamori {:04}-{:02}-{:02} {:02}-{:02}-{:02}.png",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
 }
 
 #[derive(Default)]
@@ -554,39 +808,83 @@ struct Requests {
 }
 
 impl Requests {
-    fn message(&mut self, kind: &str, data: Option<Value>, pending: Pending) -> Message {
+    fn next_id(&mut self, pending: Pending) -> String {
         let id = self.next_id.to_string();
         self.next_id += 1;
+        self.pending.insert(id.clone(), pending);
+        id
+    }
+
+    fn message(&mut self, kind: &str, data: Option<Value>, pending: Pending) -> Message {
+        let id = self.next_id(pending);
         let mut message = json!({"op": 6, "d": {"requestType": kind, "requestId": id}});
         if let Some(data) = data {
             message["d"]["requestData"] = data;
         }
-        self.pending.insert(id, pending);
         Message::text(message.to_string())
     }
 
-    fn respond(&mut self, d: &Value, state: &watch::Sender<Option<ObsState>>, secrets: &[String]) {
-        let Some(pending) = d["requestId"]
-            .as_str()
-            .and_then(|id| self.pending.remove(id))
-        else {
-            return;
-        };
-        let error = request_error(d);
+    fn audio_probes(&mut self, names: Vec<String>, response: Response) -> Message {
+        let requests: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "requestType": "GetInputMute", "requestData": {"inputName": name}
+                })
+            })
+            .collect();
+        let id = self.next_id(Pending::Command(response, FollowUp::AudioProbes(names)));
+        Message::text(json!({"op": 8, "d": {"requestId": id, "requests": requests}}).to_string())
+    }
+
+    fn respond(
+        &mut self,
+        op: u64,
+        d: &Value,
+        state: &watch::Sender<Option<ObsState>>,
+        secrets: &[String],
+    ) -> Option<Message> {
+        let pending = self.pending.remove(d["requestId"].as_str()?)?;
         match pending {
-            Pending::Command(response) => {
-                // The comment reaches the log and the paired device.
-                let _ = response.send(error.map_or(Ok(()), |comment| {
-                    Err(ObsError::Failed(redact(&comment, secrets).to_owned()))
-                }));
+            Pending::Command(response, next) => {
+                if response.is_closed() {
+                    return None;
+                }
+                let is_batch = matches!(&next, FollowUp::AudioProbes(_));
+                let result = match (op, is_batch) {
+                    (9, true) => next.advance(d),
+                    (7, false) => match request_error(d) {
+                        Some(comment) => {
+                            Err(ObsError::Failed(redact(&comment, secrets).to_owned()))
+                        }
+                        None => next.advance(d),
+                    },
+                    _ => Err(ObsError::Failed(
+                        "OBS returned an unexpected response".into(),
+                    )),
+                };
+                match result {
+                    Ok(ReplyStep::Request(kind, data, next)) => {
+                        return Some(self.message(kind, data, Pending::Command(response, next)));
+                    }
+                    Ok(ReplyStep::ProbeAudio(names)) => {
+                        return Some(self.audio_probes(names, response))
+                    }
+                    Ok(ReplyStep::Reply(reply)) => {
+                        let _ = response.send(Ok(reply));
+                    }
+                    Err(error) => {
+                        let _ = response.send(Err(error));
+                    }
+                }
             }
             Pending::Query(query) => {
-                if let Some(comment) = error {
+                if let Some(comment) = request_error(d) {
                     if let Query::InputMute(name) = query {
                         let detail = format!("`{name}`: {comment}");
                         logln!("[obs] input {}", redact(&detail, secrets));
                     }
-                    return;
+                    return None;
                 }
                 state.send_if_modified(|current| {
                     let Some(current) = current.as_mut() else {
@@ -598,6 +896,7 @@ impl Requests {
                 });
             }
         }
+        None
     }
 }
 
@@ -620,7 +919,7 @@ async fn serve(
         .iter()
         .filter(|name| inputs.insert(name.as_str()))
         .map(|name| Query::InputMute(name.clone()));
-    for query in [Query::Scene, Query::Record, Query::Stream]
+    for query in [Query::Scene, Query::Record, Query::Stream, Query::Replay, Query::VirtualCam, Query::Studio]
         .into_iter()
         .chain(input_queries)
     {
@@ -639,7 +938,11 @@ async fn serve(
                         let Ok(message) = serde_json::from_str::<Value>(&text) else { continue };
                         let d = &message["d"];
                         match message["op"].as_u64() {
-                            Some(7) => requests.respond(d, state, secrets),
+                            Some(op @ (7 | 9)) => {
+                                if let Some(message) = requests.respond(op, d, state, secrets) {
+                                    before_deadline(deadline, socket.send(message)).await?;
+                                }
+                            }
                             Some(5) => {
                                 let kind = d["eventType"].as_str();
                                 // A mute reply OBS read before this event is stale: drop its request.
@@ -647,6 +950,10 @@ async fn serve(
                                     let touched = [&d["eventData"]["inputName"], &d["eventData"]["oldInputName"]].map(Value::as_str);
                                     requests.pending.retain(|_, pending| {
                                         !matches!(pending, Pending::Query(Query::InputMute(name)) if touched.contains(&Some(name.as_str())))
+                                    });
+                                } else if matches!(kind, Some("ReplayBufferStateChanged" | "VirtualcamStateChanged" | "StudioModeStateChanged" | "RecordStateChanged")) {
+                                    requests.pending.retain(|_, pending| {
+                                        !matches!(pending, Pending::Query(query) if query.superseded_by(d))
                                     });
                                 }
                                 let configured = d["eventData"]["inputName"].as_str().filter(|name| inputs.contains(name));
@@ -681,13 +988,13 @@ async fn serve(
                     let _ = response.send(Err(ObsError::Changed));
                     continue;
                 }
-                let (kind, data) = command_request(&command);
-                let message = requests.message(kind, data, Pending::Command(response));
+                let (kind, data, next) = command_request(&command);
+                let message = requests.message(kind, data, Pending::Command(response, next));
                 before_deadline(deadline, socket.send(message)).await?;
             }
             _ = ping.tick() => {
                 requests.pending.retain(|_, pending| {
-                    !matches!(pending, Pending::Command(response) if response.is_closed())
+                    !matches!(pending, Pending::Command(response, _) if response.is_closed())
                 });
                 before_deadline(deadline, socket.send(Message::Ping(Default::default()))).await?;
             }
@@ -713,6 +1020,7 @@ fn missing_frame() -> SessionEnd {
 #[cfg(test)]
 pub mod fake {
     use super::*;
+    use std::path::{Path, PathBuf};
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -742,6 +1050,7 @@ pub mod fake {
         identifies: Vec<Value>,
         requests: Vec<Value>,
         state: ObsState,
+        record_directory: PathBuf,
         hold_mute_replies: bool,
     }
 
@@ -752,6 +1061,8 @@ pub mod fake {
             connections: 0,
             identifies: Vec::new(),
             requests: Vec::new(),
+            record_directory: std::env::temp_dir()
+                .join(format!("tapamori-fake-records-{}", rand::random::<u64>())),
             hold_mute_replies: false,
             state: ObsState {
                 scene: Some("Szene A".into()),
@@ -819,6 +1130,19 @@ pub mod fake {
 
         pub fn requests(&self) -> Vec<Value> {
             self.shared.lock().unwrap().requests.clone()
+        }
+
+        pub fn record_directory(&self) -> PathBuf {
+            self.shared.lock().unwrap().record_directory.clone()
+        }
+
+        pub fn set_status(&self, replay: bool, virtualcam: bool, studio: bool, paused: bool) {
+            let state = &mut self.shared.lock().unwrap().state;
+            state.replay = Some(replay);
+            state.virtualcam = Some(virtualcam);
+            state.studio = Some(studio);
+            state.recording = paused;
+            state.record_paused = Some(paused);
         }
 
         pub fn drop_all(&self) {
@@ -907,15 +1231,42 @@ pub mod fake {
                 }
                 message = next_text(&mut socket, &mut silent) => message?,
             };
+            let request = &message["d"];
+            if message["op"] == 8 {
+                let results: Vec<_> = {
+                    let mut shared = shared.lock().unwrap();
+                    request["requests"].as_array()?.iter().map(|probe| {
+                        shared.requests.push(probe.clone());
+                        let name = probe["requestData"]["inputName"].as_str().unwrap_or_default();
+                        let muted = shared.state.inputs_muted.get(name);
+                        json!({
+                            "requestType": "GetInputMute",
+                            "requestStatus": {"result": muted.is_some(), "code": if muted.is_some() { 100 } else { 604 }},
+                            "responseData": {"inputMuted": muted}
+                        })
+                    }).collect()
+                };
+                let response =
+                    json!({"op": 9, "d": {"requestId": request["requestId"], "results": results}});
+                socket
+                    .send(Message::text(response.to_string()))
+                    .await
+                    .ok()?;
+                continue;
+            }
             if message["op"] != 6 {
                 continue;
             }
-            let request = &message["d"];
             let (result, hold) = {
                 let mut shared = shared.lock().unwrap();
                 shared.requests.push(request.clone());
                 let hold = shared.hold_mute_replies && request["requestType"] == "GetInputMute";
-                (fake_request(&mut shared.state, request), hold)
+                let Shared {
+                    state,
+                    record_directory,
+                    ..
+                } = &mut *shared;
+                (fake_request(state, record_directory, request), hold)
             };
             let mut response = json!({"op": 7, "d": {
                 "requestType": request["requestType"],
@@ -980,14 +1331,44 @@ pub mod fake {
 
     fn fake_request<'a>(
         state: &mut ObsState,
+        record_directory: &Path,
         request: &'a Value,
     ) -> Result<(Value, Option<Value>), &'a str> {
         let kind = request["requestType"].as_str().unwrap_or_default();
         let data = &request["requestData"];
         match kind {
             "GetCurrentProgramScene" => Ok((json!({"currentProgramSceneName": state.scene}), None)),
-            "GetRecordStatus" => Ok((json!({"outputActive": state.recording}), None)),
+            "GetRecordStatus" => Ok((
+                json!({"outputActive": state.recording, "outputPaused": state.record_paused.unwrap_or(false)}),
+                None,
+            )),
             "GetStreamStatus" => Ok((json!({"outputActive": state.streaming}), None)),
+            "GetReplayBufferStatus" => {
+                Ok((json!({"outputActive": state.replay.unwrap_or(false)}), None))
+            }
+            "GetVirtualCamStatus" => Ok((
+                json!({"outputActive": state.virtualcam.unwrap_or(false)}),
+                None,
+            )),
+            "GetStudioModeEnabled" => Ok((
+                json!({"studioModeEnabled": state.studio.unwrap_or(false)}),
+                None,
+            )),
+            "GetRecordDirectory" => Ok((json!({"recordDirectory": record_directory}), None)),
+            "GetSceneList" => Ok((
+                json!({"scenes": [{"sceneName": "Szene A"}, {"sceneName": "Szene B"}]}),
+                None,
+            )),
+            "GetInputList" => {
+                let inputs: Vec<_> = state
+                    .inputs_muted
+                    .keys()
+                    .map(String::as_str)
+                    .chain(["Camera"])
+                    .map(|name| json!({"inputName": name}))
+                    .collect();
+                Ok((json!({"inputs": inputs}), None))
+            }
             "GetInputMute" | "ToggleInputMute" => {
                 let name = data["inputName"].as_str().unwrap_or_default();
                 let muted = state.inputs_muted.get_mut(name).ok_or(name)?;
@@ -1021,7 +1402,13 @@ pub mod fake {
             }
             "ToggleRecord" => {
                 state.recording = !state.recording;
-                let data = json!({"outputActive": state.recording});
+                state.record_paused = Some(false);
+                let output_state = if state.recording {
+                    "OBS_WEBSOCKET_OUTPUT_STARTED"
+                } else {
+                    "OBS_WEBSOCKET_OUTPUT_STOPPED"
+                };
+                let data = json!({"outputActive": state.recording, "outputState": output_state});
                 Ok((data.clone(), Some(event(64, "RecordStateChanged", data))))
             }
             "ToggleStream" => {
@@ -1029,6 +1416,46 @@ pub mod fake {
                 let data = json!({"outputActive": state.streaming});
                 Ok((data.clone(), Some(event(64, "StreamStateChanged", data))))
             }
+            "ToggleReplayBuffer" | "ToggleVirtualCam" => {
+                let (active, name) = if kind == "ToggleReplayBuffer" {
+                    (&mut state.replay, "ReplayBufferStateChanged")
+                } else {
+                    (&mut state.virtualcam, "VirtualcamStateChanged")
+                };
+                let next = !active.unwrap_or(false);
+                *active = Some(next);
+                let data = json!({"outputActive": next});
+                Ok((data.clone(), Some(event(64, name, data))))
+            }
+            "SetStudioModeEnabled" => {
+                state.studio = data["studioModeEnabled"].as_bool();
+                Ok((
+                    json!({}),
+                    Some(event(1 << 10, "StudioModeStateChanged", data.clone())),
+                ))
+            }
+            "ToggleRecordPause" if state.recording => {
+                let paused = !state.record_paused.unwrap_or(false);
+                state.record_paused = Some(paused);
+                let phase = if paused {
+                    "OBS_WEBSOCKET_OUTPUT_PAUSED"
+                } else {
+                    "OBS_WEBSOCKET_OUTPUT_RESUMED"
+                };
+                Ok((
+                    json!({}),
+                    Some(event(
+                        64,
+                        "RecordStateChanged",
+                        json!({
+                            "outputActive": !paused, "outputState": phase
+                        }),
+                    )),
+                ))
+            }
+            "SaveReplayBuffer" if state.replay == Some(true) => Ok((json!({}), None)),
+            "TriggerStudioModeTransition" if state.studio == Some(true) => Ok((json!({}), None)),
+            "SaveSourceScreenshot" => Ok((json!({}), None)),
             _ => Err(kind),
         }
     }
@@ -1066,7 +1493,7 @@ mod tests {
         let hello = json!({"op": 0, "d": {"rpcVersion": 1}});
         assert_eq!(
             parse(identify(&hello, Some("x")).unwrap()),
-            json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 77}})
+            json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 1101}})
         );
         let hello = json!({"op": 0, "d": {"authentication": {"challenge": "c", "salt": "s"}}});
         assert_eq!(
@@ -1078,23 +1505,27 @@ mod tests {
 
     #[test]
     fn commands_map_to_request_types() {
+        fn request(command: &ObsCommand) -> (&'static str, Option<Value>) {
+            let (kind, data, _) = command_request(command);
+            (kind, data)
+        }
         assert_eq!(
-            command_request(&ObsCommand::SetScene("Spiel".into())),
+            request(&ObsCommand::SetScene("Spiel".into())),
             (
                 "SetCurrentProgramScene",
                 Some(json!({"sceneName": "Spiel"}))
             )
         );
         assert_eq!(
-            command_request(&ObsCommand::ToggleRecord),
+            request(&ObsCommand::ToggleRecord),
             ("ToggleRecord", None)
         );
         assert_eq!(
-            command_request(&ObsCommand::ToggleStream),
+            request(&ObsCommand::ToggleStream),
             ("ToggleStream", None)
         );
         assert_eq!(
-            command_request(&ObsCommand::ToggleMute("Mic".into())),
+            request(&ObsCommand::ToggleMute("Mic".into())),
             ("ToggleInputMute", Some(json!({"inputName": "Mic"})))
         );
     }
@@ -1118,6 +1549,7 @@ mod tests {
                 recording: true,
                 streaming: true,
                 inputs_muted: BTreeMap::from([("Mic".into(), true)]),
+                ..ObsState::default()
             }
         );
         let populated = state.clone();
@@ -1150,6 +1582,7 @@ mod tests {
                 recording: true,
                 streaming: true,
                 inputs_muted: BTreeMap::from([("Mic".into(), true)]),
+                ..ObsState::default()
             }
         );
         assert!(!apply_event(
@@ -1167,9 +1600,18 @@ mod tests {
         let mut state = ObsState::default();
         assert!(apply_event(&mut state, &record(true, "OBS_WEBSOCKET_OUTPUT_STARTED")));
         // OBS reports outputActive false while paused, but ToggleRecord still stops it.
-        assert!(!apply_event(&mut state, &record(false, "OBS_WEBSOCKET_OUTPUT_PAUSED")));
-        assert!(!apply_event(&mut state, &record(false, "OBS_WEBSOCKET_OUTPUT_RESUMED")));
+        assert!(apply_event(
+            &mut state,
+            &record(false, "OBS_WEBSOCKET_OUTPUT_PAUSED")
+        ));
         assert!(state.recording);
+        assert_eq!(state.record_paused, Some(true));
+        assert!(apply_event(
+            &mut state,
+            &record(false, "OBS_WEBSOCKET_OUTPUT_RESUMED")
+        ));
+        assert!(state.recording);
+        assert_eq!(state.record_paused, Some(false));
         assert!(apply_event(&mut state, &record(false, "OBS_WEBSOCKET_OUTPUT_STOPPED")));
         assert!(!state.recording);
     }
@@ -1283,6 +1725,144 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn extended_actions_use_obs_requests_and_current_scene() {
+            let (fake, obs) = connected().await;
+            obs.request(ObsCommand::SetScene("Szene B".into()), None)
+                .await
+                .unwrap();
+            for (command, request_type) in [
+                (ObsCommand::ToggleReplay, "ToggleReplayBuffer"),
+                (ObsCommand::SaveReplay, "SaveReplayBuffer"),
+                (ObsCommand::ToggleVirtualCam, "ToggleVirtualCam"),
+                (ObsCommand::ToggleStudio, "SetStudioModeEnabled"),
+                (ObsCommand::Transition, "TriggerStudioModeTransition"),
+                (ObsCommand::ToggleRecord, "ToggleRecord"),
+                (ObsCommand::ToggleRecordPause, "ToggleRecordPause"),
+                (ObsCommand::Screenshot, "SaveSourceScreenshot"),
+                (ObsCommand::ToggleStudio, "SetStudioModeEnabled"),
+            ] {
+                assert_eq!(obs.request(command, None).await, Ok(ObsReply::Done));
+                assert!(
+                    fake.requests()
+                        .iter()
+                        .any(|r| r["requestType"] == request_type),
+                    "{request_type}"
+                );
+            }
+            let requests = fake.requests();
+            let studio: Vec<_> = requests
+                .iter()
+                .filter(|r| r["requestType"] == "SetStudioModeEnabled")
+                .map(|r| r["requestData"]["studioModeEnabled"].as_bool().unwrap())
+                .collect();
+            assert_eq!(studio, [true, false]);
+            assert!(requests
+                .iter()
+                .any(|r| r["requestType"] == "GetRecordDirectory"));
+            let data = &requests
+                .iter()
+                .find(|r| r["requestType"] == "SaveSourceScreenshot")
+                .unwrap()["requestData"];
+            assert_eq!(data["sourceName"], "Szene B");
+            assert_eq!(data["imageFormat"], "png");
+            let image = std::path::Path::new(data["imageFilePath"].as_str().unwrap());
+            assert_eq!(image.parent(), Some(fake.record_directory().as_path()));
+            let name = image.file_name().unwrap().to_str().unwrap();
+            assert_eq!(
+                name.chars()
+                    .map(|c| if c.is_ascii_digit() { '0' } else { c })
+                    .collect::<String>(),
+                "Tapamori 0000-00-00 00-00-00.png"
+            );
+        }
+
+        #[tokio::test]
+        async fn extended_status_replies_events_and_disconnect() {
+            let fake = fake::start("127.0.0.1:0", None).await;
+            fake.set_status(true, true, true, true);
+            let obs = spawn_with(Timing::FAST);
+            obs.configure(Some(settings(&fake, None, &[])));
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| {
+                    s.replay == Some(true)
+                        && s.virtualcam == Some(true)
+                        && s.studio == Some(true)
+                        && s.recording
+                        && s.record_paused == Some(true)
+                })
+            })
+            .await;
+            for (event, data) in [
+                ("ReplayBufferStateChanged", json!({"outputActive": false})),
+                ("VirtualcamStateChanged", json!({"outputActive": false})),
+                (
+                    "StudioModeStateChanged",
+                    json!({"studioModeEnabled": false}),
+                ),
+                (
+                    "RecordStateChanged",
+                    json!({"outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_RESUMED"}),
+                ),
+            ] {
+                fake.event(event, data);
+            }
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| {
+                    s.replay == Some(false)
+                        && s.virtualcam == Some(false)
+                        && s.studio == Some(false)
+                        && s.recording
+                        && s.record_paused == Some(false)
+                })
+            })
+            .await;
+            fake.event(
+                "RecordStateChanged",
+                json!({
+                    "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_PAUSED"
+                }),
+            );
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| s.recording && s.record_paused == Some(true))
+            })
+            .await;
+            fake.set_refuse(true);
+            fake.drop_all();
+            wait_state(&obs, |s| s.is_none()).await;
+        }
+
+        #[tokio::test]
+        async fn inactive_actions_report_clear_errors_without_sending_requests() {
+            let (fake, obs) = connected().await;
+            for (command, request_type, message) in [
+                (
+                    ObsCommand::SaveReplay,
+                    "SaveReplayBuffer",
+                    "OBS replay buffer is inactive",
+                ),
+                (
+                    ObsCommand::Transition,
+                    "TriggerStudioModeTransition",
+                    "OBS studio mode is off",
+                ),
+                (
+                    ObsCommand::ToggleRecordPause,
+                    "ToggleRecordPause",
+                    "OBS is not recording",
+                ),
+            ] {
+                assert_eq!(
+                    obs.request(command, None).await,
+                    Err(ObsError::Unavailable(message))
+                );
+                assert!(!fake
+                    .requests()
+                    .iter()
+                    .any(|r| r["requestType"] == request_type));
+            }
+        }
+
+        #[tokio::test]
         async fn connects_identifies_and_reads_initial_state() {
             let fake = fake::start("127.0.0.1:0", Some("secret")).await;
             let obs = spawn_with(Timing::FAST);
@@ -1291,6 +1871,10 @@ mod tests {
                 scene: Some("Szene A".into()),
                 recording: false,
                 streaming: false,
+                replay: Some(false),
+                virtualcam: Some(false),
+                studio: Some(false),
+                record_paused: Some(false),
                 inputs_muted: BTreeMap::from([("Mic".into(), true)]),
             };
             wait_state(&obs, |state| state == Some(&expected)).await;
@@ -1304,7 +1888,7 @@ mod tests {
             let identifies = fake.identifies();
             assert_eq!(identifies.len(), 1);
             assert_eq!(identifies[0]["d"]["rpcVersion"], 1);
-            assert_eq!(identifies[0]["d"]["eventSubscriptions"], 77);
+            assert_eq!(identifies[0]["d"]["eventSubscriptions"], 1101);
             assert_eq!(
                 identifies[0]["d"]["authentication"],
                 auth_string("secret", "salt", "challenge")
@@ -1320,19 +1904,25 @@ mod tests {
             let (_fake, obs) = connected().await;
             assert_eq!(
                 obs.request(ObsCommand::SetScene("Szene B".into()), None).await,
-                Ok(())
+                Ok(ObsReply::Done)
             );
             wait_state(&obs, |s| {
                 s.and_then(|s| s.scene.as_deref()) == Some("Szene B")
             })
             .await;
-            assert_eq!(obs.request(ObsCommand::ToggleRecord, None).await, Ok(()));
+            assert_eq!(
+                obs.request(ObsCommand::ToggleRecord, None).await,
+                Ok(ObsReply::Done)
+            );
             wait_state(&obs, |s| s.is_some_and(|s| s.recording)).await;
-            assert_eq!(obs.request(ObsCommand::ToggleStream, None).await, Ok(()));
+            assert_eq!(
+                obs.request(ObsCommand::ToggleStream, None).await,
+                Ok(ObsReply::Done)
+            );
             wait_state(&obs, |s| s.is_some_and(|s| s.streaming)).await;
             assert_eq!(
                 obs.request(ObsCommand::ToggleMute("Mic".into()), None).await,
-                Ok(())
+                Ok(ObsReply::Done)
             );
             wait_state(&obs, |s| {
                 s.and_then(|s| s.inputs_muted.get("Mic")) == Some(&false)
@@ -1410,7 +2000,11 @@ mod tests {
             fake.event("InputRemoved", json!({"inputName": "Mic"}));
             wait_state(&obs, |s| s.is_some_and(|s| !s.inputs_muted.contains_key("Mic"))).await;
             // A later reply proves the held one was handled.
-            assert_eq!(obs.request(ObsCommand::SetScene("Szene B".into()), None).await, Ok(()));
+            assert_eq!(
+                obs.request(ObsCommand::SetScene("Szene B".into()), None)
+                    .await,
+                Ok(ObsReply::Done)
+            );
             assert_eq!(obs.current().unwrap().inputs_muted.get("Mic"), None);
         }
 
@@ -1480,7 +2074,10 @@ mod tests {
                 assert!(fake.requests().iter().all(|r| r["requestType"] != "ToggleRecord"), "{:?}", fake.requests());
             }
             let current = obs.settings().expect("settings");
-            assert_eq!(obs.request(ObsCommand::ToggleRecord, Some(&current)).await, Ok(()));
+            assert_eq!(
+                obs.request(ObsCommand::ToggleRecord, Some(&current)).await,
+                Ok(ObsReply::Done)
+            );
         }
 
         #[tokio::test]
@@ -1489,7 +2086,7 @@ mod tests {
             let approved = obs.settings().expect("settings");
             obs.configure(Some(settings(&fake, None, &["Mic", "Desk"])));
             wait_state(&obs, |s| s.is_some_and(|s| s.inputs_muted.contains_key("Mic")) && fake.connections() == 2).await;
-            assert_eq!(obs.request(ObsCommand::ToggleRecord, Some(&approved)).await, Ok(()));
+            assert_eq!(obs.request(ObsCommand::ToggleRecord, Some(&approved)).await, Ok(ObsReply::Done));
         }
 
         #[tokio::test]

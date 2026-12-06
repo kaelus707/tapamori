@@ -75,6 +75,13 @@ pub enum Action {
     ObsMute {
         input: String,
     },
+    ObsReplay,
+    ObsReplaySave,
+    ObsVirtualCam,
+    ObsStudio,
+    ObsTransition,
+    ObsRecordPause,
+    ObsScreenshot,
     /// Typed on the PC like a keyboard.
     Text {
         text: String,
@@ -95,6 +102,25 @@ pub enum Action {
     Stat {
         stat: StatKind,
     },
+}
+
+impl Action {
+    pub fn obs_kind(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::ObsScene { .. } => "obs_scene",
+            Self::ObsRecord => "obs_record",
+            Self::ObsStream => "obs_stream",
+            Self::ObsMute { .. } => "obs_mute",
+            Self::ObsReplay => "obs_replay",
+            Self::ObsReplaySave => "obs_replay_save",
+            Self::ObsVirtualCam => "obs_virtualcam",
+            Self::ObsStudio => "obs_studio",
+            Self::ObsTransition => "obs_transition",
+            Self::ObsRecordPause => "obs_record_pause",
+            Self::ObsScreenshot => "obs_screenshot",
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -858,7 +884,9 @@ fn parse_action(
                 .ok_or_else(|| err(span.clone(), format!("unknown page `{target}`")))?;
             Action::Page { page }
         }
-        name @ ("obs_scene" | "obs_record" | "obs_stream" | "obs_mute") => {
+        name @ ("obs_scene" | "obs_mute" | "obs_record" | "obs_stream" | "obs_replay"
+        | "obs_replay_save" | "obs_virtualcam" | "obs_studio" | "obs_transition"
+        | "obs_record_pause" | "obs_screenshot") => {
             if !ctx.obs {
                 return Err(err(
                     span.clone(),
@@ -867,15 +895,22 @@ fn parse_action(
             }
             let target = || {
                 target
-                    .clone()
                     .filter(|target| !target.is_empty())
                     .ok_or_else(|| err(span.clone(), format!("`{name}` needs `target`")))
             };
             match name {
                 "obs_scene" => Action::ObsScene { scene: target()? },
+                "obs_mute" => Action::ObsMute { input: target()? },
                 "obs_record" => Action::ObsRecord,
                 "obs_stream" => Action::ObsStream,
-                _ => Action::ObsMute { input: target()? },
+                "obs_replay" => Action::ObsReplay,
+                "obs_replay_save" => Action::ObsReplaySave,
+                "obs_virtualcam" => Action::ObsVirtualCam,
+                "obs_studio" => Action::ObsStudio,
+                "obs_transition" => Action::ObsTransition,
+                "obs_record_pause" => Action::ObsRecordPause,
+                "obs_screenshot" => Action::ObsScreenshot,
+                _ => unreachable!("only matched OBS actions"),
             }
         }
         "text" => {
@@ -1085,20 +1120,16 @@ fn parse_button(
         }
     }
     if b.repeat.is_some()
-        && matches!(
+        && (action.obs_kind().is_some() || matches!(
             action,
             Action::Volume { .. }
                 | Action::Page { .. }
-                | Action::ObsScene { .. }
-                | Action::ObsRecord
-                | Action::ObsStream
-                | Action::ObsMute { .. }
                 | Action::Text { .. }
                 | Action::Url { .. }
                 | Action::NowPlaying
                 | Action::Player { .. }
                 | Action::Stat { .. }
-        )
+        ))
     {
         return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
     }
@@ -2447,6 +2478,42 @@ action = \"adguard_protection\"
             ))
             .unwrap_err();
             assert_eq!(e, format!("line 3: `{action}` needs an [{section}] section"));
+        }
+    }
+
+    #[test]
+    fn new_obs_actions_round_trip_as_buttons_and_macro_steps() {
+        for (name, action) in [
+            ("obs_replay", Action::ObsReplay),
+            ("obs_replay_save", Action::ObsReplaySave),
+            ("obs_virtualcam", Action::ObsVirtualCam),
+            ("obs_studio", Action::ObsStudio),
+            ("obs_transition", Action::ObsTransition),
+            ("obs_record_pause", Action::ObsRecordPause),
+            ("obs_screenshot", Action::ObsScreenshot),
+        ] {
+            let src = format!(
+                "[[button]]\nlabel='OBS'\naction='{name}'\n\
+                 [[button]]\nlabel='Macro'\naction='multi'\nsteps=[{{action='{name}'}}]\n"
+            );
+            assert!(parse(&src)
+                .unwrap_err()
+                .ends_with(&format!("`{name}` needs an [obs] section")));
+            let src = format!("[obs]\n{src}");
+            let edit = parse_edit(&src).unwrap();
+            let deck = parse(&to_toml(&edit).unwrap()).unwrap();
+            assert_eq!(deck.button(0).unwrap().action, action);
+            assert!(!deck.button(0).unwrap().repeat);
+            assert_eq!(
+                deck.button(1).unwrap().action,
+                Action::Multi {
+                    steps: vec![Step::Run(action)]
+                }
+            );
+            let repeat = format!("[obs]\n[[button]]\nlabel='OBS'\naction='{name}'\nrepeat=true");
+            assert!(parse(&repeat)
+                .unwrap_err()
+                .ends_with(&format!("`{name}` does not take `repeat`")));
         }
     }
 

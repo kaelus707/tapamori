@@ -3,7 +3,7 @@ use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIM
 use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
-use crate::obs::{self, ObsCommand, ObsError};
+use crate::obs::{self, ObsCommand, ObsError, ObsReply};
 use crate::pairing::{self, same_secret, Change, PairResult, Pairing};
 use axum::{
     body::Bytes,
@@ -231,7 +231,17 @@ fn category(a: &Action) -> &'static str {
         Action::Hotkey { .. } | Action::Text { .. } | Action::Multi { .. } => "key",
         Action::Lock | Action::Page { .. } => "system",
         Action::Stat { .. } => "tile",
-        Action::ObsScene { .. } | Action::ObsRecord | Action::ObsStream | Action::ObsMute { .. } => "plugin",
+        Action::ObsScene { .. }
+        | Action::ObsRecord
+        | Action::ObsStream
+        | Action::ObsMute { .. }
+        | Action::ObsReplay
+        | Action::ObsReplaySave
+        | Action::ObsVirtualCam
+        | Action::ObsStudio
+        | Action::ObsTransition
+        | Action::ObsRecordPause
+        | Action::ObsScreenshot => "plugin",
     }
 }
 
@@ -277,15 +287,11 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::VolumeDown => Some("volume_down"),
                         Action::Volume { .. } => Some("volume"),
                         Action::Page { .. } => Some("page"),
-                        Action::ObsScene { .. } => Some("obs_scene"),
-                        Action::ObsRecord => Some("obs_record"),
-                        Action::ObsStream => Some("obs_stream"),
-                        Action::ObsMute { .. } => Some("obs_mute"),
                         Action::Multi { .. } => Some("multi"),
                         Action::NowPlaying => Some("now_playing"),
                         Action::Player { .. } => Some("player"),
                         Action::Stat { .. } => Some("stat"),
-                        _ => None,
+                        _ => b.action.obs_kind(),
                     };
                     let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
                     match &b.action {
@@ -498,10 +504,7 @@ async fn run_player_command(st: &AppState, cmd: PlayerCmd) -> Result<(), Failure
 }
 
 fn is_integration(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::ObsScene { .. } | Action::ObsRecord | Action::ObsStream | Action::ObsMute { .. }
-    )
+    action.obs_kind().is_some()
 }
 
 /// The OBS settings a press was accepted against.
@@ -529,15 +532,31 @@ async fn run_integration(st: &AppState, action: Action, approved: Option<&Integr
         Action::ObsRecord => ObsCommand::ToggleRecord,
         Action::ObsStream => ObsCommand::ToggleStream,
         Action::ObsMute { input } => ObsCommand::ToggleMute(input),
+        Action::ObsReplay => ObsCommand::ToggleReplay,
+        Action::ObsReplaySave => ObsCommand::SaveReplay,
+        Action::ObsVirtualCam => ObsCommand::ToggleVirtualCam,
+        Action::ObsStudio => ObsCommand::ToggleStudio,
+        Action::ObsTransition => ObsCommand::Transition,
+        Action::ObsRecordPause => ObsCommand::ToggleRecordPause,
+        Action::ObsScreenshot => ObsCommand::Screenshot,
         _ => unreachable!("run_action only routes integration actions here"),
     };
-    st.obs.request(cmd, approved.and_then(|a| a.as_ref())).await.map_err(|e| match e {
+    st.obs
+        .request(cmd, approved.and_then(|a| a.as_ref()))
+        .await
+        .map(|_| ())
+        .map_err(obs_failure)
+}
+
+fn obs_failure(error: ObsError) -> Failure {
+    match error {
         ObsError::NotConnected => Failure::new(StatusCode::SERVICE_UNAVAILABLE, "OBS is not connected"),
         // OBS's comment can name the scene or source; replies and the log never carry targets.
         ObsError::Failed(_) => Failure::new(StatusCode::BAD_GATEWAY, "OBS rejected the request"),
+        ObsError::Unavailable(message) => Failure::new(StatusCode::BAD_GATEWAY, message),
         ObsError::Timeout => Failure::new(StatusCode::GATEWAY_TIMEOUT, "OBS did not answer in time"),
         ObsError::Changed => Failure::new(StatusCode::CONFLICT, CONFIG_CHANGED),
-    })
+    }
 }
 
 /// A macro never holds the macro lock longer than this.
@@ -791,6 +810,10 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "scene": o.scene.filter(|scene| scenes.contains(scene)),
             "recording": o.recording,
             "streaming": o.streaming,
+            "replay": o.replay,
+            "virtualcam": o.virtualcam,
+            "studio": o.studio,
+            "record_paused": o.record_paused,
             "inputs_muted": muted,
         })
     });
@@ -1005,6 +1028,252 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
     Json(json!({ "rev": rev_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
 }
 
+async fn editor_obs_names(st: Shared, command: ObsCommand) -> Response {
+    match st.obs.request(command, None).await {
+        Ok(ObsReply::Names(names)) => Json(json!({ "names": names })).into_response(),
+        Ok(ObsReply::Done) => err(StatusCode::BAD_GATEWAY, "OBS did not return a list"),
+        Err(error) => {
+            let failure = obs_failure(error);
+            err(failure.status, &failure.reply)
+        }
+    }
+}
+
+const OBS_CONFIG_RELATIVE_PATH: &str = "obs-studio/plugin_config/obs-websocket/config.json";
+const OBS_CONFIG_MISSING: &str = "OBS is not installed or has never started";
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct LocalObsConfig {
+    server_enabled: bool,
+    server_port: u16,
+    auth_required: bool,
+    server_password: String,
+}
+
+impl Default for LocalObsConfig {
+    fn default() -> Self {
+        Self {
+            server_enabled: false,
+            server_port: 4455,
+            auth_required: true,
+            server_password: String::new(),
+        }
+    }
+}
+
+fn obs_password() -> Result<String, rand::rngs::SysError> {
+    use rand::TryRng;
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut password = String::with_capacity(16);
+    let mut rng = rand::rngs::SysRng;
+    while password.len() < 16 {
+        let mut bytes = [0; 16];
+        rng.try_fill_bytes(&mut bytes)?;
+        for byte in bytes {
+            // 248 is divisible by 62, so every character is equally likely.
+            if byte < 248 {
+                password.push(ALPHABET[usize::from(byte) % ALPHABET.len()] as char);
+                if password.len() == 16 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(password)
+}
+
+/// Stage the OBS file next to the original and check that OBS has not rewritten it in the meantime.
+fn save_obs_config(path: &Path, original: &[u8], contents: &[u8]) -> std::io::Result<bool> {
+    use std::{fs, io::Write};
+    let temp = path.with_extension(format!("json.tapamori-{}.tmp", rand::random::<u64>()));
+    let result = (|| {
+        let mut file = crate::acl::create(&temp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        match fs::read(path) {
+            Ok(current) if current.as_slice() == original => fs::rename(&temp, path).map(|()| true),
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    })();
+    let _ = fs::remove_file(temp);
+    result
+}
+
+async fn editor_obs_setup(
+    State(st): State<Shared>,
+    Extension(appdata): Extension<Option<PathBuf>>,
+) -> Response {
+    use std::{fs, io::ErrorKind};
+    let Some(path) = appdata.map(|base| base.join(OBS_CONFIG_RELATIVE_PATH)) else {
+        return err(StatusCode::NOT_FOUND, OBS_CONFIG_MISSING);
+    };
+    // The editor and setup share the deck lock for reading, saving and publishing Tapamori's config.
+    let mut deck = st.deck.lock().unwrap();
+    let original = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return err(StatusCode::NOT_FOUND, OBS_CONFIG_MISSING)
+        }
+        Err(_) => {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not read the OBS WebSocket configuration",
+            )
+        }
+    };
+    let mut obs_json: serde_json::Value = match serde_json::from_slice(&original) {
+        Ok(value) => value,
+        Err(_) => {
+            return err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Invalid OBS WebSocket configuration",
+            )
+        }
+    };
+    let mut local = match LocalObsConfig::deserialize(&obs_json) {
+        Ok(local) if obs_json.is_object() && local.server_port != 0 => local,
+        _ => {
+            return err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Invalid OBS WebSocket configuration",
+            )
+        }
+    };
+    let enabled_server = !local.server_enabled;
+    let generated_password = local.auth_required && local.server_password.is_empty();
+    if enabled_server {
+        obs_json["server_enabled"] = json!(true);
+    }
+    if generated_password {
+        local.server_password = match obs_password() {
+            Ok(password) => password,
+            Err(_) => {
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not generate an OBS password",
+                )
+            }
+        };
+        obs_json["server_password"] = json!(local.server_password);
+    }
+    let url = format!("ws://127.0.0.1:{}", local.server_port);
+    let password = local.auth_required.then_some(local.server_password);
+    let current = match fs::read(&st.config_path) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not read tapamori.toml",
+            )
+        }
+    };
+    let prepared = std::str::from_utf8(&current)
+        .ok()
+        .and_then(|src| config::parse_edit(src).ok().map(|edit| (src, edit)));
+    let Some((source, mut edit)) = prepared else {
+        return err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Fix tapamori.toml before setting up OBS",
+        );
+    };
+    let updated = config::EditObs {
+        url: Some(url.clone()),
+        password,
+        password_set: false,
+        clear_password: false,
+    };
+    let changed = edit
+        .obs
+        .as_ref()
+        .is_none_or(|old| old.url != updated.url || old.password != updated.password);
+    let rewritten = if changed {
+        edit.obs = Some(updated);
+        match config::to_toml(&edit) {
+            Ok(toml) => Some(toml),
+            Err(_) => {
+                return err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Could not prepare tapamori.toml for OBS",
+                )
+            }
+        }
+    } else {
+        None
+    };
+    let new = match config::parse(rewritten.as_deref().unwrap_or(source)) {
+        Ok(deck) => deck,
+        Err(_) => {
+            return err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Could not prepare tapamori.toml for OBS",
+            )
+        }
+    };
+    let restart_obs = enabled_server || generated_password;
+    if restart_obs {
+        match save_obs_config(&path, &original, obs_json.to_string().as_bytes()) {
+            Ok(true) => {}
+            Ok(false) => {
+                return err(
+                    StatusCode::CONFLICT,
+                    "The OBS WebSocket configuration changed on disk; retry setup",
+                )
+            }
+            Err(_) => {
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not save the OBS WebSocket configuration",
+                )
+            }
+        }
+    }
+    if let Some(toml) = rewritten {
+        let failed = |status, message| {
+            if restart_obs {
+                err(
+                    status,
+                    &format!(
+                        "{message}. OBS settings were saved. Restart OBS after retrying setup."
+                    ),
+                )
+            } else {
+                err(status, message)
+            }
+        };
+        match config::save_with_backup(&st.config_path, &toml, |disk| disk == current.as_slice()) {
+            Ok(config::Saved::Done) => {}
+            Ok(config::Saved::BackupAt(kept)) => {
+                logln!(
+                    "[editor] could not replace tapamori.toml.bak; the previous file is kept as {}",
+                    kept.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+            Ok(config::Saved::Conflict) => {
+                return failed(
+                    StatusCode::CONFLICT,
+                    "tapamori.toml changed on disk; retry setup",
+                )
+            }
+            Err(_) => {
+                return failed(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not save tapamori.toml",
+                )
+            }
+        }
+    }
+    replace_deck(&st, &mut deck, new);
+    *st.last_error.lock().unwrap() = None;
+    if changed || restart_obs {
+        logln!("[editor] saved OBS setup");
+    }
+    Json(json!({ "enabled_server": enabled_server, "generated_password": generated_password, "url": url, "restart_obs": restart_obs })).into_response()
+}
+
 /// Image bytes typed from their first bytes, never by name, and never sniffed by the browser.
 fn image_response(dir: &Path, name: &str, cache: &'static str) -> Response {
     match images::read(dir, name) {
@@ -1139,6 +1408,10 @@ async fn editor_unpair_device(State(st): State<Shared>, UrlPath(id): UrlPath<Str
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
+    router_with_obs_config(state, std::env::var_os("APPDATA").map(PathBuf::from))
+}
+
+fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) -> Router {
     let editor_api = Router::new()
         .route("/config", get(editor_get_config).put(editor_put_config).layer(DefaultBodyLimit::max(1_048_576)))
         .route("/images", get(editor_list_images))
@@ -1147,6 +1420,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/devices", get(editor_list_devices))
         .route("/connect", get(editor_connect))
         .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
+        .route("/obs/scenes", get(|State(st)| editor_obs_names(st, ObsCommand::ListScenes)))
+        .route("/obs/inputs", get(|State(st)| editor_obs_names(st, ObsCommand::ListInputs)))
+        .route("/obs/setup", post(editor_obs_setup).layer(Extension(obs_appdata)))
         .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND })
         .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
     Router::new()
@@ -3141,7 +3417,257 @@ mod tests {
         assert!(!bak(&f).exists());
     }
 
-    type ObsAnswer = tokio::sync::oneshot::Sender<Result<(), ObsError>>;
+    async fn obs_editor_call(
+        f: &Fx,
+        method: &str,
+        path: &str,
+        authorized: bool,
+    ) -> (StatusCode, Value, String) {
+        let mut req = editor_req(f, method, path, None);
+        if !authorized {
+            req.headers_mut().remove("x-tapamori-editor");
+        }
+        let app = router_with_obs_config(f.state.clone(), Some(f.cfg.with_file_name("appdata")))
+            .layer(MockConnectInfo(SocketAddr::from((LOCAL, 5555))));
+        let response = app.oneshot(req).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        let text = std::str::from_utf8(&bytes).unwrap().to_owned();
+        (
+            parts.status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            text,
+        )
+    }
+
+    fn obs_editor_fixture() -> Fx {
+        let src = "port = 0\n[[button]]\nlabel='Mute'\naction='mute'\n";
+        fx_with(src, config::parse(src).unwrap())
+    }
+
+    #[tokio::test]
+    async fn editor_obs_pickers_use_fake_and_reject_disconnected_or_unauthorized_requests() {
+        let fake = obs::fake::start("127.0.0.1:0", None).await;
+        fake.set_input("Desk audio", Some(false));
+        let mut f = obs_editor_fixture();
+        let state = Arc::get_mut({
+            f.app = Router::new();
+            &mut f.state
+        })
+        .expect("fixture owns the state");
+        state.obs = obs::spawn_with(obs::Timing::FAST);
+        let paths = [
+            (
+                "/api/editor/obs/scenes",
+                json!({"names": ["Szene A", "Szene B"]}),
+            ),
+            (
+                "/api/editor/obs/inputs",
+                json!({"names": ["Desk audio", "Mic"]}),
+            ),
+        ];
+        for (path, _) in &paths {
+            assert_eq!(
+                obs_editor_call(&f, "GET", path, false).await.0,
+                StatusCode::NOT_FOUND
+            );
+            let (status, data, _) = obs_editor_call(&f, "GET", path, true).await;
+            assert_eq!(
+                (status, data),
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({"error": "OBS is not connected"})
+                )
+            );
+        }
+        let mut state_rx = f.state.obs.subscribe();
+        f.state.obs.configure(Some(obs::ObsSettings {
+            url: fake.url.clone(),
+            password: None,
+            inputs: vec![],
+        }));
+        let _ = tokio::time::timeout(Duration::from_secs(2), state_rx.wait_for(|s| s.is_some()))
+            .await
+            .unwrap()
+            .unwrap();
+        for (path, expected) in paths {
+            let (status, data, _) = obs_editor_call(&f, "GET", path, true).await;
+            assert_eq!((status, data), (StatusCode::OK, expected));
+        }
+        assert!(fake.requests().iter().any(
+            |r| r["requestType"] == "GetInputMute" && r["requestData"]["inputName"] == "Camera"
+        ));
+    }
+
+    #[tokio::test]
+    async fn editor_obs_setup_enables_server_saves_credentials_and_keeps_unknown_keys() {
+        let (_log, log) = log_capture();
+        let f = obs_editor_fixture();
+        let path = f
+            .cfg
+            .with_file_name("appdata")
+            .join(OBS_CONFIG_RELATIVE_PATH);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = json!({
+            "server_enabled": false, "server_port": 4466, "auth_required": true,
+            "server_password": "", "other": {"items": [true, "keep"]}
+        });
+        std::fs::write(&path, original.to_string()).unwrap();
+        let tapamori_before = std::fs::read(&f.cfg).unwrap();
+        let req = "/api/editor/obs/setup";
+        assert_eq!(
+            obs_editor_call(&f, "POST", req, false).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap(),
+            original
+        );
+
+        let (status, data, text) = obs_editor_call(&f, "POST", req, true).await;
+        assert_eq!(status, StatusCode::OK, "{data}");
+        assert_eq!(
+            data,
+            json!({
+                "enabled_server": true, "generated_password": true,
+                "url": "ws://127.0.0.1:4466", "restart_obs": true
+            })
+        );
+        let obs_json: Value = serde_json::from_reader(std::fs::File::open(&path).unwrap()).unwrap();
+        let password = obs_json["server_password"].as_str().unwrap();
+        assert_eq!(password.len(), 16);
+        assert!(password.bytes().all(|b| b.is_ascii_alphanumeric()));
+        assert!(!text.contains(password));
+        let mut expected = original;
+        expected["server_enabled"] = json!(true);
+        expected["server_password"] = json!(password);
+        assert_eq!(obs_json, expected);
+        let tapamori = std::fs::read_to_string(&f.cfg).unwrap();
+        let saved = config::parse(&tapamori).unwrap().obs.unwrap();
+        assert_eq!(saved.url, "ws://127.0.0.1:4466");
+        assert!(saved.password.as_deref() == Some(password));
+        assert_eq!(std::fs::read(bak(&f)).unwrap(), tapamori_before);
+        assert!(f
+            .obs
+            .settings
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.password.as_deref() == Some(password)));
+        assert!(!get_config(&f).await.to_string().contains(password));
+
+        let (status, data, text) = obs_editor_call(&f, "POST", req, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            data,
+            json!({
+                "enabled_server": false, "generated_password": false,
+                "url": "ws://127.0.0.1:4466", "restart_obs": false
+            })
+        );
+        assert!(!text.contains(password));
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), tapamori);
+        assert_eq!(std::fs::read(bak(&f)).unwrap(), tapamori_before);
+        let log = std::fs::read_to_string(log).unwrap();
+        assert!(log.contains("[editor] saved OBS setup"));
+        assert!(!log.contains(password));
+    }
+
+    #[tokio::test]
+    async fn editor_obs_setup_rejects_missing_or_malformed_file_without_writes() {
+        let f = obs_editor_fixture();
+        let path = f
+            .cfg
+            .with_file_name("appdata")
+            .join(OBS_CONFIG_RELATIVE_PATH);
+        let original = std::fs::read(&f.cfg).unwrap();
+        let req = "/api/editor/obs/setup";
+        let (status, data, _) = obs_editor_call(&f, "POST", req, true).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(data["error"], "OBS is not installed or has never started");
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for malformed in ["{malformed", "[]", r#"{"server_port": 65536}"#] {
+            std::fs::write(&path, malformed).unwrap();
+            assert_eq!(
+                obs_editor_call(&f, "POST", req, true).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), malformed);
+            assert_eq!(std::fs::read(&f.cfg).unwrap(), original);
+            assert!(!bak(&f).exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn editor_obs_setup_uses_default_port_without_importing_inactive_password() {
+        let src = "port = 0\n[obs]\nurl='ws://127.0.0.1:4466'\npassword='old'\n";
+        let f = fx_with(src, config::parse(src).unwrap());
+        let path = f
+            .cfg
+            .with_file_name("appdata")
+            .join(OBS_CONFIG_RELATIVE_PATH);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original =
+            r#"{"server_enabled":true,"auth_required":false,"server_password":"unused"}"#;
+        std::fs::write(&path, original).unwrap();
+        let (status, data, text) = obs_editor_call(&f, "POST", "/api/editor/obs/setup", true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            data,
+            json!({
+                "enabled_server": false, "generated_password": false,
+                "url": "ws://127.0.0.1:4455", "restart_obs": false
+            })
+        );
+        assert!(!text.contains("unused"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let saved = config::parse(&std::fs::read_to_string(&f.cfg).unwrap())
+            .unwrap()
+            .obs
+            .unwrap();
+        assert_eq!(saved.url, "ws://127.0.0.1:4455");
+        assert!(saved.password.is_none());
+    }
+
+    #[tokio::test]
+    async fn editor_obs_setup_retry_reuses_password_after_tapamori_save_fails() {
+        let f = obs_editor_fixture();
+        let path = f
+            .cfg
+            .with_file_name("appdata")
+            .join(OBS_CONFIG_RELATIVE_PATH);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"server_enabled":false,"auth_required":true}"#).unwrap();
+        let before = std::fs::read(&f.cfg).unwrap();
+        let blocked = f.cfg.with_extension("toml.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+
+        let req = "/api/editor/obs/setup";
+        let (status, data, _) = obs_editor_call(&f, "POST", req, true).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(data["error"]
+            .as_str()
+            .unwrap()
+            .contains("Restart OBS after retrying setup"));
+        assert_eq!(std::fs::read(&f.cfg).unwrap(), before);
+        assert!(!bak(&f).exists());
+        let prepared = std::fs::read(&path).unwrap();
+        let file: Value = serde_json::from_slice(&prepared).unwrap();
+        let password = file["server_password"].as_str().unwrap();
+        assert!(!data.to_string().contains(password));
+
+        std::fs::remove_dir(&blocked).unwrap();
+        let (status, _, _) = obs_editor_call(&f, "POST", req, true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(std::fs::read(&path).unwrap(), prepared);
+        let saved = config::parse(&std::fs::read_to_string(&f.cfg).unwrap())
+            .unwrap()
+            .obs
+            .unwrap();
+        assert!(saved.password.as_deref() == Some(password));
+    }
+
+    type ObsAnswer = tokio::sync::oneshot::Sender<Result<ObsReply, ObsError>>;
 
     /// Moves the command side out of `f`, so a test can answer while a press still borrows `f`.
     fn take_commands(f: &mut Fx) -> tokio::sync::mpsc::Receiver<(ObsCommand, Option<obs::ObsSettings>, ObsAnswer)> {
@@ -3160,7 +3686,7 @@ mod tests {
         let body = json!({ "id": id }).to_string();
         let ((s, v, _), cmd) = tokio::join!(press_with_revision(f, Some(t), &body, rev), async {
             let (cmd, _, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("press reached OBS").expect("command");
-            let _ = reply.send(answer);
+            let _ = reply.send(answer.map(|()| ObsReply::Done));
             cmd
         });
         (s, v, cmd)
@@ -3216,6 +3742,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn extended_obs_button_kinds_and_presses_use_the_obs_actor() {
+        let cases = [
+            ("obs_replay", ObsCommand::ToggleReplay, None),
+            (
+                "obs_replay_save",
+                ObsCommand::SaveReplay,
+                Some("OBS replay buffer is inactive"),
+            ),
+            ("obs_virtualcam", ObsCommand::ToggleVirtualCam, None),
+            ("obs_studio", ObsCommand::ToggleStudio, None),
+            (
+                "obs_transition",
+                ObsCommand::Transition,
+                Some("OBS studio mode is off"),
+            ),
+            (
+                "obs_record_pause",
+                ObsCommand::ToggleRecordPause,
+                Some("OBS is not recording"),
+            ),
+            ("obs_screenshot", ObsCommand::Screenshot, None),
+        ];
+        let mut src = String::from("port = 0\n[obs]\n");
+        for (kind, _, _) in &cases {
+            src.push_str(&format!("[[button]]\nlabel='{kind}'\naction='{kind}'\n"));
+        }
+        let mut f = fx_with(&src, config::parse(&src).unwrap());
+        let t = pair(&f).await;
+        let mut commands = take_commands(&mut f);
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let buttons = all_buttons(&deck);
+        let rev = deck["rev"].as_str().unwrap();
+        for (id, (kind, command, inactive)) in cases.into_iter().enumerate() {
+            assert_eq!(buttons[id]["kind"], kind);
+            assert_eq!(buttons[id]["cat"], "plugin");
+            let answer = inactive.map_or(Ok(()), |message| Err(ObsError::Unavailable(message)));
+            let (status, body, sent) = press_obs(&f, &mut commands, &t, rev, id, answer).await;
+            assert_eq!(sent, command);
+            if let Some(message) = inactive {
+                assert_eq!(
+                    (status, body),
+                    (StatusCode::BAD_GATEWAY, json!({"error": message}))
+                );
+            } else {
+                assert_eq!((status, body), (StatusCode::OK, json!({"ok": true})));
+            }
+        }
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn press_obs_not_connected_is_503() {
         let mut f = fx_integration();
         let mut commands = take_commands(&mut f);
@@ -3256,6 +3833,10 @@ mod tests {
             scene: Some(scene.into()),
             recording: true,
             streaming: false,
+            replay: Some(true),
+            virtualcam: Some(false),
+            studio: None,
+            record_paused: Some(true),
             inputs_muted: [("Mic".to_owned(), true), ("Other".to_owned(), false)].into(),
         })
     }
@@ -3275,7 +3856,13 @@ mod tests {
         let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
         let mut texts = vec![live_text(next_msg(&mut ws).await)];
         let v: Value = serde_json::from_str(&texts[0]).unwrap();
-        assert_eq!(v["obs"], json!({ "scene": "Spiel", "recording": true, "streaming": false, "inputs_muted": { "Mic": true } }));
+        assert_eq!(
+            v["obs"],
+            json!({
+                "scene": "Spiel", "recording": true, "streaming": false, "inputs_muted": { "Mic": true },
+                "replay": true, "virtualcam": false, "studio": null, "record_paused": true
+            })
+        );
 
         f.obs.state.send(obs_state("Geheim")).unwrap();
         texts.push(live_text(next_msg(&mut ws).await));
@@ -3926,6 +4513,7 @@ mod tests {
             recording: true,
             streaming: false,
             inputs_muted: [("MK-input-7731".to_owned(), true), ("Mic".to_owned(), false)].into(),
+            ..obs::ObsState::default()
         })).unwrap();
         texts.push(live_text(next_msg(&mut ws).await));
         while let Ok(msg) = tokio::time::timeout(Duration::from_millis(300), next_msg(&mut ws)).await {
@@ -4075,7 +4663,7 @@ mod tests {
         assert_eq!(f.obs.settings.borrow().as_ref().unwrap().inputs, ["Desk"]);
         let (cmd, _, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("step reached OBS").unwrap();
         assert_eq!(cmd, ObsCommand::ToggleRecord);
-        reply.send(Ok(())).unwrap();
+        reply.send(Ok(ObsReply::Done)).unwrap();
         assert_eq!(rec.await.unwrap(), (StatusCode::OK, json!({ "ok": true })));
     }
 

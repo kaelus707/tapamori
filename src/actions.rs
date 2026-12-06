@@ -75,7 +75,14 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::ObsScene { .. }
         | Action::ObsRecord
         | Action::ObsStream
-        | Action::ObsMute { .. } => Err("integration buttons are handled by the server".into()),
+        | Action::ObsMute { .. }
+        | Action::ObsReplay
+        | Action::ObsReplaySave
+        | Action::ObsVirtualCam
+        | Action::ObsStudio
+        | Action::ObsTransition
+        | Action::ObsRecordPause
+        | Action::ObsScreenshot => Err("integration buttons are handled by the server".into()),
         Action::Text { text } => {
             let inputs: Vec<_> = text_events(text)
                 .into_iter()
