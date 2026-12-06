@@ -1,5 +1,5 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
-use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIMED_OUT, MEDIA_COMMAND_TIMEOUT};
+use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIMED_OUT, MEDIA_COMMAND_TIMEOUT, PLAYER_CHANGED};
 use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
@@ -322,8 +322,9 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                     button
                 })
                 .collect();
-            // `apps` stays on the PC.
-            json!({ "name": page.name, "columns": page.columns, "buttons": buttons })
+            // `apps` stays on the PC. `free`: a key has its own row and col, so the deck keeps every column, empty ones too.
+            let free = page.buttons.iter().any(|b| b.pos.is_some());
+            json!({ "name": page.name, "columns": page.columns, "free": free, "buttons": buttons })
         })
         .collect();
     Json(json!({
@@ -345,6 +346,9 @@ struct PressReq {
     /// `None` = omitted; an explicit `null` is `Some(Null)`, so it is rejected like any other bad value.
     #[serde(default, deserialize_with = "present")]
     value: Option<serde_json::Value>,
+    /// A player's `volume`: the live `media.target` the slider gesture started on.
+    #[serde(default)]
+    target: Option<String>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
@@ -394,14 +398,26 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         (button.label.clone(), button.action.clone(), st.obs.settings())
     };
     let action = match (action, req.cmd.as_deref()) {
-        (Action::Player { .. }, Some("volume")) => match req.value.as_ref().map(|v| v.as_u64().filter(|v| *v <= 100)) {
-            Some(Some(level)) => Action::AppVolume { level: level as u8 },
-            bad => {
-                logln!("[press] rejected: invalid value for {label}");
-                let reason = if bad.is_none() { "Missing value" } else { "Value must be a whole number from 0 to 100" };
-                return err(StatusCode::BAD_REQUEST, reason);
+        (Action::Player { .. }, Some("volume")) => {
+            let level = match req.value.as_ref().map(|v| v.as_u64().filter(|v| *v <= 100)) {
+                Some(Some(level)) => level as u8,
+                bad => {
+                    logln!("[press] rejected: invalid value for {label}");
+                    let reason = if bad.is_none() { "Missing value" } else { "Value must be a whole number from 0 to 100" };
+                    return err(StatusCode::BAD_REQUEST, reason);
+                }
+            };
+            let Some(target) = req.target.as_deref().and_then(parse_target) else {
+                logln!("[press] rejected: missing target for {label}");
+                return err(StatusCode::BAD_REQUEST, "Missing target");
+            };
+            // The player shows another app than when the gesture started: no mixer change, the deck stops this gesture.
+            if st.live.borrow().media.as_ref().map(|m| m.target) != Some(target) {
+                logln!("[press] {label}: the player changed");
+                return err(StatusCode::PRECONDITION_FAILED, PLAYER_CHANGED);
             }
-        },
+            Action::AppVolume { level, target }
+        }
         (Action::Player { .. }, cmd) => {
             let duration = st.live.borrow().media.as_ref().and_then(|m| m.duration_ms);
             let cmd = match parse_player_command(cmd, req.value.as_ref(), duration) {
@@ -462,6 +478,11 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         run_action(&st, action, None).await
     };
     press_result(&label, result)
+}
+
+/// A live `media.target`: 16 hex digits.
+fn parse_target(text: &str) -> Option<u64> {
+    (text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u64::from_str_radix(text, 16).ok()).flatten()
 }
 
 /// `duration_ms`: the latest live track's, if known; a seek past it is refused (Ruling X).
@@ -536,7 +557,9 @@ async fn run_player_command(st: &AppState, cmd: PlayerCmd) -> Result<(), Failure
             Err(MEDIA_COMMAND_TIMED_OUT.into())
         }
     };
-    result.map_err(|message| Failure::new(StatusCode::BAD_GATEWAY, &message))
+    // A volume gesture whose app is gone is refused quietly (412), as in `press`.
+    let gone = |message: &str| matches!(cmd, PlayerCmd::AppVolume { .. }) && message == PLAYER_CHANGED;
+    result.map_err(|message| Failure::new(if gone(&message) { StatusCode::PRECONDITION_FAILED } else { StatusCode::BAD_GATEWAY }, &message))
 }
 
 fn is_integration(action: &Action) -> bool {
@@ -558,8 +581,8 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     if action == Action::MicMute {
         return run_mic_mute(st).await.map(|_| ());
     }
-    if let Action::AppVolume { level } = action {
-        return run_player_command(st, PlayerCmd::AppVolume(level)).await;
+    if let Action::AppVolume { level, target } = action {
+        return run_player_command(st, PlayerCmd::AppVolume { level, target }).await;
     }
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
@@ -581,16 +604,15 @@ async fn run_discord_sound(st: &AppState) -> Result<bool, Failure> {
     Ok(muted)
 }
 
-/// Toggles the default microphone's mute off the async threads and publishes the new state at once.
+/// Toggles the default microphones' mute off the async threads and publishes the new state at once, in toggle order.
 async fn run_mic_mute(st: &AppState) -> Result<bool, Failure> {
-    let mic = st.mic.clone();
-    let job = tokio::task::spawn_blocking(move || mic.toggle_mic());
+    let (mic, live) = (st.mic.clone(), st.live.clone());
+    let job = tokio::task::spawn_blocking(move || crate::mic::toggle(&*mic, |muted| live.send_modify(|s| s.mic_muted = Some(muted))));
     let muted = match tokio::time::timeout(MEDIA_COMMAND_TIMEOUT, job).await {
         Ok(Ok(result)) => result.map_err(|e| Failure::new(StatusCode::BAD_GATEWAY, &e))?,
         Ok(Err(_)) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")),
         Err(_) => return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "The microphone did not answer in time")),
     };
-    st.live.send_modify(|s| s.mic_muted = Some(muted));
     Ok(muted)
 }
 
@@ -907,6 +929,7 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "cover": m.cover.as_ref().map(|c| &c.rev),
             "app": if m.spotify { "spotify" } else { "other" },
             "app_volume": m.app_volume,
+            "target": format!("{:016x}", m.target),
         })
     });
     let stats = (!kinds.is_empty()).then(|| {
@@ -1582,8 +1605,8 @@ mod tests {
         fn run(&self, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
             self.calls.lock().unwrap().push(cmd);
             self.deadlines.lock().unwrap().push(deadline);
-            if let PlayerCmd::AppVolume(level) = cmd {
-                return (self.runner)(&Action::AppVolume { level });
+            if let PlayerCmd::AppVolume { level, target } = cmd {
+                return (self.runner)(&Action::AppVolume { level, target });
             }
             let outcome = self.outcome.lock().unwrap().clone();
             match outcome {
@@ -1633,7 +1656,7 @@ mod tests {
         let (live_tx, live_rx) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
         let discord = Arc::new(crate::discord::FakeDiscord(Mutex::new(Some(false))));
-        let mic = Arc::new(crate::mic::FakeMic(Mutex::new(Some(false))));
+        let mic = Arc::new(crate::mic::FakeMic(Mutex::new(vec![false, false])));
         let state = Arc::new(AppState {
             config_path: cfg.clone(),
             // `port = 0` lets the OS pick; model that with a fixed bound port.
@@ -1742,6 +1765,8 @@ mod tests {
         assert!(buttons[0].get("row").is_none());
         assert_eq!(buttons[1]["row"], 1);
         assert_eq!(buttons[1]["size"], "2x2");
+        // A page with a pinned key keeps its empty columns on the deck; a page that only flows trims them as in v0.12.
+        assert_eq!((&deck["pages"][0]["free"], &deck["pages"][1]["free"]), (&json!(true), &json!(false)));
     }
 
     #[tokio::test]
@@ -4399,32 +4424,71 @@ mod tests {
         assert!(deadline >= before + MEDIA_COMMAND_TIMEOUT && deadline <= after + MEDIA_COMMAND_TIMEOUT);
     }
 
+    const TARGET: u64 = 0x5eed_0000_0000_0001;
+
+    /// The live player shows the app with `target`.
+    fn show_player(f: &Fx, target: u64) {
+        let media = crate::audio::Media { title: Some(MARK.into()), app_volume: Some(50), target, ..Default::default() };
+        f.live_tx.send(crate::audio::LiveState { media: Some(media), ..Default::default() }).unwrap();
+    }
+
     #[tokio::test]
     async fn player_cmd_volume() {
         let f = fx_tiles(PLAYER_TOML);
+        show_player(&f, TARGET);
         for value in [0, 42, 100] {
-            let body = json!({ "id": 0, "cmd": "volume", "value": value });
+            let body = json!({ "id": 0, "cmd": "volume", "value": value, "target": "5eed000000000001" });
             assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
         }
-        let missing = json!({ "id": 0, "cmd": "volume" });
+        let missing = json!({ "id": 0, "cmd": "volume", "target": "5eed000000000001" });
         assert_eq!(press_player_body(&f, missing).await.0, StatusCode::BAD_REQUEST);
         for value in [json!(-1), json!(101), json!(1.5), json!(null), json!("42")] {
-            let body = json!({ "id": 0, "cmd": "volume", "value": value });
+            let body = json!({ "id": 0, "cmd": "volume", "value": value, "target": "5eed000000000001" });
             assert_eq!(press_player_body(&f, body).await.0, StatusCode::BAD_REQUEST);
         }
+        let number = json!({ "id": 0, "cmd": "volume", "value": 40, "target": 5 });
+        assert!(press_player_body(&f, number).await.0.is_client_error());
+        for target in [json!(null), json!("5eed00000000001"), json!("5eed00000000000g")] {
+            let body = json!({ "id": 0, "cmd": "volume", "value": 40, "target": target });
+            assert_eq!(press_player_body(&f, body).await, (StatusCode::BAD_REQUEST, json!({ "error": "Missing target" })), "{target}");
+        }
+        assert_eq!(press_player_body(&f, json!({ "id": 0, "cmd": "volume", "value": 40 })).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(*f.calls.lock().unwrap(), [
-            Action::AppVolume { level: 0 },
-            Action::AppVolume { level: 42 },
-            Action::AppVolume { level: 100 },
+            Action::AppVolume { level: 0, target: TARGET },
+            Action::AppVolume { level: 42, target: TARGET },
+            Action::AppVolume { level: 100, target: TARGET },
         ]);
     }
 
     #[tokio::test]
     async fn player_volume_routes_to_app_volume() {
         let f = fx_tiles(PLAYER_TOML);
-        assert_eq!(press_player_body(&f, json!({ "id": 0, "cmd": "volume", "value": 40 })).await.0, StatusCode::OK);
-        assert_eq!(*f.calls.lock().unwrap(), [Action::AppVolume { level: 40 }]);
-        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::AppVolume(40)]);
+        show_player(&f, TARGET);
+        let body = json!({ "id": 0, "cmd": "volume", "value": 40, "target": "5eed000000000001" });
+        assert_eq!(press_player_body(&f, body).await.0, StatusCode::OK);
+        assert_eq!(*f.calls.lock().unwrap(), [Action::AppVolume { level: 40, target: TARGET }]);
+        assert_eq!(*f.media_control.calls.lock().unwrap(), [PlayerCmd::AppVolume { level: 40, target: TARGET }]);
+    }
+
+    #[tokio::test]
+    async fn player_volume_for_another_app_changes_nothing() {
+        let f = fx_tiles(PLAYER_TOML);
+        let body = json!({ "id": 0, "cmd": "volume", "value": 0, "target": "5eed000000000001" });
+        // No player, then another app: refused before the media worker, so no mixer volume changes.
+        assert_eq!(press_player_body(&f, body.clone()).await, (StatusCode::PRECONDITION_FAILED, json!({ "error": PLAYER_CHANGED })));
+        show_player(&f, TARGET + 1);
+        assert_eq!(press_player_body(&f, body.clone()).await, (StatusCode::PRECONDITION_FAILED, json!({ "error": PLAYER_CHANGED })));
+        assert!(f.media_control.calls.lock().unwrap().is_empty());
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_volume_target_gone_on_the_worker_is_412() {
+        // The worker finds another app than the gesture's (it switched after the press arrived).
+        let f = fx_runner(PLAYER_TOML, config::parse(PLAYER_TOML).unwrap(), Arc::new(|_| Err(PLAYER_CHANGED.into())));
+        show_player(&f, TARGET);
+        let body = json!({ "id": 0, "cmd": "volume", "value": 40, "target": "5eed000000000001" });
+        assert_eq!(press_player_body(&f, body).await, (StatusCode::PRECONDITION_FAILED, json!({ "error": PLAYER_CHANGED })));
     }
 
     #[tokio::test]
@@ -4553,6 +4617,7 @@ mod tests {
             cover: crate::audio::Cover::new(COVER_PNG.to_vec()).map(Arc::new),
             spotify: true,
             anchor: 3,
+            target: 0x0123_4567_89ab_cdef,
             ..Default::default()
         };
         crate::audio::LiveState { media: Some(media), ..Default::default() }
@@ -4575,6 +4640,7 @@ mod tests {
                 "title": MARK, "artist": MARK_ARTIST, "album": "Album", "playing": true,
                 "position_ms": 42_000, "duration_ms": 215_000, "can_seek": true, "can_prev": false, "can_next": true,
                 "shuffle": false, "repeat": "list", "cover": rev, "app": "spotify", "app_volume": null,
+                "target": "0123456789abcdef",
             })
         );
         f.live_tx.send(crate::audio::LiveState { media: Some(crate::audio::Media::default()), ..Default::default() }).unwrap();
@@ -4585,6 +4651,7 @@ mod tests {
                 "title": null, "artist": null, "album": null, "playing": false,
                 "position_ms": 0, "duration_ms": null, "can_seek": false, "can_prev": false, "can_next": false,
                 "shuffle": null, "repeat": null, "cover": null, "app": "other", "app_volume": null,
+                "target": "0000000000000000",
             })
         );
     }
@@ -5283,9 +5350,13 @@ mod tests {
         assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true, "mic_muted": true })));
         assert_eq!(f.state.live.borrow().mic_muted, Some(true));
         assert_eq!(press_id(&f, &t, &rev, 1).await, (StatusCode::OK, json!({ "ok": true })));
-        assert_eq!(*f.mic.0.lock().unwrap(), Some(false));
+        assert_eq!(*f.mic.0.lock().unwrap(), [false, false]);
         assert!(calls(&f).is_empty(), "the hotkey runner never sees mic_mute");
-        *f.mic.0.lock().unwrap() = None;
+        // Console and communications microphones disagree: the press mutes both.
+        *f.mic.0.lock().unwrap() = vec![false, true];
+        assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true, "mic_muted": true })));
+        assert_eq!(*f.mic.0.lock().unwrap(), [true, true]);
+        *f.mic.0.lock().unwrap() = Vec::new();
         assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::BAD_GATEWAY, json!({ "error": "No microphone found" })));
     }
 

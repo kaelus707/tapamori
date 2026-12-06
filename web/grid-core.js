@@ -6,14 +6,16 @@ var TapamoriGrid = (function () {
   // Default size and minimum width/height per kind ('key', 'volume', 'player:compact', 'player:cover').
   var DEFAULTS = { volume: [0, 1], 'player:compact': [0, 2], 'player:cover': [0, 4] }; // width 0 = full
   var MINS = { volume: [2, 1], 'player:compact': [4, 2], 'player:cover': [4, 4] };
+  var MAX_ROW = 100;
 
   function overlaps(a, b) {
     return a.row < b.row + b.h && b.row < a.row + a.h && a.col < b.col + b.w && b.col < a.col + a.w;
   }
 
   // Can cells[idx] (or a new key when idx < 0) sit at row/col with size w x h: on the page and clear of every other key?
+  // A placed key starts in row 1 to MAX_ROW, as src/layout.rs requires; it may reach below.
   function fits(cells, idx, row, col, w, h, columns) {
-    if (row < 1 || col < 1 || w < 1 || h < 1 || col + w - 1 > columns) return false;
+    if (row < 1 || row > MAX_ROW || col < 1 || w < 1 || h < 1 || col + w - 1 > columns) return false;
     var c = { row: row, col: col, w: w, h: h };
     for (var i = 0; i < cells.length; i++) if (i !== idx && overlaps(c, cells[i])) return false;
     return true;
@@ -103,7 +105,7 @@ var TapamoriGrid = (function () {
       var c = { row: 1, col: 1, w: w, h: h };
       if (b.row !== undefined && b.row !== null) {
         c.row = b.row; c.col = b.col;
-        if (c.row > 100 || !fits(pinned, -1, c.row, c.col, w, h, columns)) return null;
+        if (!fits(pinned, -1, c.row, c.col, w, h, columns)) return null;
         pinned.push(c);
       } else todo.push(i);
       cells.push(c);

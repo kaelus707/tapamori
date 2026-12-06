@@ -104,3 +104,28 @@ test('kind_change_that_breaks_a_pinned_page_is_detected_by_place', () => {
   assert.strictEqual(G.place(5, [{ kind: 'volume', size: '1x2' }]), null);
   assert.ok(G.place(5, [{ kind: 'volume' }]));
 });
+
+test('rows_stop_at_100_as_in_rust', () => {
+  // The preview's spare row below a key at row 100 is no drop target: row 101 would be refused on save.
+  const cells = [{ row: 100, col: 1, w: 1, h: 1 }];
+  assert.ok(G.fits(cells, -1, 100, 2, 1, 1, 5), 'row 100 is fine');
+  assert.ok(!G.fits(cells, -1, 101, 1, 1, 1, 5), 'row 101 is not');
+  assert.ok(!G.fits(cells, 0, 101, 1, 1, 1, 5), 'nor is moving the key down');
+  assert.ok(G.fits(cells, -1, 100, 2, 2, 3, 5), 'a tall key may start at row 100 and reach below, as src/layout.rs allows');
+  assert.strictEqual(G.fitSize(cells, 0, 1, 2, 1, 1, 6, 5).h, 2, 'resizing a key at row 100 down still works');
+  assert.strictEqual(G.fitSize([{ row: 101, col: 1, w: 1, h: 1 }], 0, 2, 1, 1, 1, 6, 5), null, 'a key flowing past row 100 cannot be pinned by resizing');
+  assert.strictEqual(G.place(5, [{ kind: 'key', row: 101, col: 1 }]), null);
+});
+
+test('pinning_a_page_past_row_100_is_refused', () => {
+  // 500 keys flow to row 100, the next one to row 101: the editor checks the whole pinned page before it pins.
+  const buttons = [];
+  for (let i = 0; i < 501; i++) buttons.push({ kind: 'key' });
+  const cells = G.place(5, buttons);
+  assert.deepStrictEqual(cells[500], { row: 101, col: 1, w: 1, h: 1 }, 'flowing past row 100 is allowed');
+  const pinned = buttons.map((b) => Object.assign({}, b));
+  G.pin(pinned, cells);
+  assert.strictEqual(G.place(5, pinned), null);
+  G.pin(pinned.slice(0, 500), cells);
+  assert.ok(G.place(5, pinned.slice(0, 500)), 'the first 500 pin fine');
+});

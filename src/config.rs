@@ -71,6 +71,8 @@ pub enum Action {
     /// The playing app's volume; made by the server from a player's `volume` command, never parsed from the TOML.
     AppVolume {
         level: u8,
+        /// `Media::target` of the app the slider gesture started on.
+        target: u64,
     },
     ObsScene {
         scene: String,

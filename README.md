@@ -226,7 +226,7 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `obs_screenshot` | Save a PNG of the program scene in OBS's recording folder, named `Tapamori yyyy-mm-dd hh-mm-ss.png`. | | no |
 | `discord_mute`, `discord_deafen` | Press Discord's Toggle Mute or Toggle Deafen shortcut. See Discord. | `keys` (optional, default `ctrl+shift+f13` / `ctrl+shift+f14`) | no |
 | `discord_sound` | Mute or unmute Discord's voice audio on the PC. Lights up while muted. See Discord. | | no |
-| `mic_mute` | Mute or unmute the PC's microphone for every app. Lights up while muted. See Discord. | | no |
+| `mic_mute` | Mute or unmute the PC's microphones for every app. Lights up while muted. See Discord. | | no |
 | `now_playing` | Show the current media title. See Live tiles. | | no |
 | `player` | A media player (full width by default) for Spotify or any player on the PC. See Media player. | `layout` (`compact` or `cover`, optional) | no |
 | `stat` | Show CPU, RAM or the clock. See Live tiles. | `stat` (`cpu`, `ram` or `clock`, required) | no |
@@ -406,7 +406,7 @@ Changes to this section apply without restarting Tapamori. In the editor, open *
 
 - **Mute** and **Deafen** press a keyboard shortcut, by default `Ctrl+Shift+F13` (Toggle Mute) and `Ctrl+Shift+F14` (Toggle Deafen). No real keyboard has these keys, so they reach no other program. Set them up once in Discord: `User Settings -> Keybinds`, add a keybind for **Toggle Mute**, click the key field and press the Mute button on the iPad; do the same for **Toggle Deafen** with the Deafen button. Discord then reacts while any window has focus, also in a game or in OBS. To use other keys, enter them in the button's `keys` and record those in Discord. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus. Tapamori cannot read Discord's mute state, so these buttons do not light up.
 - **Discord sound** mutes Discord's audio in the Windows volume mixer, so you hear nothing from the call while Discord itself stays unchanged. Tapamori looks on every output device and picks the audio Windows reports as Discord's active one, so notification sounds may go quiet too. The button lights up while muted. When Discord plays no audio, a press shows "Discord is not playing audio". The mute stays in Windows, also after Tapamori or Discord closes, until you press the button again or unmute Discord in the Windows volume mixer.
-- **Microphone** (`mic_mute`) mutes the PC's default microphone in Windows, for every app at once: Discord, OBS, games. Windows offers no microphone mute for Discord alone; use Mute for that. The button lights up while muted. Without a microphone a press shows "No microphone found".
+- **Microphone** (`mic_mute`) mutes the PC's default microphone in Windows, for every app at once: Discord, OBS, games. When Windows has a different default communications microphone (for calls), that one is muted too. Windows offers no microphone mute for Discord alone; use Mute for that. The button lights up while all of them are muted. Without a microphone a press shows "No microphone found".
 
 ```toml
 [[button]]
@@ -478,7 +478,7 @@ layout = "cover"
 
 - `layout` is `compact` or `cover`. Leave it out for Compact; the editor does not write `layout = "compact"`.
 - `label` is the player's accessible name, and `color` tints its bars and play button (Control Center keeps them white, like its volume slider). `icon`, `image`, `repeat` and `steps` are not allowed on a player.
-- The volume bar sets the volume of the playing app in the Windows volume mixer, for example Spotify's, not the Windows volume. The `volume` slider still sets the Windows volume. While the app plays no audio Windows can find, the bar is dimmed.
+- The volume bar sets the volume of the playing app in the Windows volume mixer, for example Spotify's, not the Windows volume. The `volume` slider still sets the Windows volume. While the app plays no audio Windows can find, the bar is dimmed. A drag stays with the app it started on: if another app takes over the player meanwhile, the drag stops and that app's volume stays as it was.
 - Likes, the queue, lyrics, devices and playlists are not available: Windows does not provide them.
 - If several apps have a media session, the player uses a playing Spotify first, then any playing app (Windows' current one first), then a paused Spotify, then Windows' current session. `now_playing` uses the same choice.
 

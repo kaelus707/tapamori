@@ -799,12 +799,15 @@ function placeKey(el, c) {
   el.style.gridColumn = c.col + " / span " + c.w;
 }
 
-/** Puts a key just added to pg.buttons into the first free cell. On a page without pinned keys it just flows. */
+/** Puts a key just added to pg.buttons into the first free cell. On a page without pinned keys it just flows,
+ *  and so does a key whose pinned page would not place (a cell past row 100). */
 function settle(pg, k) {
   let cells = TapamoriGrid.place(colsOf(pg), pg.buttons.map(specOf));
   if (!cells) { k.size = null; cells = cellsOf(pg); } // the size it came with does not fit this page
   if (TapamoriGrid.isPinned(pg.buttons.filter((b) => b !== k))) {
-    const c = cells[pg.buttons.indexOf(k)];
+    const i = pg.buttons.indexOf(k), c = cells[i], next = pg.buttons.map(specOf);
+    Object.assign(next[i], { row: c.row, col: c.col });
+    if (!TapamoriGrid.place(colsOf(pg), next)) return;
     k.row = c.row;
     k.col = c.col;
   }
@@ -813,6 +816,7 @@ function settle(pg, k) {
 const FIT_MSG = "That size does not fit here";
 const KIND_MSG = "That change does not fit this page. Make room for the key first.";
 const DRAFT_MSG = "The keys on this page do not fit together yet. Undo the last change, or Discard.";
+const ROWS_MSG = "Keys can only be placed in rows 1 to 100";
 
 /** The cells of the page exactly as the deck will lay them out, or null when the draft is one the server would refuse. */
 const exactCells = (pg) => TapamoriGrid.place(colsOf(pg), pg.buttons.map(specOf));
@@ -837,15 +841,21 @@ function guarded(pg, k, change) {
   return false;
 }
 
-/** Pins every key of the page to the cell it shows now, then puts keys[i] at row/col (and size, unless undefined). */
+/** Pins every key of the page to the cell it shows now, then puts keys[i] at row/col (and size, unless undefined).
+ *  The whole pinned page is checked first: false, and nothing changes, when it would not place (a key past row 100). */
 function relayout(pg, i, row, col, size) {
-  TapamoriGrid.pin(pg.buttons, exactCells(pg)); // never the fallback preview: callers have checked the layout is valid
+  const cells = exactCells(pg), next = pg.buttons.map(specOf); // never the fallback preview: callers have checked the layout is valid
+  TapamoriGrid.pin(next, cells);
+  Object.assign(next[i], { row, col }, size === undefined ? {} : { size });
+  if (!TapamoriGrid.place(colsOf(pg), next)) { showBar(ROWS_MSG, "error"); return false; }
+  TapamoriGrid.pin(pg.buttons, cells);
   const k = pg.buttons[i];
   k.row = row;
   k.col = col;
   if (size !== undefined) k.size = size;
-  if ($("bar-msg").textContent === FIT_MSG) showBar("");
+  if ($("bar-msg").textContent === FIT_MSG || $("bar-msg").textContent === ROWS_MSG) showBar("");
   changed();
+  return true;
 }
 
 /** false when the key cannot sit there: off the page or on another key. Nothing changes then. */
@@ -855,8 +865,7 @@ function moveKey(pg, i, row, col) {
   const c = cells[i];
   if (row === c.row && col === c.col) return true;
   if (!TapamoriGrid.fits(cells, i, row, col, c.w, c.h, colsOf(pg))) return false;
-  relayout(pg, i, row, col);
-  return true;
+  return relayout(pg, i, row, col);
 }
 
 function resizeKey(pg, i, w, h, full) {
@@ -868,8 +877,7 @@ function resizeKey(pg, i, w, h, full) {
     showBar(FIT_MSG, "error");
     return false;
   }
-  relayout(pg, i, c.row, c.col, TapamoriGrid.sizeString(kind, cols, w, h, full));
-  return true;
+  return relayout(pg, i, c.row, c.col, TapamoriGrid.sizeString(kind, cols, w, h, full));
 }
 
 /** Why a page cannot have n columns (a message naming the key), or null. */
@@ -1718,6 +1726,9 @@ function wire() {
     [list[sel.b], list[to]] = [list[to], list[sel.b]];
     sel.b = to;
     changed();
+    // At an end of the page the pressed button turns disabled: keep keyboard focus on the other one.
+    const [pressed, other] = d < 0 ? ["b-earlier", "b-later"] : ["b-later", "b-earlier"];
+    if ($(pressed).disabled) $(other).focus();
   };
   $("b-earlier").onclick = () => reorder(-1);
   $("b-later").onclick = () => reorder(1);

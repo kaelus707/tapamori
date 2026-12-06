@@ -58,8 +58,8 @@ pub enum PlayerCmd {
     Seek(u64),
     Shuffle,
     Repeat,
-    /// The playing app's own mixer volume, 0..=100.
-    AppVolume(u8),
+    /// The playing app's own mixer volume, 0..=100, for the app whose `Media::target` the gesture started on.
+    AppVolume { level: u8, target: u64 },
 }
 
 pub trait MediaControl: Send + Sync {
@@ -73,7 +73,7 @@ const MEDIA_COMMAND_UNAVAILABLE: &str = "Media command worker is unavailable";
 const MEDIA_SESSION_FAILED: &str = "Could not query the media session";
 const MEDIA_COMMAND_FAILED: &str = "Could not run the media command";
 const MEDIA_COMMAND_UNSUPPORTED: &str = "not supported by the player";
-const PLAYER_CHANGED: &str = "the player changed, try again";
+pub const PLAYER_CHANGED: &str = "the player changed, try again";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repeat {
@@ -136,6 +136,8 @@ pub struct Media {
     pub spotify: bool,
     /// The playing app's mixer volume (first matching audio session); None without one.
     pub app_volume: Option<u8>,
+    /// `app_target` of the session's app: a volume gesture names it, so it never moves to another app.
+    pub target: u64,
     /// Bumped on a seek and every 5 s while playing, so the position is pushed then.
     pub anchor: u32,
     /// When `position_ms` was measured; the live message advances it to the moment of sending.
@@ -188,7 +190,7 @@ impl PartialEq for Media {
         fn key(m: &Media) -> impl PartialEq + '_ {
             (
                 (&m.title, &m.artist, &m.album, m.playing, m.duration_ms, m.can_seek),
-                (m.can_prev, m.can_next, m.shuffle, m.repeat, m.cover.as_ref().map(|c| &c.rev), m.spotify, m.anchor, m.app_volume),
+                (m.can_prev, m.can_next, m.shuffle, m.repeat, m.cover.as_ref().map(|c| &c.rev), m.spotify, m.anchor, m.app_volume, m.target),
             )
         }
         key(self) == key(other)
@@ -199,6 +201,12 @@ pub struct SessionInfo {
     pub aumid: String,
     pub status: PlaybackStatus,
     pub current: bool,
+}
+
+/// An opaque id of a media session's app (its AppUserModelId), so the deck never sees the id itself.
+pub fn app_target(aumid: &str) -> u64 {
+    let hash = Sha256::digest(aumid.as_bytes());
+    u64::from_be_bytes(hash[..8].try_into().expect("8 bytes"))
 }
 
 /// Spotify's installer and Store builds.
@@ -620,7 +628,7 @@ pub(crate) fn run_without_media_session(
         PlayerCmd::PlayPause => Action::PlayPause,
         PlayerCmd::Next => Action::Next,
         PlayerCmd::Previous => Action::Previous,
-        PlayerCmd::Seek(_) | PlayerCmd::Shuffle | PlayerCmd::Repeat | PlayerCmd::AppVolume(_) => {
+        PlayerCmd::Seek(_) | PlayerCmd::Shuffle | PlayerCmd::Repeat | PlayerCmd::AppVolume { .. } => {
             return Err(MEDIA_COMMAND_UNSUPPORTED.into());
         }
     };
@@ -628,8 +636,8 @@ pub(crate) fn run_without_media_session(
 }
 
 fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant) -> Result<(), String> {
-    if let PlayerCmd::AppVolume(level) = cmd {
-        return set_app_volume(session, level);
+    if let PlayerCmd::AppVolume { level, target } = cmd {
+        return set_app_volume(session, level, target);
     }
     let failed = |_| MEDIA_COMMAND_FAILED;
     let info = session.GetPlaybackInfo().map_err(failed)?;
@@ -641,7 +649,7 @@ fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant
         PlayerCmd::Seek(_) => controls.IsPlaybackPositionEnabled(),
         PlayerCmd::Shuffle => controls.IsShuffleEnabled(),
         PlayerCmd::Repeat => controls.IsRepeatEnabled(),
-        PlayerCmd::AppVolume(_) => unreachable!("handled before"),
+        PlayerCmd::AppVolume { .. } => unreachable!("handled before"),
     };
     if !enabled.map_err(failed)? {
         return Err(MEDIA_COMMAND_UNSUPPORTED.into());
@@ -678,7 +686,7 @@ fn run_session_command(session: &MediaSession, cmd: PlayerCmd, deadline: Instant
             media_command_time_left(deadline)?;
             session.TryChangeAutoRepeatModeAsync(next)
         }
-        PlayerCmd::AppVolume(_) => unreachable!("handled before"),
+        PlayerCmd::AppVolume { .. } => unreachable!("handled before"),
     }.map_err(failed)?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     match wait_async!(operation, remaining) {
@@ -761,6 +769,7 @@ impl MediaReader {
             cover,
             spotify,
             app_volume: app_sessions(&aumid).first().and_then(|v| unsafe { v.GetMasterVolume() }.ok()).map(volume_percent),
+            target: app_target(&aumid),
             anchor: 0,
             read_at: Some(Instant::now()),
             session: Some(Arc::new(session.clone())),
@@ -943,8 +952,12 @@ fn app_sessions(aumid: &str) -> Vec<ISimpleAudioVolume> {
     found
 }
 
-fn set_app_volume(session: &MediaSession, level: u8) -> Result<(), String> {
+fn set_app_volume(session: &MediaSession, level: u8, target: u64) -> Result<(), String> {
     let aumid = session.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
+    // Another app took the player since the gesture started: leave every mixer volume alone.
+    if app_target(&aumid) != target {
+        return Err(PLAYER_CHANGED.into());
+    }
     let sessions = app_sessions(&aumid);
     if sessions.is_empty() {
         return Err("The player has no audio session to set".into());
@@ -1053,7 +1066,7 @@ pub fn spawn_poller(
                 (live.discord_sound, live.mic_muted)
             };
             next.discord_sound = live_poll(tick, &wants.discord, &wants, last_discord, || discord.muted());
-            next.mic_muted = live_poll(tick, &wants.mic, &wants, last_mic, || mic.mic_muted());
+            next.mic_muted = live_poll(tick, &wants.mic, &wants, last_mic, || crate::mic::muted(&*mic));
             tick = tick.wrapping_add(1);
             // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
             tx.send_if_modified(|current| {
@@ -1172,6 +1185,16 @@ mod tests {
             self.calls[3] += 1;
             self.clock.pop_front().unwrap_or_default()
         }
+    }
+
+    #[test]
+    fn app_target_is_stable_and_per_app() {
+        assert_eq!(app_target("Spotify.exe"), app_target("Spotify.exe"));
+        assert_ne!(app_target("Spotify.exe"), app_target("chrome.exe"));
+        assert_ne!(app_target("Spotify.exe"), app_target(""));
+        let a = Media { target: app_target("Spotify.exe"), ..Default::default() };
+        let b = Media { target: app_target("chrome.exe"), ..Default::default() };
+        assert!(a != b, "a new app is pushed to the deck even with the same track");
     }
 
     #[test]

@@ -19,7 +19,7 @@ Pre-release: v0.13.0-rc.1.
 
 - Free layout: a button can sit on any cell of its page, with empty cells in between, and span several cells. New button fields `row`, `col` and `size` (`"2x2"`, `"full"`, `"fullx2"`). A file without them looks as before. See Layout in the README.
 - Editor: drag a button onto any cell, or move it with Alt+Arrow keys; resize it with the Size menu or the handle at its corner. Moving or resizing pins every button on that page. Alt+PageUp / Alt+PageDown move a button to another page, and **Earlier** / **Later** change its place in the file.
-- `mic_mute` mutes the PC's default microphone for every app and lights up while muted. It is in the editor's Media presets as Mute microphone and works as a macro step.
+- `mic_mute` mutes the PC's default microphones (for apps and for calls) for every app and lights up while muted. It is in the editor's Media presets as Mute microphone and works as a macro step.
 - The Cover player has a volume bar.
 
 ### Changed
@@ -305,7 +305,7 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.12.0-rc.1...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.13.0-rc.1...HEAD
 [0.13.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.13.0-rc.1
 [0.12.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.12.0-rc.1
 [0.11.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.11.0-rc.1
