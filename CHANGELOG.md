@@ -2,7 +2,7 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-Only 0.1.0 is a final release. 0.2.0 to 0.15.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
+Only 0.1.0 is a final release. 0.2.0 to 0.16.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
 
 ## [Unreleased]
 
@@ -10,6 +10,17 @@ Only 0.1.0 is a final release. 0.2.0 to 0.15.0 are published as release candidat
 
 - Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.16.0] - 2026-12-06
+
+Pre-release: v0.16.0-rc.1.
+
+### Changed
+
+- The example `tapamori.toml` written at first start uses line symbols instead of emoji, and its labels are in sentence case ("Show desktop", "Volume up"). An existing `tapamori.toml` is not changed. The README examples use symbols too.
+- Control Center sits on a still graphite field instead of the lila, petrol and berry one, in dark and light.
+- Neon has no glow any more: the lit edge, the shown page and the play button are crisp lines in the accent.
+- Group headings in the action menu are in sentence case, and the heaviest text weight is 600 (key labels, live tiles, the player title, the pairing title).
 
 ## [0.15.0] - 2026-12-06
 
@@ -333,7 +344,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.15.0-rc.1...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.16.0-rc.1...HEAD
+[0.16.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.16.0-rc.1
 [0.15.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.15.0-rc.1
 [0.14.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.14.0-rc.1
 [0.13.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.13.0-rc.1
