@@ -17,17 +17,39 @@ use windows::{
 pub const NOT_PLAYING: &str = "Discord is not playing audio";
 
 pub trait DiscordAudio: Send + Sync {
-    /// Whether the chosen Discord session is muted; `None` without one.
+    /// Whether Discord sound reads as muted (`discord_muted`); `None` without a session.
     fn muted(&self) -> Option<bool>;
-    /// Flips its mute and returns the new state.
+    /// Runs `plan_toggle` and returns the new state.
     fn toggle(&self) -> Result<bool, String>;
 }
 
-/// One Discord audio session: whether it is Active, and when its process started (FILETIME ticks).
+/// One Discord audio session: whether it is Active, when its process started (FILETIME ticks), and its mute.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SessionInfo {
     pub active: bool,
     pub created: u64,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Toggle {
+    /// Mute only the chosen voice session.
+    Mute(usize),
+    /// Unmute every Discord session, so no mute stays stuck on a session that went Inactive.
+    UnmuteAll,
+}
+
+/// An unmuted chosen session gets muted; otherwise any muted session means unmute all; else nothing to toggle.
+pub fn plan_toggle(sessions: &[SessionInfo]) -> Option<Toggle> {
+    match choose_discord_session(sessions) {
+        Some(i) if !sessions[i].muted => Some(Toggle::Mute(i)),
+        _ => sessions.iter().any(|s| s.muted).then_some(Toggle::UnmuteAll),
+    }
+}
+
+/// Lit while a press would unmute, so a mute left on an Inactive session still shows.
+pub fn discord_muted(sessions: &[SessionInfo]) -> Option<bool> {
+    plan_toggle(sessions).map(|t| t == Toggle::UnmuteAll)
 }
 
 /// The only session; among several, the newest Active one; otherwise none.
@@ -54,33 +76,32 @@ pub struct WasapiDiscord;
 
 impl DiscordAudio for WasapiDiscord {
     fn muted(&self) -> Option<bool> {
-        with_com(|| {
-            let volume = chosen().map_err(|e| e.to_string())?;
-            Ok(volume.and_then(|v| unsafe { v.GetMute() }.ok()).map(|m| m.as_bool()))
-        })
-        .ok()
-        .flatten()
+        with_com(|| sessions().map_err(|e| e.to_string()))
+            .ok()
+            .and_then(|found| discord_muted(&infos(&found)))
     }
 
     fn toggle(&self) -> Result<bool, String> {
         with_com(|| {
-            let volume = chosen()
-                .map_err(|e| format!("could not read Discord's audio: {e}"))?
-                .ok_or(NOT_PLAYING)?;
-            let muted = !unsafe { volume.GetMute() }
-                .map_err(|e| format!("could not read Discord's mute: {e}"))?
-                .as_bool();
-            unsafe { volume.SetMute(muted, ptr::null()) }
-                .map_err(|e| format!("could not set Discord's mute: {e}"))?;
-            Ok(muted)
+            let found = sessions().map_err(|e| format!("could not read Discord's audio: {e}"))?;
+            let set = |volume: &ISimpleAudioVolume, muted| {
+                unsafe { volume.SetMute(muted, ptr::null()) }
+                    .map_err(|e| format!("could not set Discord's mute: {e}"))
+            };
+            match plan_toggle(&infos(&found)).ok_or(NOT_PLAYING)? {
+                Toggle::Mute(i) => set(&found[i].1, true).map(|()| true),
+                Toggle::UnmuteAll => found
+                    .iter()
+                    .filter(|(info, _)| info.muted)
+                    .try_for_each(|(_, volume)| set(volume, false))
+                    .map(|()| false),
+            }
         })
     }
 }
 
-fn chosen() -> WindowsResult<Option<ISimpleAudioVolume>> {
-    let mut found = sessions()?;
-    let infos: Vec<_> = found.iter().map(|(info, _)| *info).collect();
-    Ok(choose_discord_session(&infos).map(|i| found.swap_remove(i).1))
+fn infos(found: &[(SessionInfo, ISimpleAudioVolume)]) -> Vec<SessionInfo> {
+    found.iter().map(|(info, _)| *info).collect()
 }
 
 /// Discord's sessions on the default render device; other apps' sessions are skipped unread.
@@ -104,7 +125,11 @@ fn sessions() -> WindowsResult<Vec<(SessionInfo, ISimpleAudioVolume)>> {
         let (Some(created), Ok(volume)) = (process_created(pid), control.cast::<ISimpleAudioVolume>()) else {
             continue;
         };
-        found.push((SessionInfo { active: state == AudioSessionStateActive, created }, volume));
+        let Ok(muted) = (unsafe { volume.GetMute() }) else {
+            continue;
+        };
+        let active = state == AudioSessionStateActive;
+        found.push((SessionInfo { active, created, muted: muted.as_bool() }, volume));
     }
     Ok(found)
 }
@@ -141,7 +166,31 @@ mod tests {
     use super::*;
 
     fn s(active: bool, created: u64) -> SessionInfo {
-        SessionInfo { active, created }
+        SessionInfo { active, created, muted: false }
+    }
+
+    fn m(active: bool, created: u64) -> SessionInfo {
+        SessionInfo { active, created, muted: true }
+    }
+
+    #[test]
+    fn toggle_plan_mutes_the_voice_session_and_unmutes_all() {
+        use Toggle::{Mute, UnmuteAll};
+        assert_eq!(plan_toggle(&[]), None);
+        assert_eq!(plan_toggle(&[s(false, 1), s(false, 2)]), None, "nothing chosen, nothing muted");
+        assert_eq!(plan_toggle(&[s(false, 9), s(true, 1)]), Some(Mute(1)));
+        assert_eq!(plan_toggle(&[s(true, 1)]), Some(Mute(0)));
+        // Unmuting covers every session, including Inactive ones still muted from an earlier call.
+        assert_eq!(plan_toggle(&[m(false, 9), m(true, 1)]), Some(UnmuteAll));
+        // The call ended: several Inactive sessions, one still muted, so the key stays lit and unmutes.
+        assert_eq!(plan_toggle(&[s(false, 3), m(false, 7)]), Some(UnmuteAll));
+        // An unmuted voice session is muted even if an old session stays muted.
+        assert_eq!(plan_toggle(&[m(false, 9), s(true, 1)]), Some(Mute(1)));
+        assert_eq!(discord_muted(&[]), None);
+        assert_eq!(discord_muted(&[s(false, 3), s(false, 7)]), None);
+        assert_eq!(discord_muted(&[s(false, 3), m(false, 7)]), Some(true));
+        assert_eq!(discord_muted(&[m(true, 3)]), Some(true));
+        assert_eq!(discord_muted(&[m(false, 9), s(true, 1)]), Some(false));
     }
 
     #[test]
@@ -176,17 +225,11 @@ mod tests {
     #[test]
     #[ignore]
     fn probe_lists_discord_sessions() {
-        let listed = with_com(|| {
-            let found = sessions().map_err(|e| e.to_string())?;
-            let infos: Vec<_> = found.iter().map(|(info, _)| *info).collect();
-            let muted: Vec<_> = found.iter().map(|(_, v)| unsafe { v.GetMute() }.ok().map(|m| m.as_bool())).collect();
-            Ok((infos, muted))
-        })
-        .unwrap();
-        println!("Discord sessions: {}", listed.0.len());
-        for (i, (info, muted)) in listed.0.iter().zip(&listed.1).enumerate() {
-            println!("  {i}: active={} created={} muted={muted:?}", info.active, info.created);
+        let listed = with_com(|| sessions().map(|found| infos(&found)).map_err(|e| e.to_string())).unwrap();
+        println!("Discord sessions: {}", listed.len());
+        for (i, info) in listed.iter().enumerate() {
+            println!("  {i}: {info:?}");
         }
-        println!("chosen: {:?}", choose_discord_session(&listed.0));
+        println!("chosen: {:?}, plan: {:?}", choose_discord_session(&listed), plan_toggle(&listed));
     }
 }

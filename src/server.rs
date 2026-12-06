@@ -754,6 +754,7 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
     let Some(id) = st.pairing.lock().unwrap().connected(&token, pairing::unix_now()) else {
         return not_paired(socket).await;
     };
+    st.wants.decks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _online = Online { st: st.clone(), token: token.clone(), id };
     // Before the first check in the loop, so an unpair right after auth still wakes it.
     let mut paired = st.pairing.lock().unwrap().subscribe();
@@ -819,6 +820,7 @@ struct Online {
 
 impl Drop for Online {
     fn drop(&mut self) {
+        self.st.wants.decks.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut p) = self.st.pairing.lock() {
             p.disconnected(&self.token, self.id, pairing::unix_now());
         }
@@ -5090,5 +5092,6 @@ mod tests {
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
         assert_eq!(live_json(next_msg(&mut ws).await).get("discord_sound"), Some(&Value::Null), "no session reads null");
+        assert_eq!(f.state.wants.decks.load(Relaxed), 1, "the poller reads Discord only while a deck is connected");
     }
 }

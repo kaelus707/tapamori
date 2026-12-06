@@ -1172,6 +1172,9 @@ fn parse_button(
                 | Action::NowPlaying
                 | Action::Player { .. }
                 | Action::Stat { .. }
+                | Action::DiscordMute { .. }
+                | Action::DiscordDeafen { .. }
+                | Action::DiscordSound
         ))
     {
         return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
@@ -2542,6 +2545,18 @@ action = \"adguard_protection\"
         assert!(e.starts_with("line 4: ") && e.contains("banana"), "{e}");
         let e = parse("[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='discord_deafen', keys='nope'}]\n").unwrap_err();
         assert!(e.starts_with("line 4: step 1: ") && e.contains("nope"), "{e}");
+    }
+
+    #[test]
+    fn discord_actions_reject_repeat() {
+        for name in ["discord_mute", "discord_deafen", "discord_sound"] {
+            let e = parse(&format!("[[button]]
+label='x'
+action='{name}'
+repeat=false
+")).unwrap_err();
+            assert_eq!(e, format!("line 1: `{name}` does not take `repeat`"));
+        }
     }
 
     #[test]

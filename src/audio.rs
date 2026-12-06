@@ -5,7 +5,7 @@ use std::{
     mem::size_of,
     process, ptr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
         Arc,
     },
@@ -282,6 +282,20 @@ pub struct Wants {
     pub ram: AtomicBool,
     pub clock: AtomicBool,
     pub discord: AtomicBool,
+    /// Open live sockets; Discord is only read while one is connected.
+    pub decks: AtomicUsize,
+}
+
+/// Discord's state about once a second (every 4th tick) while the deck has the key and a deck is connected;
+/// in between the last published value, so a press's fresh state is kept; otherwise `None`.
+fn discord_poll(tick: u64, wants: &Wants, last: Option<bool>, read: impl FnOnce() -> Option<bool>) -> Option<bool> {
+    if !wants.discord.load(Ordering::Relaxed) || wants.decks.load(Ordering::Relaxed) == 0 {
+        None
+    } else if tick % 4 == 0 {
+        read()
+    } else {
+        last
+    }
 }
 
 impl Wants {
@@ -926,6 +940,7 @@ pub fn spawn_poller(
             media: spawn_media_worker(wants.clone()),
         };
         let mut extras = Extras::default();
+        let mut tick = 0u64;
         while !tx.is_closed() {
             let mut next = if apartment.is_ok() {
                 read_live_state_in_apartment(&mut playback_manager)
@@ -935,9 +950,9 @@ pub fn spawn_poller(
             next.foreground = foreground_exe();
             // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
-            if wants.discord.load(Ordering::Relaxed) {
-                next.discord_sound = discord.muted();
-            }
+            let last = tx.borrow().discord_sound;
+            next.discord_sound = discord_poll(tick, &wants, last, || discord.muted());
+            tick = tick.wrapping_add(1);
             // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
             tx.send_if_modified(|current| {
                 let changed = *current != next;
@@ -1055,6 +1070,27 @@ mod tests {
             self.calls[3] += 1;
             self.clock.pop_front().unwrap_or_default()
         }
+    }
+
+    #[test]
+    fn discord_is_read_once_a_second_only_while_wanted_and_watched() {
+        let wants = Wants::default();
+        let reads = std::cell::Cell::new(0);
+        let read = |v| {
+            reads.set(reads.get() + 1);
+            v
+        };
+        assert_eq!(discord_poll(0, &wants, Some(true), || read(Some(true))), None);
+        wants.discord.store(true, Ordering::Relaxed);
+        assert_eq!(discord_poll(0, &wants, Some(true), || read(Some(true))), None, "no deck connected");
+        assert_eq!(reads.get(), 0);
+        wants.decks.store(1, Ordering::Relaxed);
+        assert_eq!(discord_poll(0, &wants, None, || read(Some(false))), Some(false));
+        for tick in 1..4 {
+            assert_eq!(discord_poll(tick, &wants, Some(true), || read(None)), Some(true), "keeps a press's value");
+        }
+        assert_eq!(discord_poll(4, &wants, Some(true), || read(None)), None);
+        assert_eq!(reads.get(), 2);
     }
 
     fn cpu_times(idle: u64, kernel: u64, user: u64) -> CpuTimes {

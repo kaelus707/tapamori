@@ -19,7 +19,7 @@ const ACTIONS = {
 // Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
 const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+M", discord_deafen: "Ctrl+Shift+D" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "text", "url", "multi", "now_playing", "stat", "player"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
