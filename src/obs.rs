@@ -457,8 +457,8 @@ fn refusal(d: &Value, comment: &str, secrets: &[String]) -> ObsError {
     let kind = d["requestType"].as_str().unwrap_or_default();
     match d["requestStatus"]["code"].as_i64() {
         Some(600) => ObsError::Unavailable("OBS has no scene or source with that name"),
-        Some(504) if kind.contains("VirtualCam") => ObsError::Unavailable("OBS virtual camera is not available"),
-        Some(504) if kind.contains("ReplayBuffer") => ObsError::Unavailable("Turn on the replay buffer in OBS settings"),
+        Some(504 | 604) if kind.contains("VirtualCam") => ObsError::Unavailable("OBS virtual camera is not available"),
+        Some(504 | 604) if kind.contains("ReplayBuffer") => ObsError::Unavailable("Turn on the replay buffer in OBS settings"),
         _ => ObsError::Failed(redact(comment, secrets).to_owned()),
     }
 }
@@ -1992,6 +1992,9 @@ mod tests {
             let (fake, obs) = connected().await;
             for (command, request, code, expected) in [
                 (ObsCommand::ToggleVirtualCam, "ToggleVirtualCam", 504, ObsError::Unavailable("OBS virtual camera is not available")),
+                // Real OBS 33 answers 604 when the output does not exist.
+                (ObsCommand::ToggleVirtualCam, "ToggleVirtualCam", 604, ObsError::Unavailable("OBS virtual camera is not available")),
+                (ObsCommand::ToggleReplay, "ToggleReplayBuffer", 604, ObsError::Unavailable("Turn on the replay buffer in OBS settings")),
                 (ObsCommand::ToggleReplay, "ToggleReplayBuffer", 504, ObsError::Unavailable("Turn on the replay buffer in OBS settings")),
                 (ObsCommand::SaveReplay, "SaveReplayBuffer", 504, ObsError::Unavailable("Turn on the replay buffer in OBS settings")),
                 (ObsCommand::ToggleStream, "ToggleStream", 504, ObsError::Failed("secret scene".into())),
