@@ -60,3 +60,26 @@ test('the system-mode light copy equals the data-mode="light" rules', () => {
     assert.ok(src.includes(copy), `${file}: the @media (prefers-color-scheme: light) copy after "light rules end" differs`);
   }
 });
+
+// index.html sets design, mode and the iOS status bar before the first paint from what app.js stored.
+test('the early head script picks the status bar from the stored mode, or the OS under system', () => {
+  const html = read('index.html');
+  const code = between(html, '<script>\n', '</script>').slice('<script>\n'.length, -'</script>'.length);
+  for (const key of ["'tapamori.theme'", "'tapamori.mode'"]) assert.ok(read('app.js').includes(key + ';'), key);
+  const run = (stored, osLight) => {
+    const attrs = {}, bar = { content: 'black-translucent', setAttribute(k, v) { this.content = v; } };
+    const document = { documentElement: { setAttribute: (k, v) => { attrs[k] = v; } }, querySelector: () => bar };
+    const localStorage = { getItem: (k) => stored[k] ?? null };
+    const window = { matchMedia: () => ({ matches: osLight }) };
+    new Function('document', 'localStorage', 'window', code)(document, localStorage, window);
+    return [attrs['data-mode'] || 'none', bar.content];
+  };
+  assert.deepEqual(run({ 'tapamori.mode': 'light' }, false), ['light', 'default']);
+  assert.deepEqual(run({ 'tapamori.mode': 'dark' }, true), ['dark', 'black-translucent']);
+  assert.deepEqual(run({ 'tapamori.mode': 'system' }, true), ['none', 'default']);
+  assert.deepEqual(run({}, false), ['none', 'black-translucent']);
+  const blocked = { getItem() { throw new Error('blocked'); } };
+  assert.deepEqual((() => { const bar = { content: 'black-translucent', setAttribute(k, v) { this.content = v; } };
+    new Function('document', 'localStorage', 'window', code)({ documentElement: { setAttribute() {} }, querySelector: () => bar }, blocked, { matchMedia: () => ({ matches: true }) });
+    return bar.content; })(), 'default');
+});
