@@ -76,7 +76,7 @@ let linkOf = new WeakMap();
 let freshLabel = new WeakSet();
 // The key the form shows and the preset chosen for it when it was opened or picked in the menu.
 // Matching only then, not per keystroke, keeps "Own …" open while its field is being typed into.
-let formOf = null, formPreset = null;
+let formOf = null, formPreset = null, formOwn = false; // formOwn: "Own …" chosen, so a matching preset must not show
 let obsFor = null; // [key, action] whose OBS names the form asked for, so typing does not ask again
 // An integration section switched off in the dialog, so switching it back on restores it.
 let stash = {};
@@ -995,7 +995,7 @@ function renderForm() {
   const k = button();
   $("form").hidden = !k;
   $("form-empty").hidden = !!k || !cfg;
-  if (k !== formOf) { formOf = k; formPreset = k && TapamoriPresets.match(k); }
+  if (k !== formOf) { formOf = k; formPreset = k && TapamoriPresets.match(k); formOwn = false; }
   if (!k) return;
   setVal($("f-label"), k.label);
   setVal($("f-icon"), k.icon || "");
@@ -1019,7 +1019,7 @@ function renderForm() {
   setVal($("f-color"), k.color ? fullHex(k.color.toLowerCase()) : fullHex(getComputedStyle(document.documentElement).getPropertyValue("--accent-default").trim().toLowerCase()));
   // A matching preset shows by name; the stored keys or target are never rewritten by the match.
   const preset = formPreset;
-  const tile = tileByKey(preset || "action:" + k.action);
+  const tile = tileByKey(curKey(k));
   const actBtn = $("f-action"), actOld = actBtn.querySelector("svg");
   if (actOld) actOld.remove();
   if (tile) actBtn.prepend(symEl(tile.symbol));
@@ -1342,16 +1342,20 @@ async function openPicker() {
   });
 }
 
+/** The tile of the current action: the matched preset, else the plain action (always, after "Own …"). */
+const curKey = (k) => formOwn ? "action:" + k.action : formPreset || TapamoriPresets.currentKey(k);
 const tileByKey = (key) => TapamoriPresets.tiles().flatMap((g) => g.tiles).find((t) => t.key === key);
 
 /** Choosing a tile in the action menu: a preset, or a plain action. */
 async function chooseAction(tile) {
   const k = button(), next = tile.preset ? "preset:" + tile.preset : tile.action;
+  if (tile.key === curKey(k)) return; // already current: re-applying would reset what was edited
   const n = k.steps ? k.steps.length : 0;
   if (k.action === "multi" && n && next !== "multi" && !(await ask("Remove " + n + (n === 1 ? " step?" : " steps?"), "Remove"))) return;
   // "Own …" for the action the preset already uses: show the fields, keep them.
   if (next === k.action) {
     formPreset = null;
+    formOwn = true;
     changed();
     return;
   }
@@ -1362,6 +1366,7 @@ async function chooseAction(tile) {
       TapamoriPresets.apply(k, next.slice(7), formPreset);
     })) return;
     formPreset = next.slice(7);
+    formOwn = false;
     changed();
     return;
   }
@@ -1370,6 +1375,7 @@ async function chooseAction(tile) {
     Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
   })) return;
   formPreset = null;
+  formOwn = false;
   changed();
 }
 
@@ -1383,7 +1389,7 @@ function openActionMenu() {
 }
 
 function renderActionMenu(k) {
-  const body = $("am-body"), cur = formPreset || "action:" + k.action;
+  const body = $("am-body"), cur = curKey(k);
   const groups = TapamoriPresets.filterTiles(TapamoriPresets.tiles(), $("am-q").value);
   body.textContent = "";
   $("am-empty").hidden = groups.length > 0;
@@ -1428,7 +1434,7 @@ function wireActionMenu() {
   const goto = (t) => { tiles().forEach((x) => { x.tabIndex = -1; }); t.tabIndex = 0; t.focus(); };
   q.addEventListener("keydown", (e) => {
     const all = tiles();
-    if (e.key === "Enter" && all.length) { e.preventDefault(); all[0].click(); }
+    if (e.key === "Enter" && q.value.trim() && all.length) { e.preventDefault(); all[0].click(); }
     if (e.key === "ArrowDown" && all.length) { e.preventDefault(); goto(body.querySelector('[tabindex="0"]') || all[0]); }
   });
   body.addEventListener("keydown", (e) => {

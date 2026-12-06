@@ -212,9 +212,10 @@ test('filter_tiles_empty_query_and_no_hit', () => {
   const g = tiles();
   assert.deepEqual(filterTiles(g, ''), g);
   assert.deepEqual(filterTiles(g, 'zzzz'), []);
-  const obs = filterTiles(g, ' OBS ').flatMap(x => x.tiles);
-  assert.ok(obs.length > 0);
-  for (const t of obs) assert.ok(t.name.toLowerCase().includes('obs'), t.name);
+  assert.deepEqual(filterTiles(g, ' OBS '), [g.find(x => x.name === 'OBS')]);
+  assert.deepEqual(filterTiles(g, 'discord'), [g.find(x => x.name === 'Discord')]);
+  const lock = filterTiles(g, 'lock').flatMap(x => x.tiles);
+  assert.ok(lock.some(t => t.key === 'lock-pc'));
 });
 
 test('current_key_prefers_preset', () => {

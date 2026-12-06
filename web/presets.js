@@ -160,7 +160,8 @@ var TapamoriPresets = (function () {
     var q = String(query || '').trim().toLowerCase();
     if (!q) return groups;
     return groups.map(function (g) {
-      return { name: g.name, tiles: g.tiles.filter(function (t) { return t.name.toLowerCase().indexOf(q) !== -1; }) };
+      var group = g.name.toLowerCase().indexOf(q) !== -1; // the group's label finds all its tiles
+      return { name: g.name, tiles: g.tiles.filter(function (t) { return group || t.name.toLowerCase().indexOf(q) !== -1; }) };
     }).filter(function (g) { return g.tiles.length; });
   }
 
