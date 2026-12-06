@@ -12,11 +12,11 @@ const ACTIONS = {
   page: ["page"],
   text: ["text"], url: ["target"], multi: ["steps"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
-  obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [], adguard_protection: [],
+  obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [],
   now_playing: [], stat: ["stat"], player: [],
 };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection", "text", "url", "multi", "now_playing", "stat", "player"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "text", "url", "multi", "now_playing", "stat", "player"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
@@ -26,13 +26,13 @@ const TARGET_FIELD = {
 };
 // Steps have no presets, so "Own …" would read oddly there.
 const STEP_NAMES = { launch: "Launch a program, file or URL", hotkey: "Hotkey" };
-const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "adguard_protection"];
+const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute"];
 // ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
-const catOf = (a) => CAT[a] || (a.startsWith("obs_") || a === "adguard_protection" ? "plugin" : "system");
+const catOf = (a) => CAT[a] || (a.startsWith("obs_") ? "plugin" : "system");
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
 // Counts like the server: characters, with CRLF as one.
@@ -233,7 +233,6 @@ function actionProblem(k, c, names) {
   if (a === "hotkey" && !k.keys) return "Hotkey needs keys, for example ctrl+shift+m.";
   if (a === "page" && !(k.target && names.some((n) => sameName(n, k.target)))) return "Choose the page this button opens.";
   if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first.";
-  if (a === "adguard_protection" && !c.adguard) return "Set up AdGuard Home under Integrations first.";
   if (a === "obs_scene" && !k.target) return "Enter a scene name.";
   if (a === "obs_mute" && !k.target) return "Enter an audio source name.";
   if (a === "text") {
@@ -273,7 +272,6 @@ function stepsProblem(k, c, names) {
 function check(c) {
   // URL findings open the Integrations dialog instead of choosing a key.
   if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://.", dialog: true };
-  if (c.adguard && !(c.adguard.url || "").startsWith("http://")) return { p: -1, b: -1, msg: "AdGuard URL must start with http://.", dialog: true };
   const names = [];
   for (let p = 0; p < c.pages.length; p++) {
     const pg = c.pages[p];
@@ -387,7 +385,7 @@ function settleSecrets(sent) {
   renderIntegrations();
 }
 
-const SECTIONS = [["obs", "obs"], ["adguard", "ag"]];
+const SECTIONS = [["obs", "obs"]];
 
 function renderIntegrations() {
   if (!cfg) return;
@@ -397,7 +395,6 @@ function renderIntegrations() {
     $(id + "-fields").hidden = !s;
     if (!s) continue;
     setVal($(id + "-url"), s.url || "");
-    if (key === "adguard") setVal($("ag-user"), s.username || "");
     const pw = $(id + "-pw");
     if (s.password == null && document.activeElement !== pw) pw.value = "";
     pw.placeholder = s.password_set ? "unchanged" : "";
@@ -412,13 +409,12 @@ function openIntegrations(msg) {
   renderIntegrations();
   const dlg = $("integrations");
   if (!dlg.open) dlg.showModal();
-  if (msg) $(msg.startsWith("OBS") ? "obs-url" : "ag-url").focus();
+  if (msg) $("obs-url").focus();
 }
 
 function wireIntegrations() {
   const fresh = {
     obs: () => ({ url: null, password: null, password_set: false, clear_password: false }),
-    adguard: () => ({ url: "", username: null, password: null, password_set: false, clear_password: false }),
   };
   $("integrations-open").onclick = () => openIntegrations("");
   $("int-close").onclick = () => $("integrations").close();
@@ -428,9 +424,9 @@ function wireIntegrations() {
       else { stash[key] = cfg[key]; cfg[key] = null; }
       changed();
     });
-    // The OBS url may be absent (default); the AdGuard url is required, so it stays a string.
+    // The OBS url may be absent (default).
     $(id + "-url").addEventListener("input", (e) => {
-      cfg[key].url = key === "obs" ? e.target.value || null : e.target.value;
+      cfg[key].url = e.target.value || null;
       $("int-msg").textContent = ""; // the URL finding is being fixed
       changed();
     });
@@ -446,10 +442,6 @@ function wireIntegrations() {
       changed();
     });
   }
-  $("ag-user").addEventListener("input", (e) => {
-    cfg.adguard.username = e.target.value || null;
-    changed();
-  });
 }
 
 /** Devices. Pure text helpers, checked from the console. */

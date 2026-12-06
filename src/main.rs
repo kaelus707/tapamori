@@ -4,7 +4,6 @@
 mod log;
 mod acl;
 mod actions;
-mod adguard;
 mod audio;
 mod autostart;
 mod config;
@@ -158,9 +157,9 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
     let wants = Arc::new(audio::Wants::default());
     audio::spawn_poller(live_tx.clone(), wants.clone());
     // Scoped: the guard borrows the runtime, which `shutdown_background` consumes at the end.
-    let (obs, adguard) = {
+    let obs = {
         let _rt = runtime.enter();
-        (obs::spawn(), adguard::spawn())
+        obs::spawn()
     };
     let state = Arc::new(AppState {
         config_path,
@@ -175,7 +174,6 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         editor_secret: editor_secret(),
         images_dir: dir.join("images"),
         obs,
-        adguard,
         macro_lock: Default::default(),
         wants,
     });

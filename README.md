@@ -168,12 +168,11 @@ You can also add `theme = "ipad"` at the top level of `tapamori.toml`, before an
 | `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
 | `obs_record`, `obs_stream` | Toggle recording or streaming in OBS. | | no |
 | `obs_mute` | Mute or unmute an OBS audio source. | `target` (source name, required) | no |
-| `adguard_protection` | Toggle AdGuard Home protection. | | no |
 | `now_playing` | Show the current media title. See Live tiles. | | no |
 | `player` | A full-width media player for Spotify or any player on the PC. See Media player. | `layout` (`compact` or `cover`, optional) | no |
 | `stat` | Show CPU, RAM or the clock. See Live tiles. | `stat` (`cpu`, `ram` or `clock`, required) | no |
 
-The OBS and AdGuard actions each need their `[obs]` or `[adguard]` section. See Integrations.
+The OBS actions need an `[obs]` section. See Integrations.
 
 ### Text, links and macros
 
@@ -225,14 +224,14 @@ text = "We are live!\n"
 **`multi`**
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
-- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS and AdGuard actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
+- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
 Notes:
 - Text, like hotkeys, does not reach windows that run as administrator.
 - Some games and remote-desktop windows ignore Unicode input, so typed text may not arrive there.
-- Only one macro runs at a time. A second press, from any device, is rejected with "A macro is still running". On the iPad, while a macro press is still waiting or running, every macro key ignores taps, and the pressed key shows a dashed edge. If `[obs]` or `[adguard]` change while a macro runs, its next OBS or AdGuard step stops it with "The configuration changed; the macro stopped".
+- Only one macro runs at a time. A second press, from any device, is rejected with "A macro is still running". On the iPad, while a macro press is still waiting or running, every macro key ignores taps, and the pressed key shows a dashed edge. If `[obs]` changes while a macro runs, its next OBS step stops it with "The configuration changed; the macro stopped".
 - A macro has 20 seconds in total. Each step runs within the time that is left. A step still running at 20 seconds is cut off, and the macro ends with "The macro took too long" and frees the lock. A blocking step, such as a slow program launch, may still finish in the background afterwards.
 - Closing or reloading the iPad page does not stop a running macro.
 
@@ -303,16 +302,13 @@ target = "Main"
 
 ## Integrations
 
-Tapamori can control OBS and AdGuard Home. Both sections are optional; without one, its integration does not run.
+Tapamori can control OBS Studio. The `[obs]` section is optional; without it, the integration does not run.
+
+AdGuard Home support was removed in 0.12. An old `[adguard]` section is ignored and dropped the next time the editor saves, and a button with `action = "adguard_protection"` is an error until you remove it.
 
 ```toml
 [obs]
 url = "ws://127.0.0.1:4455"
-password = "..."
-
-[adguard]
-url = "http://192.168.1.2:3000"
-username = "admin"
 password = "..."
 
 [[page]]
@@ -327,19 +323,13 @@ target = "Game"
 label = "Mic"
 action = "obs_mute"
 target = "Mic/Aux"
-
-[[page.button]]
-label = "Ad block"
-action = "adguard_protection"
 ```
 
 **OBS** (version 28 or newer): in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
 
-**AdGuard Home**: set `url`, `username` and `password`. Only `http://` is supported; a path such as `http://host/adguard` works, a query or `#` does not. The password is stored in plain text in `tapamori.toml`. See Security before you use AdGuard Home on another machine.
+Buttons light up for the active scene, for recording, streaming or mute while on. When OBS cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
 
-Buttons light up for the active scene, for recording, streaming or mute while on, and for AdGuard protection while on. When OBS or AdGuard cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
-
-Changes to these sections apply without restarting Tapamori. In the editor, open **Integrations** to set them. Stored passwords are never shown: the password fields stay empty, and leaving one empty keeps the old password.
+Changes to this section apply without restarting Tapamori. In the editor, open **Integrations** to set it. The stored password is never shown: the field stays empty, and leaving it empty keeps the old password.
 
 ## Live tiles
 
@@ -434,7 +424,6 @@ The check is one HTTPS request to `api.github.com`. Release candidates are not o
 ## Security
 
 - **Use a trusted network only.** The iPad talks to the PC over plain HTTP on your LAN. Anyone who can watch that traffic can take the pairing code or a device key and control the PC. Use Tapamori only on a network you trust, such as your home network.
-- **AdGuard Home credentials.** The status poll sends `username` and `password` with every request (HTTP Basic auth), and Tapamori supports only `http://` for AdGuard Home. Use them only with AdGuard Home on the same PC (`http://127.0.0.1:...`); over the network, anyone who can watch the traffic can read them.
 - **Keep Tapamori in your own folder.** Put the EXE in a folder that only you can write, for example under your user profile. Anyone who can write the folder can replace the EXE. From v0.9, Tapamori limits its data files (`tapamori.toml` and its backups, `tapamori-state.json`, `tapamori.log` and `tapamori.log.old`) to your account, SYSTEM and Administrators. It sets this when it writes a file and again at each start. The `images\` folder is not restricted. If a text editor saves `tapamori.toml` as a new file, the file takes the folder's permissions until Tapamori next starts. If other Windows users could read your Tapamori folder before v0.9, choose **New pairing code…** once after updating: it replaces device keys someone could have read, and you then pair your iPad again.
 - **Pairing lockout.** Wrong codes lock the device address they come from, and a device that keeps guessing only makes its own lock longer. Wrong codes from two or more addresses together, at most 5 counted per address, pause pairing for everyone and change the pairing code. So one device alone cannot lock you out; several working together can pause new pairings for a while. See Pairing.
 - **Live connections.** The deck's live connection accepts only Tapamori's own page: a request from another web page is refused. Each address may have at most 4 live connections that have not proven their pairing yet, and all addresses together 64.
@@ -449,9 +438,9 @@ The iPad gets what the deck shows: labels, icons, colors, images and page names.
 
 With a `now_playing` or `player` button, every paired device sees the title, artist, album and cover of whatever plays on the PC. Titles never appear in the log or in the deck data, and without such a button they are not read at all.
 
-OBS and AdGuard passwords never leave the PC, and the editor never shows them.
+The OBS password never leaves the PC, and the editor never shows it.
 
-Apart from the OBS and AdGuard addresses you set yourself, Tapamori's only outbound connection is the update request to `api.github.com`, and it is made only when you choose **Check for updates…**. GitHub sees your IP address and the Tapamori version, as with any web request. While that check runs, Windows automatic proxy detection (WPAD) may look up a proxy on your local network, as it does for other Windows programs.
+Apart from the OBS address you set yourself, Tapamori's only outbound connection is the update request to `api.github.com`, and it is made only when you choose **Check for updates…**. GitHub sees your IP address and the Tapamori version, as with any web request. While that check runs, Windows automatic proxy detection (WPAD) may look up a proxy on your local network, as it does for other Windows programs.
 
 `tapamori.toml` holds no pairing secrets, but its `target`, `args` and `text` values may contain private paths or URLs, so check it before sharing. `tapamori-state.json` holds the pairing code and device keys. Never share it.
 
@@ -462,7 +451,7 @@ What has been checked, in Chrome on a PC:
 - Lighthouse accessibility scores 100 on the pairing screen, the deck, the connect page and the editor.
 - Text has a contrast of at least 4.5:1, and states and focus rings at least 3:1, measured from the colors.
 - Every key, page tab and editor control is at least 44 px tall.
-- A state is never shown by color alone: mute, OBS and AdGuard keys have a dot, toggles report pressed or not to screen readers, offline keys say "offline" in their name, and errors come with a message.
+- A state is never shown by color alone: mute and OBS keys have a dot, toggles report pressed or not to screen readers, offline keys say "offline" in their name, and errors come with a message.
 - Tiles are read as images with their value, for example "CPU 14 percent". Messages are announced politely; live values are not announced on every change.
 - With "Reduce motion" turned on, the deck and editor show no animations. Without it, no animation is longer than 180 ms.
 - The editor works with the keyboard alone, including the step list and the Devices dialog, with a visible focus ring. At 200 % zoom its columns stack, so nothing is cut off.

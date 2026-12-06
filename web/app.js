@@ -68,7 +68,7 @@ var livePending = null; // a live page this deck does not have yet (another clie
 var livePage;         // last live `page` of this socket; undefined until its first message
 var swipe = null;     // the one swipe candidate: { pointerId, x0, y0 }
 var imageWait = {};  // key image path -> { ms, until }: backoff after a failed fetch, cleared by a success
-var INTEGRATION_KINDS = ['obs_scene', 'obs_record', 'obs_stream', 'obs_mute', 'adguard_protection'];
+var INTEGRATION_KINDS = ['obs_scene', 'obs_record', 'obs_stream', 'obs_mute'];
 var images = {};      // key image path (name?v=version) -> { src: blob URL | null, p: Promise }
 
 function show(view) {
@@ -199,8 +199,7 @@ function setLive(s) {
     page: typeof s.page === 'string' ? s.page : null,
     obs: liveObs(s.obs),
     media: liveMedia(s.media),
-    stats: liveStats(s.stats),
-    adguard: s.adguard !== null && typeof s.adguard === 'object' ? { protection: bool(s.adguard.protection) } : null
+    stats: liveStats(s.stats)
   };
   // Fresh live news: a slider that is no longer being set may show it again.
   Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
@@ -249,7 +248,6 @@ function liveObs(o) {
 
 // true / false = lit or not, null = integration offline (absent, unreachable, or unknown).
 function integrationOn(kind, target, s) {
-  if (kind === 'adguard_protection') return s.adguard ? s.adguard.protection : null;
   if (!s.obs) return null;
   if (kind === 'obs_scene') return s.obs.scene === target;
   if (kind === 'obs_record') return s.obs.recording;

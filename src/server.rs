@@ -1,5 +1,4 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
-use crate::adguard::{self, AdguardError};
 use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIMED_OUT, MEDIA_COMMAND_TIMEOUT};
 use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
@@ -49,24 +48,19 @@ pub struct AppState {
     pub editor_secret: String,
     pub images_dir: PathBuf,
     pub obs: obs::ObsHandle,
-    pub adguard: adguard::AdguardHandle,
     /// Held while a macro runs; a second macro press gets 429 instead of waiting.
     pub macro_lock: Arc<tokio::sync::Mutex<()>>,
     /// What the poller reads; set from the deck so nothing is queried for tiles that are not shown.
     pub wants: Arc<crate::audio::Wants>,
 }
 
-/// Hands the deck's `[obs]` and `[adguard]` to the handles; equal settings keep the connection,
+/// Hands the deck's `[obs]` to its handle; equal settings keep the connection,
 /// so a password change reconnects even though the deck `rev` ignores it.
 pub fn sync_integrations(st: &AppState, deck: &Deck) {
     st.obs.configure(deck.obs.as_ref().map(|o| obs::ObsSettings {
         url: o.url.clone(),
         password: o.password.clone(),
         inputs: deck.obs_inputs(),
-    }));
-    st.adguard.configure(deck.adguard.as_ref().map(|a| adguard::AdguardSettings {
-        base: a.url.clone(),
-        auth: adguard::auth_header(a.username.as_deref(), a.password.as_deref()),
     }));
     let kinds = deck.stat_kinds();
     st.wants.set(
@@ -237,7 +231,7 @@ fn category(a: &Action) -> &'static str {
         Action::Hotkey { .. } | Action::Text { .. } | Action::Multi { .. } => "key",
         Action::Lock | Action::Page { .. } => "system",
         Action::Stat { .. } => "tile",
-        Action::ObsScene { .. } | Action::ObsRecord | Action::ObsStream | Action::ObsMute { .. } | Action::AdguardProtection => "plugin",
+        Action::ObsScene { .. } | Action::ObsRecord | Action::ObsStream | Action::ObsMute { .. } => "plugin",
     }
 }
 
@@ -287,7 +281,6 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::ObsRecord => Some("obs_record"),
                         Action::ObsStream => Some("obs_stream"),
                         Action::ObsMute { .. } => Some("obs_mute"),
-                        Action::AdguardProtection => Some("adguard_protection"),
                         Action::Multi { .. } => Some("multi"),
                         Action::NowPlaying => Some("now_playing"),
                         Action::Player { .. } => Some("player"),
@@ -375,7 +368,7 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             return err(StatusCode::BAD_REQUEST, "Display tiles do nothing");
         }
         // The handles follow the deck under this lock, so they hold the settings this rev approved.
-        (button.label.clone(), button.action.clone(), (st.obs.settings(), st.adguard.settings()))
+        (button.label.clone(), button.action.clone(), st.obs.settings())
     };
     let action = match (action, req.cmd.as_deref()) {
         (Action::Player { .. }, Some("volume")) => Action::Volume { level: None },
@@ -506,15 +499,15 @@ async fn run_player_command(st: &AppState, cmd: PlayerCmd) -> Result<(), Failure
 fn is_integration(action: &Action) -> bool {
     matches!(
         action,
-        Action::ObsScene { .. } | Action::ObsRecord | Action::ObsStream | Action::ObsMute { .. } | Action::AdguardProtection
+        Action::ObsScene { .. } | Action::ObsRecord | Action::ObsStream | Action::ObsMute { .. }
     )
 }
 
-/// The OBS and AdGuard settings a press was accepted against.
-type Integrations = (Option<obs::ObsSettings>, Option<adguard::AdguardSettings>);
+/// The OBS settings a press was accepted against.
+type Integrations = Option<obs::ObsSettings>;
 
-/// Runs one action: OBS and AdGuard through their handles, everything else on the runner.
-/// With `approved`, a handle whose settings changed since the press stops with 409.
+/// Runs one action: OBS through its handle, everything else on the runner.
+/// With `approved`, the handle, if its settings changed since the press stops with 409.
 async fn run_action(st: &AppState, action: Action, approved: Option<&Integrations>) -> Result<(), Failure> {
     if is_integration(&action) {
         return run_integration(st, action, approved).await;
@@ -528,19 +521,8 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
 
 const CONFIG_CHANGED: &str = "The configuration changed; the macro stopped";
 
-/// OBS and AdGuard actions; each handle bounds its own wait, so nothing here adds a timeout.
+/// OBS actions; the handle bounds its own wait, so nothing here adds a timeout.
 async fn run_integration(st: &AppState, action: Action, approved: Option<&Integrations>) -> Result<(), Failure> {
-    if let Action::AdguardProtection = action {
-        return match st.adguard.toggle(approved.and_then(|a| a.1.as_ref())).await {
-            Ok(_) => Ok(()),
-            // The reply is fixed; the log gets AdGuard's own error text, which never carries a header or a URL.
-            Err(AdguardError::Unreachable(e)) => {
-                Err(Failure { status: StatusCode::SERVICE_UNAVAILABLE, reply: "AdGuard Home is not reachable".into(), log: e })
-            }
-            Err(AdguardError::Timeout) => Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "AdGuard Home did not answer in time")),
-            Err(AdguardError::Changed) => Err(Failure::new(StatusCode::CONFLICT, CONFIG_CHANGED)),
-        };
-    }
     let cmd = match action {
         Action::ObsScene { scene } => ObsCommand::SetScene(scene),
         Action::ObsRecord => ObsCommand::ToggleRecord,
@@ -548,7 +530,7 @@ async fn run_integration(st: &AppState, action: Action, approved: Option<&Integr
         Action::ObsMute { input } => ObsCommand::ToggleMute(input),
         _ => unreachable!("run_action only routes integration actions here"),
     };
-    st.obs.request(cmd, approved.and_then(|a| a.0.as_ref())).await.map_err(|e| match e {
+    st.obs.request(cmd, approved.and_then(|a| a.as_ref())).await.map_err(|e| match e {
         ObsError::NotConnected => Failure::new(StatusCode::SERVICE_UNAVAILABLE, "OBS is not connected"),
         // OBS's comment can name the scene or source; replies and the log never carry targets.
         ObsError::Failed(_) => Failure::new(StatusCode::BAD_GATEWAY, "OBS rejected the request"),
@@ -568,7 +550,7 @@ enum MacroError {
 
 /// Runs the steps in order and stops at the first failure. Each step gets only the time left until
 /// `deadline`; a step cut off there ends the macro, even the last one (its blocking thread may run on).
-/// An OBS or AdGuard step fails once either connection differs from `approved`, so a saved change
+/// An OBS step fails once its connection differs from `approved`, so a saved change
 /// stops the macro; the handles check their own settings again where they take their session.
 /// Every action step also needs `token` still paired, so an unpair or a new code stops the macro.
 async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, token: &str, deadline: Duration) -> Result<(), MacroError> {
@@ -589,8 +571,7 @@ async fn run_steps(st: &AppState, steps: &[Step], approved: &Integrations, token
                         return Err(Failure::new(StatusCode::UNAUTHORIZED, "Not paired"));
                     }
                     if is_integration(action) {
-                        let (obs_now, adguard_now) = (st.obs.settings(), st.adguard.settings());
-                        if !obs::same_connection(approved.0.as_ref(), obs_now.as_ref()) || approved.1 != adguard_now {
+                        if !obs::same_connection(approved.as_ref(), st.obs.settings().as_ref()) {
                             return Err(Failure::new(StatusCode::CONFLICT, CONFIG_CHANGED));
                         }
                     }
@@ -731,9 +712,8 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
     let mut paired_alive = true;
     let mut live = st.live.subscribe();
     let mut obs = st.obs.subscribe();
-    let mut adguard = st.adguard.subscribe();
     // A closed integration channel only switches its branch off; the socket keeps serving the rest.
-    let (mut obs_alive, mut adguard_alive) = (true, true);
+    let mut obs_alive = true;
     let mut recheck = tokio::time::interval(LIVE_RECHECK);
     let mut send_state = true;
     let mut last_sent = String::new();
@@ -768,10 +748,6 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
                 obs_alive = changed.is_ok();
                 send_state = obs_alive;
             }
-            changed = adguard.changed(), if adguard_alive => {
-                adguard_alive = changed.is_ok();
-                send_state = adguard_alive;
-            }
             // An unpair or a new code: the check at the top of the loop closes the socket.
             changed = paired.changed(), if paired_alive => {
                 paired_alive = changed.is_ok();
@@ -801,7 +777,7 @@ impl Drop for Online {
     }
 }
 
-/// Live JSON: the state, the page for the foreground app, and OBS and AdGuard state.
+/// Live JSON: the state, the page for the foreground app, and OBS state.
 /// The app name and any OBS scene or input no button names never leave the PC.
 fn live_message(st: &AppState, s: &LiveState) -> String {
     let deck = st.deck.lock().unwrap();
@@ -817,7 +793,6 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "inputs_muted": muted,
         })
     });
-    let adguard = deck.adguard.as_ref().map(|_| json!({ "protection": st.adguard.current() }));
     let kinds = deck.stat_kinds();
     let media = s.media.as_ref().filter(|_| deck.shows_media()).map(|m| {
         json!({
@@ -853,7 +828,6 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     message["stats"] = json!(stats);
     message["page"] = json!(page);
     message["obs"] = json!(obs);
-    message["adguard"] = json!(adguard);
     message.to_string()
 }
 
@@ -1288,7 +1262,6 @@ mod tests {
             editor_secret: crate::pairing::random_hex(),
             images_dir: dir.join("images"),
             obs,
-            adguard: adguard::spawn_with(adguard::Timing::FAST),
             macro_lock: Default::default(),
             wants: Default::default(),
         });
@@ -1393,7 +1366,6 @@ mod tests {
             editor_secret: crate::pairing::random_hex(),
             images_dir: f.cfg.with_file_name("images"),
             obs: f.state.obs.clone(),
-            adguard: f.state.adguard.clone(),
             macro_lock: Default::default(),
             wants: Default::default(),
         });
@@ -2606,7 +2578,7 @@ mod tests {
         f.live_tx.send(first).unwrap();
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null, "media": null, "stats": null, "page": null, "obs": null, "adguard": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null, "media": null, "stats": null, "page": null, "obs": null }));
         f.live_tx
             .send(crate::audio::LiveState {
                 volume: Some(42),
@@ -2615,7 +2587,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true, "media": null, "stats": null, "page": null, "obs": null, "adguard": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true, "media": null, "stats": null, "page": null, "obs": null }));
     }
 
     fn live_text(msg: WsMsg) -> String {
@@ -3075,42 +3047,31 @@ mod tests {
     }
 
     const INTEGRATION_TOML: &str = "[obs]\npassword = 'hunter2-obs'\n\
-        [adguard]\nurl = 'ADGUARD_URL'\nusername = 'admin'\npassword = 'hunter2-ag'\n\
         [[page]]\nname='Main'\n\
         [[page.button]]\nlabel='Scene'\nicon='S'\naction='obs_scene'\ntarget='Spiel'\n\
         [[page.button]]\nlabel='Record'\nicon='R'\naction='obs_record'\n\
         [[page.button]]\nlabel='Stream'\nicon='T'\naction='obs_stream'\n\
         [[page.button]]\nlabel='Mic'\nicon='M'\naction='obs_mute'\ntarget='Mic'\n\
-        [[page.button]]\nlabel='Ads'\nicon='A'\naction='adguard_protection'\n\
         [[page.button]]\nlabel='Mute'\nicon='V'\naction='mute'\n";
-    /// Nothing listens here; polls fail, so `protection` stays null.
-    const DEAD_URL: &str = "http://127.0.0.1:1";
-
-    fn integration_toml(adguard_url: &str) -> String {
-        INTEGRATION_TOML.replace("ADGUARD_URL", adguard_url)
-    }
-
-    fn fx_integration(adguard_url: &str) -> Fx {
-        let toml = integration_toml(adguard_url);
-        fx_with(&toml, config::parse(&toml).unwrap())
+    fn fx_integration() -> Fx {
+        fx_with(INTEGRATION_TOML, config::parse(INTEGRATION_TOML).unwrap())
     }
 
     #[tokio::test]
     async fn editor_get_hides_passwords() {
-        let f = fx_integration(DEAD_URL);
+        let f = fx_integration();
         let (s, v, _, body) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
         assert_eq!(s, StatusCode::OK);
         assert!(!body.contains("hunter2"), "{body}");
         let c = &v["config"];
         assert_eq!(c["obs"]["password"], Value::Null);
         assert_eq!(c["obs"]["password_set"], true);
-        assert_eq!(c["adguard"]["password_set"], true);
-        assert_eq!(c["adguard"]["username"], "admin");
+        assert!(c.get("adguard").is_none(), "{c}");
     }
 
     #[tokio::test]
     async fn editor_put_keeps_unchanged_password() {
-        let f = fx_integration(DEAD_URL);
+        let f = fx_integration();
         let saved = || std::fs::read_to_string(&f.cfg).unwrap();
         let no_secret = |r: &Value| assert!(!r.to_string().contains("hunter2") && !r.to_string().contains("neu-pw"), "{r}");
 
@@ -3118,7 +3079,7 @@ mod tests {
         let (s, r) = put_config(&f, &v["rev"], &v["config"]).await;
         assert_eq!(s, StatusCode::OK, "{r}");
         no_secret(&r);
-        assert!(saved().contains("password = \"hunter2-obs\"") && saved().contains("password = \"hunter2-ag\""), "{}", saved());
+        assert!(saved().contains("password = \"hunter2-obs\""), "{}", saved());
 
         let v = get_config(&f).await;
         no_secret(&v);
@@ -3127,22 +3088,22 @@ mod tests {
         let (s, r) = put_config(&f, &v["rev"], &config).await;
         assert_eq!(s, StatusCode::OK, "{r}");
         no_secret(&r);
-        assert!(!saved().contains("hunter2-obs") && saved().contains("hunter2-ag"), "{}", saved());
+        assert!(!saved().contains("hunter2-obs"), "{}", saved());
 
         let v = get_config(&f).await;
         assert_eq!(v["config"]["obs"]["password_set"], false);
         let mut config = v["config"].clone();
-        config["adguard"]["password"] = json!("neu-pw");
+        config["obs"]["password"] = json!("neu-pw");
         let (s, r) = put_config(&f, &v["rev"], &config).await;
         assert_eq!(s, StatusCode::OK, "{r}");
         no_secret(&r);
-        assert!(saved().contains("password = \"neu-pw\"") && !saved().contains("hunter2-ag"), "{}", saved());
+        assert!(saved().contains("password = \"neu-pw\""), "{}", saved());
         no_secret(&get_config(&f).await);
     }
 
     #[tokio::test]
     async fn editor_put_reconfigures_integrations() {
-        let f = fx_integration(DEAD_URL);
+        let f = fx_integration();
         let v = get_config(&f).await;
         let mut config = v["config"].clone();
         config["obs"]["url"] = json!("ws://127.0.0.1:4999");
@@ -3156,7 +3117,7 @@ mod tests {
 
     #[tokio::test]
     async fn editor_put_rejects_action_without_section() {
-        let f = fx_integration(DEAD_URL);
+        let f = fx_integration();
         let before = std::fs::read_to_string(&f.cfg).unwrap();
         let v = get_config(&f).await;
         let mut config = v["config"].clone();
@@ -3196,15 +3157,15 @@ mod tests {
 
     #[tokio::test]
     async fn deck_reports_integration_kind_and_target() {
-        let f = fx_integration(DEAD_URL);
+        let f = fx_integration();
         let t = pair(&f).await;
         let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         let buttons = all_buttons(&v);
         let kinds: Vec<_> = buttons.iter().map(|b| b["kind"].clone()).collect();
-        assert_eq!(kinds, [json!("obs_scene"), json!("obs_record"), json!("obs_stream"), json!("obs_mute"), json!("adguard_protection"), json!("mute")]);
+        assert_eq!(kinds, [json!("obs_scene"), json!("obs_record"), json!("obs_stream"), json!("obs_mute"), json!("mute")]);
         assert_eq!(buttons[0]["target"], "Spiel");
         assert_eq!(buttons[3]["target"], "Mic");
-        for b in [&buttons[1], &buttons[2], &buttons[4], &buttons[5]] {
+        for b in [&buttons[1], &buttons[2], &buttons[4]] {
             assert!(b.get("target").is_none(), "{b}");
         }
         let body = call(&f, "GET", "/api/deck", Some(&t), None).await.1.to_string();
@@ -3225,7 +3186,7 @@ mod tests {
 
     #[tokio::test]
     async fn press_obs_maps_to_commands() {
-        let mut f = fx_integration(DEAD_URL);
+        let mut f = fx_integration();
         let mut commands = take_commands(&mut f);
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
@@ -3245,7 +3206,7 @@ mod tests {
 
     #[tokio::test]
     async fn press_obs_not_connected_is_503() {
-        let mut f = fx_integration(DEAD_URL);
+        let mut f = fx_integration();
         let mut commands = take_commands(&mut f);
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
@@ -3255,7 +3216,7 @@ mod tests {
 
     #[tokio::test]
     async fn press_obs_error_is_502_without_comment() {
-        let mut f = fx_integration(DEAD_URL);
+        let mut f = fx_integration();
         let mut commands = take_commands(&mut f);
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
@@ -3267,7 +3228,7 @@ mod tests {
 
     #[tokio::test]
     async fn press_obs_no_answer_is_504() {
-        let mut f = fx_integration(DEAD_URL);
+        let mut f = fx_integration();
         let mut commands = take_commands(&mut f);
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
@@ -3277,54 +3238,6 @@ mod tests {
         });
         assert!(held.is_some());
         assert_eq!((s, v), (StatusCode::GATEWAY_TIMEOUT, json!({ "error": "OBS did not answer in time" })));
-    }
-
-    /// Waits up to 2 s for `check` on the AdGuard state.
-    async fn wait_adguard(f: &Fx, check: impl Fn(Option<bool>) -> bool) {
-        let mut rx = f.state.adguard.subscribe();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !check(*rx.borrow_and_update()) {
-                rx.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("AdGuard state in time");
-    }
-
-    #[tokio::test]
-    async fn press_adguard_toggles_via_fake() {
-        let fake = adguard::fake::start("127.0.0.1:0", Some(("admin", "hunter2-ag"))).await;
-        let f = fx_integration(&fake.url);
-        wait_adguard(&f, |p| p == Some(true)).await;
-        let t = pair(&f).await;
-        let rev = deck_rev(&f, &t).await;
-        let addr = live_server(&f).await;
-        let mut ws = live_connect(addr, Some(&t)).await;
-        assert_eq!(live_json(next_msg(&mut ws).await)["adguard"], json!({ "protection": true }));
-        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":4}"#, &rev).await;
-        assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
-        assert!(!fake.protection());
-        assert_eq!(live_json(next_msg(&mut ws).await)["adguard"], json!({ "protection": false }));
-        assert!(f.calls.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn press_adguard_unreachable_is_503() {
-        // Accepts and hangs up at once (an I/O error); a refused connect is Unreachable too, within its own connect limit.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            while let Ok((socket, _)) = listener.accept().await {
-                drop(socket);
-            }
-        });
-        let f = fx_integration(&url);
-        let t = pair(&f).await;
-        let rev = deck_rev(&f, &t).await;
-        let started = Instant::now();
-        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":4}"#, &rev).await;
-        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
-        assert_eq!((s, v), (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "AdGuard Home is not reachable" })));
     }
 
     fn obs_state(scene: &str) -> Option<obs::ObsState> {
@@ -3337,21 +3250,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_sends_obs_and_adguard() {
+    async fn live_sends_obs() {
         let f = fx();
         let t = pair(&f).await;
         let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
         let v = live_json(next_msg(&mut ws).await);
-        assert_eq!((&v["obs"], &v["adguard"]), (&Value::Null, &Value::Null));
+        assert_eq!(v["obs"], Value::Null);
+        assert!(v.get("adguard").is_none(), "{v}");
 
-        let f = fx_integration(DEAD_URL);
+        let f = fx_integration();
         let t = pair(&f).await;
         f.obs.state.send(obs_state("Spiel")).unwrap();
         let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
         let mut texts = vec![live_text(next_msg(&mut ws).await)];
         let v: Value = serde_json::from_str(&texts[0]).unwrap();
         assert_eq!(v["obs"], json!({ "scene": "Spiel", "recording": true, "streaming": false, "inputs_muted": { "Mic": true } }));
-        assert_eq!(v["adguard"], json!({ "protection": null }));
 
         f.obs.state.send(obs_state("Geheim")).unwrap();
         texts.push(live_text(next_msg(&mut ws).await));
@@ -3368,14 +3281,14 @@ mod tests {
 
     #[tokio::test]
     async fn deck_reload_reconfigures_integrations() {
-        let f = fx_integration(DEAD_URL);
+        let f = fx_integration();
         let t = pair(&f).await;
         let settings = || f.obs.settings.borrow().clone();
         let start = settings().expect("OBS settings at start");
         assert_eq!(start.url, "ws://127.0.0.1:4455");
         assert_eq!(start.inputs, ["Mic"]);
 
-        let desk = integration_toml(DEAD_URL) + "[[page.button]]\nlabel='Desk'\nicon='D'\naction='obs_mute'\ntarget='Desk'\n";
+        let desk = INTEGRATION_TOML.to_owned() + "[[page.button]]\nlabel='Desk'\nicon='D'\naction='obs_mute'\ntarget='Desk'\n";
         std::fs::write(&f.cfg, &desk).unwrap();
         deck_rev(&f, &t).await;
         assert_eq!(settings().unwrap().inputs, ["Desk", "Mic"]);
@@ -3392,7 +3305,7 @@ mod tests {
 
     #[tokio::test]
     async fn passwords_never_leave_the_pc() {
-        let f = fx_integration(DEAD_URL);
+        let f = fx_integration();
         let t = pair(&f).await;
         let mut texts = vec![call(&f, "GET", "/api/deck", Some(&t), None).await.1.to_string()];
         let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
@@ -3900,13 +3813,11 @@ mod tests {
     }
 
     const MARKED_TOML: &str = "[obs]\npassword = 'MK-obspw-7731'\n\
-        [adguard]\nurl = 'ADGUARD_URL'\nusername = 'MK-aguser-7731'\npassword = 'MK-agpw-7731'\n\
         [[page]]\nname = 'Main'\n\
         [[page.button]]\nlabel = 'Launch'\naction = 'launch'\ntarget = 'MK-launch-7731'\nargs = 'MK-args-7731'\n\
         [[page.button]]\nlabel = 'Link'\naction = 'url'\ntarget = 'https://MK-url-7731.example/'\n\
         [[page.button]]\nlabel = 'Type'\naction = 'text'\ntext = 'MK-text-7731'\n\
         [[page.button]]\nlabel = 'Scene'\naction = 'obs_scene'\ntarget = 'Spiel'\n\
-        [[page.button]]\nlabel = 'Ads'\naction = 'adguard_protection'\n\
         [[page.button]]\nlabel = 'Macro'\naction = 'multi'\nsteps = [ { action = 'launch', target = 'MK-step-launch-7731', args = 'MK-step-args-7731' }, \
         { action = 'text', text = 'MK-step-text-7731' }, { action = 'url', target = 'https://MK-step-url-7731.example/' } ]\n\
         [[page.button]]\nlabel = 'Scenes'\naction = 'multi'\nsteps = [ { action = 'obs_scene', target = 'Spiel' } ]\n\
@@ -3914,7 +3825,7 @@ mod tests {
 
     /// Config files that each fail one check with a marker in a value-bearing field.
     fn marked_config_errors() -> Vec<String> {
-        const SECTIONS: &str = "[obs]\n[adguard]\nurl = 'http://127.0.0.1:1'\n";
+        const SECTIONS: &str = "[obs]\n";
         let long_link = format!("https://MK-url-7731{}", "a".repeat(2048));
         let long_text = format!("MK-text-7731{}", "x".repeat(500));
         // `key = value` pairs, for a button and for a macro step alike.
@@ -3956,14 +3867,6 @@ mod tests {
                 "[obs]\nurl = 'ws://MK-obspw-7731@127.0.0.1:4455'\n",
                 "obs = 'MK-obspw-7731'\n",
                 "obs = 7731023\n",
-                "[adguard]\nurl = 'http://h'\nusername = 7731024\n",
-                "[adguard]\nurl = 'http://h'\npassword = 7731025\n",
-                "[adguard]\nurl = 7731026\n",
-                "[adguard]\nusername = 'MK-aguser-7731'\npassword = 'MK-agpw-7731'\n",
-                "[adguard]\nurl = 'http://h/?MK-agurl-7731'\n",
-                "[adguard]\nurl = 'https://MK-agurl-7731'\n",
-                "[adguard]\nurl = 'http://MK-aguser-7731:MK-agpw-7731@h'\n",
-                "adguard = 'MK-agpw-7731'\n",
                 "[obs]\npassword = 'MK-obspw-7731'\n[[button]]\nlabel = 'x'\naction = 'nope'\n",
             ]
             .map(str::to_owned),
@@ -3974,17 +3877,9 @@ mod tests {
     #[tokio::test]
     async fn no_config_value_reaches_any_channel() {
         let (_log, log) = log_capture();
-        // Accepts and hangs up, so every AdGuard request is Unreachable.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let adguard_url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            while let Ok((socket, _)) = listener.accept().await {
-                drop(socket);
-            }
-        });
-        let toml = MARKED_TOML.replace("ADGUARD_URL", &adguard_url);
+        let toml = MARKED_TOML;
         // The fake runner fails every action as the real one would, without touching the system.
-        let mut f = fx_runner(&toml, config::parse(&toml).unwrap(), Arc::new(|_| Err("code 2".into())));
+        let mut f = fx_runner(toml, config::parse(toml).unwrap(), Arc::new(|_| Err("code 2".into())));
         let mut commands = take_commands(&mut f);
         let t = pair(&f).await;
 
@@ -3996,19 +3891,16 @@ mod tests {
         // Press replies.
         let failed = |name: &str| Err(ObsError::Failed(format!("No source was found by the name of `{name}`.")));
         let mut replies = Vec::new();
-        for id in [0, 1, 2, 5] {
+        for id in [0, 1, 2, 4] {
             let (s, v) = press_id(&f, &t, &rev, id).await;
             assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
             replies.push(v);
         }
-        for (id, name) in [(3, "MK-scene-7731"), (6, "MK-scene-7731"), (7, "MK-input-7731")] {
+        for (id, name) in [(3, "MK-scene-7731"), (5, "MK-scene-7731"), (6, "MK-input-7731")] {
             let (s, v, _) = press_obs(&f, &mut commands, &t, &rev, id, failed(name)).await;
             assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
             replies.push(v);
         }
-        let (s, v) = press_id(&f, &t, &rev, 4).await;
-        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
-        replies.push(v);
         assert_eq!(replies[3], json!({ "error": "Step 1 of 3 failed: code 2" }));
         for reply in &replies {
             assert!(!has_marker(&reply.to_string()), "{reply}");
@@ -4033,7 +3925,7 @@ mod tests {
 
         let (s, _, _, body) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
         assert_eq!(s, StatusCode::OK);
-        assert!(!body.contains("MK-obspw") && !body.contains("MK-agpw"), "{body}");
+        assert!(!body.contains("MK-obspw"), "{body}");
 
         // Config errors: the deck keeps the last good config and reports the error without the value.
         for file in marked_config_errors() {
@@ -4052,13 +3944,11 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "E2E helper: fake OBS on 127.0.0.1:4456 and fake AdGuard on 127.0.0.1:3001 for 15 minutes"]
+    #[ignore = "E2E helper: fake OBS on 127.0.0.1:4456 for 15 minutes"]
     async fn e2e_fakes() {
         let obs = obs::fake::start("127.0.0.1:4456", Some("e2e-secret")).await;
-        let ag = adguard::fake::start("127.0.0.1:3001", Some(("admin", "e2e-secret"))).await;
         for _ in 0..900 {
             println!("OBS requests: {:?}", obs.requests());
-            println!("AdGuard requests: {:?}", ag.seen());
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     }
@@ -4142,10 +4032,10 @@ mod tests {
         assert!(calls(&f).is_empty(), "Next never ran");
     }
 
-    const REC_MACRO: &str = "[obs]\n[adguard]\nurl='http://127.0.0.1:1'\n[[button]]\nlabel='Rec'\naction='multi'\nsteps = [ { wait = 200 }, { action = 'obs_record' } ]\n";
+    const REC_MACRO: &str = "[obs]\n[[button]]\nlabel='Rec'\naction='multi'\nsteps = [ { wait = 200 }, { action = 'obs_record' } ]\n";
 
     #[tokio::test]
-    async fn obs_step_stops_when_adguard_settings_change() {
+    async fn obs_step_stops_when_obs_settings_change() {
         let mut f = fx_with(REC_MACRO, config::parse(REC_MACRO).unwrap());
         let mut commands = take_commands(&mut f);
         let f = Arc::new(f);
@@ -4153,7 +4043,7 @@ mod tests {
         let rev = deck_rev(&f, &t).await;
         let rec = spawn_press(&f, &t, &rev, 0);
         until(|| f.state.macro_lock.try_lock().is_err()).await;
-        f.state.adguard.configure(Some(adguard::AdguardSettings { base: "http://127.0.0.1:2".into(), auth: None }));
+        f.state.obs.configure(Some(obs::ObsSettings { url: "ws://127.0.0.1:2".into(), password: None, inputs: vec![] }));
         let stopped = (StatusCode::CONFLICT, json!({ "error": "Step 2 of 2 failed: The configuration changed; the macro stopped" }));
         assert_eq!(rec.await.unwrap(), stopped);
         assert!(commands.try_recv().is_err(), "obs_record never reached OBS");
@@ -4176,25 +4066,6 @@ mod tests {
         assert_eq!(cmd, ObsCommand::ToggleRecord);
         reply.send(Ok(())).unwrap();
         assert_eq!(rec.await.unwrap(), (StatusCode::OK, json!({ "ok": true })));
-    }
-
-    #[tokio::test]
-    async fn macro_step_stops_when_adguard_settings_change() {
-        let old = adguard::fake::start("127.0.0.1:0", None).await;
-        let new = adguard::fake::start("127.0.0.1:0", None).await;
-        let toml = format!("[adguard]\nurl='{}'\n[[button]]\nlabel='Ads'\naction='multi'\nsteps = [ {{ wait = 300 }}, {{ action = 'adguard_protection' }} ]\n", old.url);
-        let f = Arc::new(fx_with(&toml, config::parse(&toml).unwrap()));
-        let t = pair(&f).await;
-        let rev = deck_rev(&f, &t).await;
-        let ads = spawn_press(&f, &t, &rev, 0);
-        until(|| f.state.macro_lock.try_lock().is_err()).await;
-        // A save moves the handle on after the press was approved (here without touching the deck).
-        f.state.adguard.configure(Some(adguard::AdguardSettings { base: new.url.clone(), auth: None }));
-        let stopped = (StatusCode::CONFLICT, json!({ "error": "Step 2 of 2 failed: The configuration changed; the macro stopped" }));
-        assert_eq!(ads.await.unwrap(), stopped);
-        for fake in [&old, &new] {
-            assert!(fake.seen().iter().all(|(method, ..)| method != "POST"), "{:?}", fake.seen());
-        }
     }
 
     #[tokio::test]
@@ -4260,14 +4131,14 @@ mod tests {
         let t = pair(&f).await;
         let wait = || Step::Wait(Duration::from_millis(800));
         let steps = [wait(), wait(), Step::Run(Action::Mute)];
-        let e = run_steps(&f.state, &steps, &(None, None), &t, Duration::from_secs(1)).await.err().expect("too long");
+        let e = run_steps(&f.state, &steps, &None, &t, Duration::from_secs(1)).await.err().expect("too long");
         assert!(matches!(e, MacroError::TooLong));
         assert!(calls(&f).is_empty());
         assert_eq!(macro_reply(&e), (StatusCode::GATEWAY_TIMEOUT, "The macro took too long; later steps were skipped".to_owned()));
-        assert!(run_steps(&f.state, &steps, &(None, None), &t, Duration::from_secs(2)).await.is_ok());
+        assert!(run_steps(&f.state, &steps, &None, &t, Duration::from_secs(2)).await.is_ok());
         // The last step is cut off at the deadline too, so the macro did not finish.
         let start = tokio::time::Instant::now();
-        let e = run_steps(&f.state, &[wait(), wait()], &(None, None), &t, Duration::from_secs(1)).await.err().expect("too long");
+        let e = run_steps(&f.state, &[wait(), wait()], &None, &t, Duration::from_secs(1)).await.err().expect("too long");
         assert!(matches!(e, MacroError::TooLong));
         assert_eq!(start.elapsed(), Duration::from_secs(1));
     }

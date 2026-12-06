@@ -102,7 +102,6 @@
           <option value="obs_record">OBS: start or stop recording</option>
           <option value="obs_stream">OBS: start or stop streaming</option>
           <option value="obs_mute">OBS: mute or unmute a source</option>
-          <option value="adguard_protection">AdGuard Home: protection on or off</option>
           </optgroup>
         </select>
       </label>
@@ -169,17 +168,7 @@
         <label class="check" id="obs-clear-row"><input id="obs-clear" type="checkbox"> Clear password</label>
       </div>
     </fieldset>
-    <fieldset class="int">
-      <legend>AdGuard Home</legend>
-      <label class="check"><input id="ag-on" type="checkbox"> Use AdGuard Home</label>
-      <div class="fields" id="ag-fields">
-        <label class="field">URL <input id="ag-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.2:3000"></label>
-        <label class="field">User <input id="ag-user" type="text" autocomplete="off" spellcheck="false"></label>
-        <label class="field">Password <input id="ag-pw" type="password" autocomplete="new-password"></label>
-        <label class="check" id="ag-clear-row"><input id="ag-clear" type="checkbox"> Clear password</label>
-      </div>
-    </fieldset>
-    <p class="hint">AdGuard Home takes only http://. Passwords are stored as plain text in tapamori.toml.</p>
+    <p class="hint">The password is stored as plain text in tapamori.toml.</p>
   </div>
 </dialog>
 
