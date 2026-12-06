@@ -489,7 +489,6 @@ body {
    The whole key is the hit area; the value comes from the finger's x on the line (app.js valueAt). */
 .slider {
   --knob: 26px;
-  grid-column: 1 / -1;
   cursor: ew-resize;
   touch-action: pan-y; /* vertical swipes still scroll the deck; app.js only takes horizontal drags and taps */
 }
@@ -518,8 +517,7 @@ body {
    The fill carries a bar's value at 3:1 or more on the card (own-dim colors fall back to the text color); the track under it is decorative, like a key's
    resting outline. Title 22, artist 15, album and times 12: the deck's own type scale. */
 .player, .slider { --pl-track: rgba(255, 255, 255, .14); --pl-well: rgba(255, 255, 255, .06); --pl-press: rgba(255, 255, 255, .1); }
-.player { grid-column: 1 / -1; grid-row: span 2; cursor: default; }
-.player.pl-cover { grid-row: span 4; }
+.player { cursor: default; }
 .player > .face { flex-direction: row; align-items: center; justify-content: center; padding: 16px; pointer-events: auto; text-align: left; }
 .player.pl-stack > .face { padding: 12px; }
 @media (hover: hover) { .player:hover > .face::before { opacity: var(--edge-rest); } }

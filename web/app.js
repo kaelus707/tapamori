@@ -68,7 +68,7 @@ var pressGen = 0;     // bumped when queued taps must not run any more (offline,
 var deckReq = 0, deckSeen = 0; // deck request ids: last started, newest valid reply accepted
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
-var buttonCount = 0, columns = 5, kinds = [];
+var buttonCount = 0, columns = 5, placed = []; // placed: the page's cells from the PC, in button order
 var live = null;      // the current live socket; events from any other (older) socket are ignored
 var liveTimer = 0, liveDelay = LIVE_MIN_MS;
 var liveState = null; // { volume, muted, playing } from the open socket; null = neutral
@@ -443,7 +443,7 @@ function validDeck(d) {
       return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && Array.isArray(p.buttons) &&
         p.buttons.every(function (b) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
-            typeof b.repeat === 'boolean' && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
+            typeof b.repeat === 'boolean' && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
             (b.kind === 'obs_scene' || b.kind === 'obs_mute' ? str(b.target) : b.target === undefined) &&
             (b.kind === 'stat' ? ['cpu', 'ram', 'clock'].indexOf(b.stat) >= 0 : b.stat === undefined) &&
@@ -505,7 +505,7 @@ function showPage(i, manual) {
   }
   columns = p.columns;
   buttonCount = p.buttons.length;
-  kinds = p.buttons.map(function (b) { return b.kind === 'player' ? 'player:' + b.layout : b.kind; });
+  placed = p.buttons.map(function (b) { return { row: b.row, col: b.col, w: b.w, h: b.h }; });
   grid.textContent = '';
   p.buttons.forEach(function (b) {
     var el = b.kind === 'volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : b.kind === 'player' ? makePlayer(b) : makeKey(b);
@@ -1338,9 +1338,10 @@ function toast(msg) {
   toastTimer = setTimeout(function () { toastEl.classList.remove('is-shown'); }, 3500);
 }
 
-// Columns are capped so every key stays >= 44px wide (order kept, it just wraps into more rows).
+// Keys sit on the PC's grid cells (row, col, w, h). Columns are capped so every key stays >= 44px wide; when that
+// cuts the page's columns the keys flow in reading order instead (TapamoriGrid.flow).
 // Rows fill the viewport when they fit, up to KEY_ASPECT x the key width; otherwise each keeps
-// --key-min and the deck scrolls. A deck with fewer buttons than columns keeps the key width and
+// --key-min and the deck scrolls. A deck that uses fewer columns than the page has keeps the key width and
 // is centered (CSS centers the grid both ways).
 function layout() {
   if (deck.hidden || !buttonCount) return;
@@ -1349,34 +1350,38 @@ function layout() {
   var width = grid.clientWidth;
   var cols = Math.max(1, Math.min(columns, Math.floor((width + gap) / (MIN_KEY_W + gap))));
   var min = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--key-min')) || 96;
-  // A slider (1 row) or player (2 or 4) spans the width; keys before it leave their row short (sparse auto-placement).
-  var rows = 0, pos = cols;
-  kinds.forEach(function (k) {
-    var n = fullRows(k);
-    if (n) { rows += n; pos = cols; return; }
-    if (pos === cols) { rows++; pos = 0; }
-    pos++;
-  });
+  var cells = cols < columns ? TapamoriGrid.flow(placed, cols) : placed;
+  var rows = TapamoriGrid.rows(cells), used = 0;
+  cells.forEach(function (c) { used = Math.max(used, c.col + c.w - 1); });
   var availH = deck.clientHeight - parseFloat(ds.paddingTop) - parseFloat(ds.paddingBottom);
   var colW = (width - gap * (cols - 1)) / cols;
-  // Only full-width rows with a Cover player: no key to keep from stretching, so the cover takes the whole height.
-  var aspect = kinds.every(fullRows) && kinds.indexOf('player:cover') >= 0 ? Infinity : KEY_ASPECT;
+  var players = [];
+  Array.prototype.forEach.call(grid.children, function (el, i) { if (el.pl) players.push(i); });
+  // Only full-width keys with a Cover player: no key to keep from stretching, so the cover takes the whole height.
+  var aspect = players.some(function (i) { return grid.children[i].pl.cover; }) && cells.every(function (c) { return c.w >= cols; }) ? Infinity : KEY_ASPECT;
   var rowH = Math.max(min, Math.min(Math.floor(colW * aspect), Math.floor((availH - gap * (rows - 1)) / rows)));
+  var spanW = function (c) { return colW * c.w + gap * (c.w - 1); };
+  var spanH = function (c) { return rowH * c.h + gap * (c.h - 1); };
   // Rows grow until every player's content fits (a phone-width deck stacks it); the page scrolls if it must.
-  var players = Array.prototype.filter.call(grid.children, function (el) { return el.pl; }), stack = width < 500;
-  players.forEach(function (el) {
-    var n = el.pl.cover ? 4 : 2;
-    rowH = Math.max(rowH, Math.ceil((TapamoriPlayer.need(el.pl.cover, stack, width) - gap * (n - 1)) / n));
+  players.forEach(function (i) {
+    var c = cells[i], pw = spanW(c);
+    rowH = Math.max(rowH, Math.ceil((TapamoriPlayer.need(grid.children[i].pl.cover, pw < 500, pw) - gap * (c.h - 1)) / c.h));
   });
-  players.forEach(function (el) { var n = el.pl.cover ? 4 : 2; plShape(el, stack, width, n * rowH + gap * (n - 1)); });
-  // A full-width key spans every track, so with one the grid keeps all columns even when there are few keys.
-  grid.style.setProperty('--cols', kinds.some(fullRows) ? cols : Math.min(cols, buttonCount));
+  players.forEach(function (i) { var c = cells[i], pw = spanW(c); plShape(grid.children[i], pw < 500, pw, spanH(c)); });
+  var icon = function (w, h) { return Math.round(Math.max(22, Math.min(72, Math.min(h * 0.34, w * 0.42)))); };
+  Array.prototype.forEach.call(grid.children, function (el, i) {
+    var c = cells[i];
+    el.style.gridRow = c.row + ' / span ' + c.h;
+    el.style.gridColumn = c.col + ' / span ' + c.w;
+    // A bigger key scales its icon and tile value with its own size; sliders and players keep the grid's.
+    if (el.classList.contains('slider') || el.pl || c.w * c.h === 1) el.style.removeProperty('--icon');
+    else el.style.setProperty('--icon', icon(spanW(c), spanH(c)) + 'px');
+  });
+  grid.style.setProperty('--cols', used);
   grid.style.setProperty('--col', colW + 'px');
   grid.style.setProperty('--row', rowH + 'px');
-  grid.style.setProperty('--icon', Math.round(Math.max(22, Math.min(72, Math.min(rowH * 0.34, colW * 0.42)))) + 'px');
+  grid.style.setProperty('--icon', icon(colW, rowH) + 'px');
 }
-
-function fullRows(k) { return k === 'volume' ? 1 : k === 'player:cover' ? 4 : k === 'player:compact' ? 2 : 0; }
 
 async function submitPair() {
   var code = codeInput.value.replace(/\D/g, '');

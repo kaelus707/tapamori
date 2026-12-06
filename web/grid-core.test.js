@@ -1,0 +1,45 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const G = require('./grid-core.js');
+const fixtures = require('./layout-fixtures.json');
+
+test('fixtures_match_rust', () => {
+  for (const f of fixtures) {
+    const cells = G.place(f.columns, f.buttons).map((c) => [c.row, c.col, c.w, c.h]);
+    assert.deepStrictEqual(cells, f.cells, f.name);
+  }
+});
+
+test('place_rejects_overlap_and_small_sizes', () => {
+  assert.strictEqual(G.place(5, [{ kind: 'key', row: 1, col: 1 }, { kind: 'key', row: 1, col: 1 }]), null);
+  assert.strictEqual(G.place(5, [{ kind: 'player:compact', size: '2x2' }]), null);
+});
+
+test('fits_rejects_overlap_and_edge', () => {
+  const cells = [{ row: 1, col: 1, w: 2, h: 2 }, { row: 1, col: 3, w: 1, h: 1 }];
+  assert.ok(G.fits(cells, 0, 1, 1, 2, 2, 5), 'its own cell is free for itself');
+  assert.ok(G.fits(cells, 1, 1, 4, 2, 1, 5));
+  assert.ok(!G.fits(cells, 1, 2, 2, 1, 1, 5), 'overlap');
+  assert.ok(!G.fits(cells, 1, 1, 5, 2, 1, 5), 'past the right edge');
+  assert.ok(!G.fits(cells, 1, 0, 3, 1, 1, 5), 'above the page');
+  assert.ok(G.fits(cells, -1, 3, 1, 1, 1, 5), 'a new key');
+});
+
+test('flow_keeps_order_and_widths', () => {
+  const cells = [
+    { row: 2, col: 1, w: 5, h: 1 }, // full width, listed first but lower
+    { row: 1, col: 4, w: 1, h: 1 },
+    { row: 1, col: 1, w: 2, h: 1 },
+    { row: 1, col: 2, w: 1, h: 1 },
+  ];
+  const out = G.flow(cells, 3).map((c) => [c.row, c.col, c.w, c.h]);
+  // reading order: (1,1) 2 wide, (1,2) 1, (1,4) 1 wraps, then the full key capped to 3 on its own row
+  assert.deepStrictEqual(out, [[3, 1, 3, 1], [2, 1, 1, 1], [1, 1, 2, 1], [1, 3, 1, 1]]);
+  assert.strictEqual(cells[0].w, 5, 'input untouched');
+});
+
+test('rows_counts_tall_keys', () => {
+  assert.strictEqual(G.rows([]), 0);
+  assert.strictEqual(G.rows([{ row: 1, col: 1, w: 1, h: 1 }, { row: 2, col: 1, w: 2, h: 4 }]), 5);
+});
