@@ -691,6 +691,9 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 .int { display: flex; flex-direction: column; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .int > legend { padding: 0; margin-bottom: 12px; color: var(--text); font-size: 14px; font-weight: 600; }
 .int-body > .hint { grid-column: 1 / -1; margin: 0; }
+.setup-msg { margin: -6px 0 0; color: var(--text); font-size: 13px; }
+.setup-msg:empty { display: none; }
+.setup-msg.err { color: var(--err-text); }
 
 /* Devices: one row per paired device; every target is 44px or more. */
 .devices { width: min(640px, calc(100% - 32px)); }

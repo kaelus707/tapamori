@@ -44,6 +44,15 @@ var TapamoriPresets = (function () {
     ] },
     { name: 'System', presets: [
       { id: 'lock-pc', name: 'Lock PC', action: 'lock', symbol: 'lock' }
+    ] },
+    { name: 'OBS', presets: [
+      { id: 'obs-replay', name: 'Replay buffer', action: 'obs_replay', symbol: 'clock-rotate-right' },
+      { id: 'obs-replay-save', name: 'Save replay', action: 'obs_replay_save', symbol: 'floppy-disk' },
+      { id: 'obs-virtualcam', name: 'Virtual camera', action: 'obs_virtualcam', symbol: 'video-camera' },
+      { id: 'obs-studio', name: 'Studio mode', action: 'obs_studio', symbol: 'view-columns-2' },
+      { id: 'obs-transition', name: 'Transition', action: 'obs_transition', symbol: 'fast-arrow-right' },
+      { id: 'obs-record-pause', name: 'Pause recording', action: 'obs_record_pause', symbol: 'pause' },
+      { id: 'obs-screenshot', name: 'OBS screenshot', action: 'obs_screenshot', symbol: 'camera' }
     ] }
   ];
 
@@ -161,6 +170,13 @@ var TapamoriPresets = (function () {
       case 'discord_mute': return 'Mutes or unmutes your microphone in Discord';
       case 'discord_deafen': return 'Deafens or undeafens you in Discord';
       case 'discord_sound': return 'Mutes or unmutes Discord on the PC';
+      case 'obs_replay': return 'Starts or stops the OBS replay buffer';
+      case 'obs_replay_save': return 'Saves the OBS replay buffer';
+      case 'obs_virtualcam': return 'Starts or stops the OBS virtual camera';
+      case 'obs_studio': return 'Turns OBS studio mode on or off';
+      case 'obs_transition': return 'Moves the preview to program in OBS studio mode';
+      case 'obs_record_pause': return 'Pauses or resumes the OBS recording';
+      case 'obs_screenshot': return 'Saves a PNG of the OBS program in its recording folder';
       default: return '';
     }
   }

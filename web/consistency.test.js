@@ -31,19 +31,33 @@ test('ownInk is the same in app.js and editor.js', () => {
 
 test("the editor's categories match the server's", () => {
   const fn = between(read('../src/server.rs'), 'fn category(a: &Action)', '\n}\n');
+  // OBS action names are not always the snake case of the variant (ObsVirtualCam is obs_virtualcam).
+  const obsKind = between(read('../src/config.rs'), 'pub fn obs_kind(&self)', '\n    }\n');
+  const named = Object.fromEntries([...obsKind.matchAll(/Self::(\w+)(?: \{ \.\. \})? => "(\w+)"/g)].map((m) => [m[1], m[2]]));
   const server = {};
   // An arm may span lines once rustfmt wraps it.
   for (const [, variants, cat] of fn.matchAll(/((?:\s*\|?\s*Action::\w+(?: \{ \.\. \})?)+)\s*=>\s*"(\w+)",/g)) {
     for (const [, name] of variants.matchAll(/Action::(\w+)/g)) {
-      server[name.replace(/(?<=.)([A-Z])/g, '_$1').toLowerCase()] = cat;
+      server[named[name] || name.replace(/(?<=.)([A-Z])/g, '_$1').toLowerCase()] = cat;
     }
   }
   assert.equal(server.play_pause, 'media');
   assert.equal(server.discord_sound, 'media');
   assert.equal(server.adguard_protection, undefined);
+  for (const a of ['obs_replay', 'obs_replay_save', 'obs_virtualcam', 'obs_studio', 'obs_transition', 'obs_record_pause', 'obs_screenshot']) {
+    assert.equal(server[a], 'plugin', a);
+  }
   const table = between(read('editor.js'), 'const CAT = {', '"system");\n');
   const catOf = new Function(table + '\nreturn catOf;')();
   for (const [action, cat] of Object.entries(server)) assert.equal(catOf(action), cat, action);
+  // The editor offers every OBS action, in the action menu and as a macro step.
+  const editor = read('editor.js');
+  const actions = new Function(between(editor, 'const ACTIONS = {', '};') + '\nreturn ACTIONS;')();
+  const steps = new Function(between(editor, 'const STEP_ACTIONS = [', '];') + '\nreturn STEP_ACTIONS;')();
+  const html = read('editor.html');
+  for (const a of Object.values(named)) {
+    assert.ok(Object.hasOwn(actions, a) && steps.includes(a) && html.includes(`<option value="${a}">`), a);
+  }
 });
 
 // Light mode is written once for data-mode="light"; system mode (no data-mode) needs the same rules under the media

@@ -13,13 +13,14 @@ const ACTIONS = {
   text: ["text"], url: ["target"], multi: ["steps"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
   obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [],
+  obs_replay: [], obs_replay_save: [], obs_virtualcam: [], obs_studio: [], obs_transition: [], obs_record_pause: [], obs_screenshot: [],
   now_playing: [], stat: ["stat"], player: [],
   discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [],
 };
 // Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
 const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+M", discord_deafen: "Ctrl+Shift+D" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
@@ -32,7 +33,8 @@ const STEP_NAMES = {
   launch: "Launch a program, file or URL", hotkey: "Hotkey",
   discord_mute: "Discord: mute", discord_deafen: "Discord: deafen", discord_sound: "Discord: sound",
 };
-const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "discord_mute", "discord_deafen", "discord_sound"];
+const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute",
+  "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound"];
 // ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
@@ -40,6 +42,9 @@ const CAT = {
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
 const catOf = (a) => CAT[a] || (a.startsWith("obs_") ? "plugin" : "system");
+// obs_scene and obs_mute offer OBS's names: the endpoint and the datalist for each.
+const OBS_LIST = { obs_scene: ["scenes", "obs-scenes"], obs_mute: ["inputs", "obs-inputs"] };
+const OBS_NO_LIST = "OBS is not connected, so there is no list. Type the name as OBS shows it.";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
 // Counts like the server: characters, with CRLF as one.
@@ -72,6 +77,7 @@ let freshLabel = new WeakSet();
 // The key the form shows and the preset chosen for it when it was opened or picked in the menu.
 // Matching only then, not per keystroke, keeps "Own …" open while its field is being typed into.
 let formOf = null, formPreset = null;
+let obsFor = null; // [key, action] whose OBS names the form asked for, so typing does not ask again
 // An integration section switched off in the dialog, so switching it back on restores it.
 let stash = {};
 let edits = 0; // counts changes, so an edit made while a save is in flight stays unsaved
@@ -177,6 +183,11 @@ function errorBar(status, data, withReload) {
   if (status === 404) return showBar(EXPIRED, "error");
   const msg = (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
   showBar(msg, "error", withReload ? { label: "Reload", run: load } : null);
+}
+
+/** A failed call's message for a dialog, where the page bar sits behind the backdrop. A bare 404 is the guard (expired session). */
+function failText(status, data) {
+  return status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
 }
 
 /** Destructive confirms start on Cancel; okFirst (the harmless save notice) starts on the OK button. */
@@ -413,10 +424,44 @@ function renderIntegrations() {
 
 function openIntegrations(msg) {
   $("int-msg").textContent = msg || "";
+  $("obs-setup-msg").textContent = "";
   renderIntegrations();
   const dlg = $("integrations");
   if (!dlg.open) dlg.showModal();
   if (msg) $("obs-url").focus();
+}
+
+/** Setup writes OBS's WebSocket settings and Tapamori's [obs] on disk, so the editor saves first and reloads after. */
+async function setupObs() {
+  const btn = $("obs-setup"), msg = $("obs-setup-msg");
+  const say = (text, err) => { msg.textContent = text; msg.classList.toggle("err", !!err); };
+  say("");
+  if (dirty) {
+    if (!(await ask("Set up OBS saves tapamori.toml. Save your changes first?", "Save", true))) return;
+    await save();
+    if (dirty) return say("Your changes are not saved, so OBS was not set up.", true);
+  }
+  btn.disabled = true;
+  say("Setting up OBS\u2026");
+  const { status, data } = await api("POST", "/api/editor/obs/setup");
+  if (status !== 200 || !data) {
+    btn.disabled = false;
+    return say(failText(status, data), true);
+  }
+  await load(); // a later save must not write the old [obs] back
+  let text = data.restart_obs ? "Restart OBS to apply." : (await obsConnected()) ? "Connected." : "Set up. Tapamori connects when OBS is running.";
+  if (data.warning) text += " " + data.warning;
+  btn.disabled = false;
+  say(text, !!data.warning);
+}
+
+/** OBS answers the scene list; the actor may still be reconnecting with the new settings, so ask twice. */
+async function obsConnected() {
+  for (let i = 0; i < 2; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 1000));
+    if ((await api("GET", "/api/editor/obs/scenes")).status === 200) return true;
+  }
+  return false;
 }
 
 function wireIntegrations() {
@@ -425,6 +470,7 @@ function wireIntegrations() {
   };
   $("integrations-open").onclick = () => openIntegrations("");
   $("int-close").onclick = () => $("integrations").close();
+  $("obs-setup").onclick = setupObs;
   for (const [key, id] of SECTIONS) {
     $(id + "-on").addEventListener("change", (e) => {
       if (e.target.checked) cfg[key] = stash[key] || fresh[key]();
@@ -467,13 +513,13 @@ function seenText(d, nowSec) {
 /** Result of a device call. Shown in the dialog (the page bar sits behind its backdrop). A 404 with a message means the device is gone, so refresh; a bare 404 is the guard (expired session). */
 function devFail(status, data) {
   if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
-  $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
+  $("dev-msg").textContent = failText(status, data);
 }
 
 async function loadDevices(keepMsg, after) {
   const { status, data } = await api("GET", "/api/editor/devices");
   if (status !== 200 || !Array.isArray(data)) {
-    $("dev-msg").textContent = status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
+    $("dev-msg").textContent = failText(status, data);
     return;
   }
   if (keepMsg !== true) $("dev-msg").textContent = "";
@@ -855,6 +901,14 @@ function renderForm() {
   $("f-target-name").textContent = targetName;
   $("f-target").placeholder = targetHint;
   setVal($("f-target"), k.target || "");
+  if (!OBS_LIST[k.action]) {
+    obsFor = null;
+    $("f-target").removeAttribute("list");
+    $("f-target-hint").hidden = true;
+  } else if (!obsFor || obsFor[0] !== k || obsFor[1] !== k.action) {
+    obsFor = [k, k.action];
+    obsNames(k.action, $("f-target"), $("f-target-hint"));
+  }
   setVal($("f-args"), k.args || "");
   $("f-keys").placeholder = DISCORD_KEYS[k.action] || "ctrl+shift+m";
   setVal($("f-keys"), k.keys || "");
@@ -886,6 +940,18 @@ function renderForm() {
   // From the layout, not the matched preset: an own label or an unknown layout would leave the select blank.
   if (k.action === "player") $("f-layout").value = k.layout === "cover" ? "player-cover" : "player-compact";
   $("f-repeat").checked = k.repeat ?? REPEAT_DEFAULT.includes(k.action);
+}
+
+/** Fills the datalist of an obs_scene or obs_mute field from OBS; free text still works. The hint says why a list is missing. */
+async function obsNames(action, input, hint) {
+  const [path, id] = OBS_LIST[action];
+  input.setAttribute("list", id);
+  const { status, data } = await api("GET", "/api/editor/obs/" + path);
+  if (input.getAttribute("list") !== id) return; // the field has moved on to another action
+  const names = status === 200 && data && Array.isArray(data.names) ? data.names.filter((n) => typeof n === "string") : null;
+  if (names) $(id).replaceChildren(...names.map((n) => new Option(n)));
+  hint.textContent = names ? "" : OBS_NO_LIST;
+  hint.hidden = !!names;
 }
 
 const waitTotal = (steps) => steps.reduce((t, s) => t + (Number.isInteger(s.wait) ? s.wait : 0), 0);
@@ -994,7 +1060,15 @@ function stepRow(k, s, i) {
   const fields = ACTIONS[a] || [];
   if (fields.includes("target")) {
     const [name, hint] = TARGET_FIELD[a] || TARGET_FIELD.launch;
-    field(name, textInput("target", hint));
+    const inp = textInput("target", hint);
+    field(name, inp);
+    if (OBS_LIST[a]) {
+      const p = document.createElement("p");
+      p.className = "hint";
+      p.hidden = true;
+      li.append(p);
+      obsNames(a, inp, p);
+    }
   }
   if (fields.includes("args")) field("Arguments", textInput("args"));
   if (fields.includes("keys")) field("Keys", textInput("keys", DISCORD_KEYS[a] || "ctrl+shift+m"));

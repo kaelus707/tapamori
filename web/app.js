@@ -82,7 +82,9 @@ var livePending = null; // a live page this deck does not have yet (another clie
 var livePage;         // last live `page` of this socket; undefined until its first message
 var swipe = null;     // the one swipe candidate: { pointerId, x0, y0 }
 var imageWait = {};  // key image path -> { ms, until }: backoff after a failed fetch, cleared by a success
-var INTEGRATION_KINDS = ['obs_scene', 'obs_record', 'obs_stream', 'obs_mute'];
+var INTEGRATION_KINDS = ['obs_scene', 'obs_record', 'obs_stream', 'obs_mute', 'obs_replay', 'obs_virtualcam', 'obs_studio', 'obs_record_pause'];
+// The newer OBS toggles and their live flag; a flag may be null while OBS has not said, or missing from an older PC.
+var OBS_FLAGS = { obs_replay: 'replay', obs_virtualcam: 'virtualcam', obs_studio: 'studio', obs_record_pause: 'record_paused' };
 var images = {};      // key image path (name?v=version) -> { src: blob URL | null, p: Promise }
 
 function show(view) {
@@ -258,12 +260,15 @@ function liveObs(o) {
       !(o.scene === null || typeof o.scene === 'string') || o.inputs_muted === null || typeof o.inputs_muted !== 'object') return null;
   var muted = Object.create(null); // no prototype: an input may be named __proto__ or constructor
   Object.keys(o.inputs_muted).forEach(function (k) { if (typeof o.inputs_muted[k] === 'boolean') muted[k] = o.inputs_muted[k]; });
-  return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted };
+  var flag = function (v) { return typeof v === 'boolean' ? v : null; };
+  return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted,
+    replay: flag(o.replay), virtualcam: flag(o.virtualcam), studio: flag(o.studio), record_paused: flag(o.record_paused) };
 }
 
-// true / false = lit or not, null = integration offline (absent, unreachable, or unknown).
+// true / false = lit or not, null = integration offline (absent, unreachable, or unknown), undefined = neutral.
 function integrationOn(kind, target, s) {
   if (!s.obs) return null;
+  if (OBS_FLAGS[kind]) return s.obs[OBS_FLAGS[kind]] === null ? undefined : s.obs[OBS_FLAGS[kind]];
   if (kind === 'obs_scene') return s.obs.scene === target;
   if (kind === 'obs_record') return s.obs.recording;
   if (kind === 'obs_stream') return s.obs.streaming;

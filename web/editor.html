@@ -108,11 +108,19 @@
           <option value="obs_record">OBS: start or stop recording</option>
           <option value="obs_stream">OBS: start or stop streaming</option>
           <option value="obs_mute">OBS: mute or unmute a source</option>
+          <option value="obs_replay">OBS: start or stop the replay buffer</option>
+          <option value="obs_replay_save">OBS: save the replay</option>
+          <option value="obs_virtualcam">OBS: start or stop the virtual camera</option>
+          <option value="obs_studio">OBS: studio mode on or off</option>
+          <option value="obs_transition">OBS: studio mode transition</option>
+          <option value="obs_record_pause">OBS: pause or resume recording</option>
+          <option value="obs_screenshot">OBS: screenshot of the program</option>
           </optgroup>
         </select>
       </label>
       <p class="hint" id="f-does" aria-live="polite"></p>
       <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
+      <p class="hint" id="f-target-hint" hidden></p>
       <label class="field" data-field="args">Arguments <input id="f-args" type="text" autocomplete="off" spellcheck="false"></label>
       <label class="field" data-field="keys">Keys <input id="f-keys" type="text" autocomplete="off" spellcheck="false" placeholder="ctrl+shift+m"></label>
       <div class="field" data-field="text">
@@ -167,6 +175,9 @@
   <div class="int-body">
     <fieldset class="int">
       <legend>OBS</legend>
+      <button class="btn" id="obs-setup" type="button" aria-describedby="obs-setup-hint">Set up OBS</button>
+      <p class="hint" id="obs-setup-hint">Turns on the WebSocket server in OBS and fills in the URL and password here.</p>
+      <p class="setup-msg" id="obs-setup-msg" role="status"></p>
       <label class="check"><input id="obs-on" type="checkbox"> Use OBS</label>
       <div class="fields" id="obs-fields">
         <label class="field">URL <input id="obs-url" type="text" autocomplete="off" spellcheck="false" placeholder="ws://127.0.0.1:4455"></label>
@@ -206,6 +217,9 @@
   <ul class="tiles" id="tiles"></ul>
   <p class="empty" id="tiles-empty" hidden>No images yet. Add one with Upload… in the form.</p>
 </dialog>
+
+<datalist id="obs-scenes"></datalist>
+<datalist id="obs-inputs"></datalist>
 
 <script src="/presets.js"></script>
 <script src="/editor.js"></script>
