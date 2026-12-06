@@ -232,6 +232,7 @@ async function load() {
     }));
     dirty = false;
     broken = false;
+    $("int-msg").textContent = ""; // the draft it spoke of is gone
     if (!cfg.pages[sel.p]) sel = { p: 0, b: -1 };
     if (!page().buttons[sel.b]) sel.b = -1;
     showBar("");
@@ -487,7 +488,7 @@ function wireIntegrations() {
   for (const [key, id] of SECTIONS) {
     $(id + "-on").addEventListener("change", (e) => {
       if (e.target.checked) cfg[key] = stash[key] || fresh[key]();
-      else { stash[key] = cfg[key]; cfg[key] = null; }
+      else { stash[key] = cfg[key]; cfg[key] = null; $("int-msg").textContent = ""; }
       changed();
     });
     // The OBS url may be absent (default).
@@ -525,17 +526,21 @@ function seenText(d, nowSec) {
 
 /** Result of a device call, shown in the section. A 404 with a message means the device is gone, so refresh; a bare 404 is the guard (expired session). */
 function devFail(status, data) {
-  if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
+  if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; devLoadFailed = false; return loadDevices(true); }
   $("dev-msg").textContent = failText(status, data);
+  devLoadFailed = false;
 }
 
+let devLoadFailed = false; // the message is a refresh error, which the next good load may clear
 async function loadDevices(keepMsg, after) {
   const { status, data } = await api("GET", "/api/editor/devices");
   if (status !== 200 || !Array.isArray(data)) {
     $("dev-msg").textContent = failText(status, data);
+    devLoadFailed = true;
     return;
   }
-  if (keepMsg !== true) $("dev-msg").textContent = "";
+  if (keepMsg !== true || devLoadFailed) $("dev-msg").textContent = "";
+  devLoadFailed = false;
   const list = $("dev-list"), now = Math.floor(Date.now() / 1000);
   // Keyed in-place update: a row that survives is never detached or moved, so an open rename input keeps focus and draft.
   const rows = new Map([...list.children].map((li) => [li.dataset.id, li]));
@@ -603,6 +608,7 @@ function deviceRow(first, now) {
       if (status === 400) { // keep the field open
         done = false;
         $("dev-msg").textContent = (data && data.error) || "Could not rename.";
+        devLoadFailed = false;
         input.focus();
         return;
       }
@@ -756,7 +762,8 @@ async function setAutostart() {
 
 async function openFile(which) {
   const { status, data } = await api("POST", "/api/editor/open/" + which);
-  sysMsg(status === 204 ? "" : failText(status, data), true);
+  if (status === 204) sysMsg("Opened in another window.");
+  else sysMsg(failText(status, data), true);
 }
 
 function wireShell() {
@@ -769,7 +776,10 @@ function wireShell() {
     showView(a.dataset.view);
     if (!fromNav) $("view-h").focus(); // the link that was clicked is hidden now
   });
-  document.addEventListener("visibilitychange", poll);
+  document.addEventListener("visibilitychange", () => {
+    poll();
+    if (view === "settings" && document.visibilityState === "visible") loadAutostart();
+  });
   $("pair-new").onclick = newPairingCode;
   document.querySelectorAll(".upd").forEach((b) => { b.onclick = () => checkUpdate(b); });
   $("autostart").addEventListener("change", setAutostart);
@@ -1570,6 +1580,7 @@ function wireActionMenu() {
   const goto = (t) => { tiles().forEach((x) => { x.tabIndex = -1; }); t.tabIndex = 0; t.focus(); };
   q.addEventListener("keydown", (e) => {
     const all = tiles();
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dlg.close(); return; } // one press, whatever the field holds
     if (e.key === "Enter" && q.value.trim() && all.length) { e.preventDefault(); all[0].click(); }
     if (e.key === "ArrowDown" && all.length) { e.preventDefault(); goto(body.querySelector('[tabindex="0"]') || all[0]); }
   });

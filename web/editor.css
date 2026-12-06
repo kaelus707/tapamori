@@ -322,7 +322,7 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
   gap: var(--layout-pad);
   padding: var(--layout-pad);
 }
-.col { min-width: 0; overflow-y: auto; padding: 20px; }
+.col { position: relative; min-width: 0; overflow-y: auto; padding: 20px; }
 .pages-col, .form-col { border-radius: var(--panel-r); background: var(--panel); box-shadow: var(--panel-shadow); }
 .pages-col { border-right: 1px solid var(--col-line); }
 .form-col { border-left: 1px solid var(--col-line); }

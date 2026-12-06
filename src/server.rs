@@ -256,18 +256,15 @@ fn category(a: &Action) -> &'static str {
     }
 }
 
-async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
-    if !authorized(&st, &headers) {
-        return err(StatusCode::UNAUTHORIZED, "Not paired");
-    }
-    // Read, parse and publish under the deck lock so overlapping reloads cannot interleave.
-    let mut deck = st.deck.lock().unwrap();
+/// Read, parse and publish tapamori.toml under the caller's deck lock so overlapping reloads cannot interleave.
+/// Returns the parse error, if any; the previous deck stays live then.
+fn reload_config(st: &Shared, deck: &mut Deck) -> Option<String> {
     let loaded = std::fs::read_to_string(&st.config_path)
         .map_err(|e| format!("could not read {}: {e}", st.config_path.display()))
         .and_then(|src| config::parse(&src));
-    let error = match loaded {
+    match loaded {
         Ok(new) => {
-            replace_deck(&st, &mut deck, new);
+            replace_deck(st, deck, new);
             *st.last_error.lock().unwrap() = None;
             None
         }
@@ -279,7 +276,15 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
             }
             Some(e)
         }
-    };
+    }
+}
+
+async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&st, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "Not paired");
+    }
+    let mut deck = st.deck.lock().unwrap();
+    let error = reload_config(&st, &mut deck);
     let refs = image_refs(&deck, &st.images_dir);
     let mut id = 0;
     let pages: Vec<_> = deck
@@ -1008,7 +1013,8 @@ async fn editor_status(State(st): State<Shared>) -> Response {
     } else {
         "disconnected"
     };
-    let error = st.last_error.lock().unwrap().clone();
+    // Same side effects as an iPad poll, so a hand-edited tapamori.toml shows without a deck open.
+    let error = reload_config(&st, &mut st.deck.lock().unwrap());
     let status = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "port": st.port,
@@ -1101,7 +1107,10 @@ async fn editor_check_update(State(st): State<Shared>) -> Response {
             json!({ "status": "newer", "latest": latest, "url": url })
         }
         update::Outcome::Current | update::Outcome::NoRelease => json!({ "status": "current" }),
-        update::Outcome::Failed(error) => json!({ "status": "failed", "error": error }),
+        update::Outcome::Failed(error) => {
+            logln!("[update] {error}");
+            json!({ "status": "failed", "error": error })
+        }
     };
     Json(result).into_response()
 }
@@ -2583,10 +2592,13 @@ mod tests {
                 "autostart": true,
             }),
         );
-        *f.state.last_error.lock().unwrap() = Some("invalid TOML".into());
+        std::fs::write(&f.state.config_path, "port = [").unwrap();
         let (status, value, _, _) = send(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(value["error"], "invalid TOML");
+        assert!(value["error"].is_string());
+        std::fs::write(&f.state.config_path, "port = 0").unwrap();
+        let (_, value, _, _) = send(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+        assert!(value["error"].is_null());
 
         let toml = "port = 0\n[obs]\n";
         let configured = fx_with(toml, config::parse(toml).unwrap());
