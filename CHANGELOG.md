@@ -25,7 +25,7 @@ Pre-release: v0.12.0-rc.1.
 - OBS: `obs_replay`, `obs_replay_save`, `obs_virtualcam`, `obs_studio`, `obs_transition`, `obs_record_pause` and `obs_screenshot`, also as macro steps. The deck lights them from OBS's live state.
 - OBS: **Set up OBS** in the editor's Integrations panel turns on OBS's WebSocket server with a password and fills in `[obs]`. It changes OBS's settings only on that click.
 - OBS: the editor lists OBS's scenes and audio sources for `obs_scene` and `obs_mute` while OBS is connected.
-- Discord: `discord_mute` and `discord_deafen` press Discord's Toggle Mute and Toggle Deafen shortcuts (`keys` can override them). `discord_sound` mutes Discord's voice audio on the PC and lights up while muted. All three also work as macro steps and do not take `repeat`.
+- Discord: `discord_mute` and `discord_deafen` press Discord's Toggle Mute and Toggle Deafen shortcuts (`keys` can override them). `discord_sound` mutes Discord's voice audio on the PC, on any output device, and lights up while muted. All three also work as macro steps and do not take `repeat`.
 
 ### Changed
 
@@ -288,7 +288,10 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.9.0-rc.1...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.12.0-rc.1...HEAD
+[0.12.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.12.0-rc.1
+[0.11.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.11.0-rc.1
+[0.10.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.10.0-rc.1
 [0.9.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.9.0-rc.1
 [0.8.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.8.0-rc.1
 [0.7.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.7.0-rc.1

@@ -241,7 +241,7 @@ text = "We are live!\n"
 **`multi`**
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
-- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock` and the OBS actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
+- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock`, the OBS actions and the Discord actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
@@ -350,14 +350,20 @@ While OBS is connected, the editor offers its scenes and audio sources as a list
 
 Buttons light up for the active scene and while recording, streaming, paused, the replay buffer, the virtual camera, studio mode or a mute is on. When OBS cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
 
+OBS behaviours to know:
+
+- In OBS's simple output mode with the recording quality "Same as stream", OBS cannot pause a recording: **Pause recording** is accepted but nothing pauses. Choose another recording quality in `Settings -> Output`.
+- When a scene has no sources, OBS asks on the PC before it starts the replay buffer or a stream, and the button seems to do nothing until you answer there.
+- The replay buffer must be turned on in `Settings -> Output`, and the virtual camera needs OBS's installer version.
+- In studio mode, a scene button still switches the program scene directly. Use **Transition** to move the preview to program.
+- **Set up OBS** sets up OBS on this PC. It replaces an `[obs]` address that points to another PC, after asking. If you change OBS's password later, choose **Set up OBS** again.
+
 Changes to this section apply without restarting Tapamori. In the editor, open **Integrations** to set it. The stored password is never shown: the field stays empty, and leaving it empty keeps the old password.
 
 ### Discord
 
-Discord needs no setup in Tapamori.
-
-- **Mute** and **Deafen** press Discord's own shortcuts, `Ctrl+Shift+M` and `Ctrl+Shift+D`, which work while Discord is in the background. If you changed them in Discord (`User Settings -> Keybinds`), enter the same keys in the button's `keys`. Tapamori cannot read Discord's mute state, so these buttons do not light up.
-- **Discord sound** mutes Discord's audio in the Windows volume mixer, so you hear nothing from the call while Discord itself stays unchanged. Tapamori picks the audio Windows reports as Discord's active one, so notification sounds may go quiet too. The button lights up while muted. When Discord plays no audio, a press shows "Discord is not playing audio".
+- **Mute** and **Deafen** press a Discord keyboard shortcut, by default `Ctrl+Shift+M` (Toggle Mute) and `Ctrl+Shift+D` (Toggle Deafen). Discord's built-in shortcuts may only work while the Discord window has focus, and the keys also reach the app in front. For keys that work while you are in a game or in OBS, add a keybind for Toggle Mute and Toggle Deafen in Discord (`User Settings -> Keybinds`), using a combination no other program uses, such as `ctrl+alt+shift+m`, and enter the same keys in the button's `keys`. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus. Tapamori cannot read Discord's mute state, so these buttons do not light up.
+- **Discord sound** mutes Discord's audio in the Windows volume mixer, so you hear nothing from the call while Discord itself stays unchanged. Tapamori looks on every output device and picks the audio Windows reports as Discord's active one, so notification sounds may go quiet too. The button lights up while muted. When Discord plays no audio, a press shows "Discord is not playing audio". The mute stays in Windows, also after Tapamori or Discord closes, until you press the button again or unmute Discord in the Windows volume mixer.
 
 ```toml
 [[button]]
@@ -368,7 +374,7 @@ action = "discord_mute"
 [[button]]
 label = "Deafen"
 action = "discord_deafen"
-keys = "ctrl+alt+d"
+keys = "ctrl+alt+shift+d"
 
 [[button]]
 label = "Discord sound"
