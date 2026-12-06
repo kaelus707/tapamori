@@ -2,9 +2,12 @@
 // Config values only ever reach the page through textContent, value and attributes, never innerHTML.
 "use strict";
 
-// The tray opens /edit#<secret>. Keep the secret in memory only and drop it from the address bar at once.
+// The tray opens /edit?view=<section>#<secret>. Keep the secret in memory only and drop it from the address bar at once.
 const editorSecret = /^#[0-9a-f]{64}$/.test(location.hash) ? location.hash.slice(1) : "";
-history.replaceState(null, "", "/edit");
+const VIEWS = { overview: "Overview", buttons: "Buttons", connect: "Connect", devices: "Devices", settings: "Settings" };
+let view = new URLSearchParams(location.search).get("view");
+if (!Object.hasOwn(VIEWS, view)) view = "overview";
+history.replaceState(null, "", "/edit?view=" + view);
 
 const ACTIONS = {
   launch: ["target", "args"],
@@ -57,7 +60,9 @@ const DRAG_PX = 6;
 const SAVED_KEY = "tapamori.editor.saved";
 const NOTICE = "Saving rewrites tapamori.toml. Comments are not kept; the previous file is saved as tapamori.toml.bak.";
 const OFFLINE = "Tapamori is not running. Start it, then reload this page.";
-const EXPIRED = "This editor session has ended. Open the editor from the Tapamori tray menu (Edit buttons).";
+const EXPIRED = "This session has ended. Open Tapamori from the tray menu.";
+const OBS_TEXT = { connected: "Connected", disconnected: "Not connected", off: "Not set up" };
+const POLL_MS = 5000;
 
 let cfg = null;   // EditConfig from the server
 let symbols = []; // the symbol names the server allows, in catalog order
@@ -78,7 +83,7 @@ let freshLabel = new WeakSet();
 // Matching only then, not per keystroke, keeps "Own …" open while its field is being typed into.
 let formOf = null, formPreset = null, formOwn = false; // formOwn: "Own …" chosen, so a matching preset must not show
 let obsFor = null; // [key, action] whose OBS names the form asked for, so typing does not ask again
-// An integration section switched off in the dialog, so switching it back on restores it.
+// An integration section switched off in Settings, so switching it back on restores it.
 let stash = {};
 let edits = 0; // counts changes, so an edit made while a save is in flight stays unsaved
 let drag = null; // pointer drag of a preview key, see wireDrag
@@ -185,7 +190,7 @@ function errorBar(status, data, withReload) {
   showBar(msg, "error", withReload ? { label: "Reload", run: load } : null);
 }
 
-/** A failed call's message for a dialog, where the page bar sits behind the backdrop. A bare 404 is the guard (expired session). */
+/** A failed call's message shown where it happened (a dialog hides the page bar behind its backdrop). A bare 404 is the guard (expired session). */
 function failText(status, data) {
   return status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
 }
@@ -209,10 +214,10 @@ function ask(text, okLabel, okFirst) {
 }
 
 async function load() {
-  loading = $("editor").inert = true;
+  loading = $("editor").inert = $("draft-settings").inert = true;
   renderTop();
   const { status, data } = await api("GET", "/api/editor/config");
-  loading = $("editor").inert = false;
+  loading = $("editor").inert = $("draft-settings").inert = false;
   dropThumbs();
   if (status === 200) {
     cfg = data.config;
@@ -296,7 +301,7 @@ function stepsProblem(k, c, names) {
 }
 
 function check(c) {
-  // URL findings open the Integrations dialog instead of choosing a key.
+  // URL findings show in Settings, at the Integrations field, instead of choosing a key.
   if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://.", dialog: true };
   const names = [];
   for (let p = 0; p < c.pages.length; p++) {
@@ -332,7 +337,7 @@ async function save() {
     showBar(found.msg, "error");
     checkShown = true;
     if (found.dialog) return openIntegrations(found.msg);
-    if ($("integrations").open) $("integrations").close();
+    showView("buttons");
     sel = { p: found.p, b: found.b };
     render();
     if (found.step !== undefined) focusStep(found.step);
@@ -379,7 +384,7 @@ function changed() {
 }
 
 function render() {
-  $("editor").hidden = !cfg;
+  $("editor").hidden = $("draft-settings").hidden = !cfg;
   renderTop();
   renderPages();
   // A pressed key whose page or key changed (a reload, a jump to an invalid page) loses its gesture;
@@ -430,13 +435,11 @@ function renderIntegrations() {
   }
 }
 
+/** A save refused for an Integrations finding shows it in Settings, at the field. */
 function openIntegrations(msg) {
-  $("int-msg").textContent = msg || "";
-  $("obs-setup-msg").textContent = "";
-  renderIntegrations();
-  const dlg = $("integrations");
-  if (!dlg.open) dlg.showModal();
-  if (msg) $("obs-url").focus();
+  showView("settings");
+  $("int-msg").textContent = msg;
+  $("obs-url").focus();
 }
 
 /** Setup writes OBS's WebSocket settings and Tapamori's [obs] on disk, so the editor saves first and reloads after. */
@@ -480,8 +483,6 @@ function wireIntegrations() {
   const fresh = {
     obs: () => ({ url: null, password: null, password_set: false, clear_password: false }),
   };
-  $("integrations-open").onclick = () => openIntegrations("");
-  $("int-close").onclick = () => $("integrations").close();
   $("obs-setup").onclick = setupObs;
   for (const [key, id] of SECTIONS) {
     $(id + "-on").addEventListener("change", (e) => {
@@ -522,7 +523,7 @@ function seenText(d, nowSec) {
   return "Last seen " + DATE.format(new Date(d.last_seen * 1000));
 }
 
-/** Result of a device call. Shown in the dialog (the page bar sits behind its backdrop). A 404 with a message means the device is gone, so refresh; a bare 404 is the guard (expired session). */
+/** Result of a device call, shown in the section. A 404 with a message means the device is gone, so refresh; a bare 404 is the guard (expired session). */
 function devFail(status, data) {
   if (status === 404 && data && data.error) { $("dev-msg").textContent = data.error; return loadDevices(true); }
   $("dev-msg").textContent = failText(status, data);
@@ -624,7 +625,7 @@ function deviceRow(first, now) {
       const rows = [...list.children], at = rows.indexOf(li);
       return loadDevices(false, () => {
         const now = [...list.children];
-        (now[at] || now[at - 1]) ? (now[at] || now[at - 1]).querySelector(".dev-name").focus() : $("dev-close").focus();
+        (now[at] || now[at - 1]) ? (now[at] || now[at - 1]).querySelector(".dev-name").focus() : $("view-h").focus();
       });
     }
     devFail(status, data);
@@ -635,22 +636,157 @@ function deviceRow(first, now) {
   return li;
 }
 
-function wireDevices() {
-  $("devices-open").onclick = async () => {
-    $("dev-msg").textContent = "";
-    $("devices").showModal();
-    await loadDevices();
-  };
-  $("dev-close").onclick = () => $("devices").close();
+/** The shell: one section shows; the query names it and the draft stays, whatever is shown. */
+function showView(v) {
+  view = v;
+  history.replaceState(null, "", "?view=" + v + location.hash);
+  document.querySelectorAll(".views > .view").forEach((s) => { s.hidden = s.dataset.view !== v; });
+  document.querySelectorAll(".nav a").forEach((a) => {
+    if (a.dataset.view === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  $("view-h").textContent = VIEWS[v];
+  document.title = "Tapamori: " + VIEWS[v];
+  if (v === "devices") $("dev-msg").textContent = "";
+  if (v === "settings") loadAutostart();
+  poll();
+}
+
+// Overview, Connect and Devices refresh on entry, then every 5 s while shown and the tab is visible.
+const POLLS = { overview: loadStatus, connect: loadConnect, devices: () => loadDevices(true) };
+let pollTimer = 0;
+function poll() {
+  clearTimeout(pollTimer);
+  if (!POLLS[view] || document.visibilityState !== "visible") return;
+  POLLS[view]();
+  pollTimer = setTimeout(poll, POLL_MS);
+}
+
+/** Rebuilds a list of deck addresses only when they change, so a poll does not flicker. */
+function fillUrls(ul, urls) {
+  if (ul.dataset.urls === urls.join(" ")) return;
+  ul.dataset.urls = urls.join(" ");
+  ul.replaceChildren(...urls.map((u) => {
+    const li = document.createElement("li");
+    li.textContent = u;
+    return li;
+  }));
+}
+
+/** Overview: what runs now (the running port, not the draft's), read-only. */
+async function loadStatus() {
+  const { status, data } = await api("GET", "/api/editor/status");
+  if (status !== 200 || !data) { $("ov-msg").textContent = failText(status, data); return; }
+  $("ov-msg").textContent = "";
+  fillUrls($("ov-urls"), data.urls);
+  $("ov-nonet").hidden = data.urls.length > 0;
+  $("ov-port").textContent = "Port " + data.port;
+  const d = data.devices;
+  $("ov-dev").textContent = d.total ? d.total + " paired · " + d.online + " online" : "No devices paired";
+  $("ov-obs").textContent = OBS_TEXT[data.obs] || data.obs;
+  $("ov-err-row").hidden = !data.error;
+  $("ov-err").textContent = data.error || "";
+  $("ov-ver").textContent = "v" + data.version;
+}
+
+async function loadConnect() {
+  const { status, data } = await api("GET", "/api/editor/connect");
+  if (status !== 200 || !data) { $("con-msg").textContent = failText(status, data); return; }
+  $("con-msg").textContent = "";
+  $("con-code").textContent = data.code;
+  const has = data.urls.length > 0 && !!data.qr;
+  $("con-address").hidden = !has;
+  $("con-nonet").hidden = has;
+  const qr = $("con-qr");
+  if (has && qr.getAttribute("src") !== data.qr) {
+    qr.src = data.qr;
+    qr.alt = "QR code for " + data.urls[0];
+  }
+  fillUrls($("con-urls"), data.urls);
+}
+
+async function newPairingCode() {
+  if (!(await ask("Generate a new code and unpair all devices?", "New code"))) return;
+  const { status, data } = await api("POST", "/api/editor/pairing/new");
+  $("pair-msg").textContent = status === 200 ? "" : failText(status, data);
+  loadConnect();
+}
+
+/** Contacts GitHub only on this click; the result shows next to the button. */
+async function checkUpdate(btn) {
+  const out = $(btn.dataset.out), say = (err, ...parts) => { out.replaceChildren(...parts); out.classList.toggle("err", err); };
+  say(false, "Checking…");
+  const { status, data } = await api("POST", "/api/editor/update/check");
+  if (status === 409) return say(false, "A check is already running");
+  if (status !== 200 || !data) return say(true, failText(status, data));
+  if (data.status === "current") return say(false, "Up to date");
+  if (data.status !== "newer") return say(true, "Could not check for updates: " + (data.error || "unknown error"));
+  say(false, "Version " + data.latest + " is available");
+  if (/^https:\/\//.test(data.url || "")) {
+    const a = document.createElement("a");
+    a.href = data.url;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = "Open the release page";
+    out.append(" · ", a);
+  }
+}
+
+function sysMsg(text, err) {
+  $("sys-msg").textContent = text;
+  $("sys-msg").classList.toggle("err", !!err);
+}
+
+async function loadAutostart() {
+  const { status, data } = await api("GET", "/api/editor/status");
+  if (status === 200 && data) $("autostart").checked = !!data.autostart;
+  else sysMsg(failText(status, data), true);
+}
+
+/** The PUT can wait on a Windows message box (a legacy Startup shortcut), so the switch is locked until it ends. */
+async function setAutostart() {
+  const sw = $("autostart"), had = document.activeElement === sw;
+  sw.disabled = true;
+  sysMsg("");
+  const { status, data } = await api("PUT", "/api/editor/autostart", { on: sw.checked });
+  if (status !== 200) { sw.checked = !sw.checked; sysMsg(failText(status, data), true); }
+  await loadAutostart();
+  sw.disabled = false;
+  if (had) sw.focus();
+}
+
+async function openFile(which) {
+  const { status, data } = await api("POST", "/api/editor/open/" + which);
+  sysMsg(status === 204 ? "" : failText(status, data), true);
+}
+
+function wireShell() {
+  // Plain clicks switch in place; a click with a modifier is left to the browser.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("a[data-view]");
+    if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const fromNav = !!a.closest(".nav");
+    showView(a.dataset.view);
+    if (!fromNav) $("view-h").focus(); // the link that was clicked is hidden now
+  });
+  document.addEventListener("visibilitychange", poll);
+  $("pair-new").onclick = newPairingCode;
+  document.querySelectorAll(".upd").forEach((b) => { b.onclick = () => checkUpdate(b); });
+  $("autostart").addEventListener("change", setAutostart);
+  $("open-log").onclick = () => openFile("log");
+  $("open-toml").onclick = () => openFile("toml");
 }
 
 function renderTop() {
   $("save").disabled = !dirty || broken || saving || loading;
   const note = dirty ? "Unsaved changes" : "";
   if ($("dirty").textContent !== note) $("dirty").textContent = note; // a live region: rewriting the same text would announce it on every keystroke
-  $("port").disabled = !cfg || loading;
-  $("integrations-open").disabled = !cfg || loading; // outside #editor, so the reload lock needs it too
-  if (cfg) setVal($("port"), String(cfg.port));
+  $("toml-note").hidden = !dirty;
+  $("port").disabled = $("columns").disabled = !cfg || loading;
+  if (cfg) {
+    setVal($("port"), String(cfg.port));
+    setVal($("columns"), String(cfg.columns));
+  }
   $("theme").disabled = !cfg || loading;
   $("mode").disabled = !cfg || loading;
   if (cfg) {
@@ -1652,11 +1788,11 @@ function shortcut(e) {
   const modal = document.querySelector("dialog[open]");
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
     e.preventDefault();
-    if (!modal || modal.id === "integrations") save(); // settings are saved from their dialog too
+    if (!modal) save();
     return;
   }
-  // A held key keeps its index until release, so no shortcut may move or delete keys meanwhile.
-  if (modal || drag || loading || e.target.closest("input, select, textarea") || !button()) return;
+  // A held key keeps its index until release, so no shortcut may move or delete keys meanwhile. Only Buttons shows the chosen key.
+  if (view !== "buttons" || modal || drag || loading || e.target.closest("input, select, textarea") || !button()) return;
   if (e.key === "Delete" && !e.ctrlKey && !e.altKey && !e.metaKey) {
     e.preventDefault();
     deleteButton();
@@ -1684,6 +1820,17 @@ function wire() {
     if (Number.isInteger(n) && n >= 0 && n <= 65535 && n !== cfg.port) { cfg.port = n; changed(); }
   });
   $("port").addEventListener("change", (e) => { e.target.value = String(cfg.port); });
+  // Default columns: every page without its own columns must still fit.
+  $("columns").addEventListener("input", (e) => {
+    const n = e.target.valueAsNumber;
+    if (!(Number.isInteger(n) && n >= 1 && n <= 12) || n === cfg.columns) return;
+    const blocked = cfg.pages.find((pg) => pg.columns == null && columnsBlocker(pg, n));
+    if (blocked) return showBar(columnsBlocker(blocked, n), "error");
+    if ($("bar-msg").textContent.startsWith("Cannot use ")) showBar("");
+    cfg.columns = n;
+    changed();
+  });
+  $("columns").addEventListener("change", (e) => { e.target.value = String(cfg.columns); });
   $("theme").addEventListener("change", (e) => {
     cfg.theme = e.target.value === "matte" ? null : e.target.value; // matte is the default, never written
     changed();
@@ -1846,7 +1993,7 @@ function wire() {
   wireDrag();
   wireSymbols();
   wireIntegrations();
-  wireDevices();
+  wireShell();
   document.addEventListener("keydown", shortcut);
 
   window.addEventListener("beforeunload", (e) => {
@@ -1857,7 +2004,8 @@ function wire() {
 if (!editorSecret) {
   $("nosecret").hidden = false;
 } else {
-  $("top").hidden = false;
+  $("app").hidden = false;
   wire();
+  showView(view);
   load();
 }

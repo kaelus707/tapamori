@@ -7,29 +7,27 @@
 <meta name="color-scheme" content="dark light">
 <link rel="icon" href="/icon.png">
 <link rel="stylesheet" href="/editor.css">
-<title>Tapamori: edit buttons</title>
+<title>Tapamori</title>
 </head>
 <body>
-<p id="nosecret" class="nosecret" hidden>Open the editor from the Tapamori tray menu (Edit buttons).</p>
+<p id="nosecret" class="nosecret" hidden>Open Tapamori from the tray menu.</p>
 
-<header class="top" id="top" hidden>
-  <img class="mark" src="/icon.png" alt="" width="24" height="24">
-  <h1>Edit buttons</h1>
+<div class="app" id="app" hidden>
+<nav class="side" aria-label="Tapamori">
+  <p class="brand"><img class="mark" src="/icon.png" alt="" width="24" height="24"> Tapamori</p>
+  <ul class="nav">
+    <li><a href="?view=overview" data-view="overview"><svg aria-hidden="true"><use href="/icons.svg#home-simple"/></svg>Overview</a></li>
+    <li><a href="?view=buttons" data-view="buttons"><svg aria-hidden="true"><use href="/icons.svg#view-columns-2"/></svg>Buttons</a></li>
+    <li><a href="?view=connect" data-view="connect"><svg aria-hidden="true"><use href="/icons.svg#link"/></svg>Connect</a></li>
+    <li><a href="?view=devices" data-view="devices"><svg aria-hidden="true"><use href="/icons.svg#antenna-signal"/></svg>Devices</a></li>
+    <li><a href="?view=settings" data-view="settings"><svg aria-hidden="true"><use href="/icons.svg#settings"/></svg>Settings</a></li>
+  </ul>
+</nav>
+
+<div class="main">
+<header class="top" id="top">
+  <h1 id="view-h" tabindex="-1"></h1>
   <p class="dirty" id="dirty" aria-live="polite"></p>
-  <button class="btn" id="integrations-open" type="button" aria-haspopup="dialog">Integrations</button>
-  <button class="btn" id="devices-open" type="button" aria-haspopup="dialog">Devices</button>
-  <label class="port">Design <select id="theme">
-    <option value="matte">Matte</option>
-    <option value="neon">Neon</option>
-    <option value="ipad">iPad</option>
-    <option value="control">Control Center</option>
-  </select></label>
-  <label class="port">Mode <select id="mode">
-    <option value="system">System</option>
-    <option value="dark">Dark</option>
-    <option value="light">Light</option>
-  </select></label>
-  <label class="port">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric"></label>
   <button class="btn" id="discard" type="button">Discard</button>
   <button class="btn primary" id="save" type="button" disabled>Save</button>
 </header>
@@ -37,7 +35,26 @@
 <div class="bar" id="bar" role="alert" hidden><span id="bar-msg"></span><button class="btn" id="bar-act" type="button" hidden></button></div>
 <p class="bar info" id="restart" role="status" hidden>Restart Tapamori to use the new port</p>
 
-<main class="layout" id="editor" hidden>
+<main class="views">
+<section class="view page" data-view="overview" hidden>
+  <p class="msg" id="ov-msg" role="alert"></p>
+  <div class="grp">
+    <dl class="facts">
+      <div><dt>Address</dt><dd><ul class="urls" id="ov-urls"></ul><p class="warn" id="ov-nonet" hidden>No network found. Connect this PC to your local network.</p><span class="sub" id="ov-port"></span></dd></div>
+      <div><dt>Devices</dt><dd><span id="ov-dev"></span> <a href="?view=devices" data-view="devices">Manage</a></dd></div>
+      <div><dt>OBS</dt><dd><span id="ov-obs"></span> <a href="?view=settings" data-view="settings">Settings</a></dd></div>
+      <div id="ov-err-row" hidden><dt>Configuration error</dt><dd class="err" id="ov-err"></dd></div>
+      <div><dt>Version</dt><dd><span id="ov-ver"></span> <button class="btn upd" type="button" data-out="ov-upd">Check for updates</button><span class="upd-out" id="ov-upd" role="status"></span></dd></div>
+    </dl>
+  </div>
+  <div class="row quick">
+    <a class="btn" href="?view=buttons" data-view="buttons">Edit buttons</a>
+    <a class="btn" href="?view=connect" data-view="connect">Connect a device</a>
+  </div>
+</section>
+
+<section class="view buttons" data-view="buttons" hidden>
+<div class="layout" id="editor" hidden>
   <section class="col pages-col" aria-labelledby="pages-h">
     <h2 id="pages-h">Pages</h2>
     <ul class="page-list" id="page-list"></ul>
@@ -138,25 +155,62 @@
         <kbd>Delete</kbd> deletes, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves.</p>
     </div>
   </section>
-</main>
+</div>
+</section>
 
-<dialog class="ask" id="ask">
-  <form method="dialog">
-    <p id="ask-text"></p>
-    <div class="row end">
-      <button class="btn" value="" type="submit">Cancel</button>
-      <button class="btn primary" id="ask-ok" value="ok" type="submit"></button>
+<section class="view page" data-view="connect" hidden>
+  <div class="grp connect">
+    <p class="msg" id="con-msg" role="alert"></p>
+    <div class="qr" id="con-address" hidden>
+      <img id="con-qr" alt="" width="200" height="200">
+      <ul class="urls" id="con-urls"></ul>
     </div>
-  </form>
-</dialog>
-
-<dialog class="pick integrations" id="integrations" aria-labelledby="int-h">
-  <div class="pick-head">
-    <h2 id="int-h">Integrations</h2>
-    <button class="btn" id="int-close" type="button">Close</button>
+    <p class="warn" id="con-nonet" hidden>No network found. Connect this PC to your local network.</p>
+    <div class="con-info">
+      <p class="hint">Scan the QR code with the iPad camera, then enter the code. The iPad and this PC must be on the same network.</p>
+      <h2 id="con-code-h">Pairing code</h2>
+      <p class="code" id="con-code" aria-labelledby="con-code-h"></p>
+      <button class="btn" id="pair-new" type="button" aria-describedby="pair-note">New pairing code…</button>
+      <p class="hint" id="pair-note">Applies at once: every paired device must enter the new code.</p>
+      <p class="msg" id="pair-msg" role="alert"></p>
+    </div>
   </div>
-  <p class="pick-msg" id="int-msg" role="alert"></p>
-  <div class="int-body">
+</section>
+
+<section class="view page" data-view="devices" hidden>
+  <div class="grp">
+    <p class="hint dev-hint">Applies at once. Renaming and unpairing are not part of tapamori.toml.</p>
+    <p class="msg" id="dev-msg" role="alert"></p>
+    <ul class="dev-list" id="dev-list"></ul>
+    <p class="empty" id="dev-empty" hidden>No devices paired. <a href="?view=connect" data-view="connect">Connect a device</a></p>
+  </div>
+</section>
+
+<section class="view page" data-view="settings" hidden>
+  <div id="draft-settings">
+  <section class="grp" aria-labelledby="deck-h">
+    <h2 id="deck-h">Deck</h2>
+    <div class="fields set-fields">
+      <label class="field">Design <select id="theme">
+        <option value="matte">Matte</option>
+        <option value="neon">Neon</option>
+        <option value="ipad">iPad</option>
+        <option value="control">Control Center</option>
+      </select></label>
+      <label class="field">Mode <select id="mode">
+        <option value="system">System</option>
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+      </select></label>
+      <label class="field">Default columns <input id="columns" type="number" min="1" max="12" step="1" inputmode="numeric"></label>
+      <label class="field">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric" aria-describedby="port-hint"></label>
+      <p class="hint" id="port-hint">Applies after restarting Tapamori</p>
+    </div>
+  </section>
+
+  <section class="grp" aria-labelledby="int-h">
+    <h2 id="int-h">Integrations</h2>
+    <p class="msg" id="int-msg" role="alert"></p>
     <fieldset class="int">
       <legend>OBS</legend>
       <button class="btn" id="obs-setup" type="button" aria-describedby="obs-setup-hint">Set up OBS</button>
@@ -170,18 +224,34 @@
       </div>
     </fieldset>
     <p class="hint">The password is stored as plain text in tapamori.toml.</p>
+  </section>
   </div>
-</dialog>
 
-<dialog class="pick devices" id="devices" aria-labelledby="dev-h">
-  <div class="pick-head">
-    <h2 id="dev-h">Devices</h2>
-    <button class="btn" id="dev-close" type="button">Close</button>
-  </div>
-  <p class="pick-msg" id="dev-msg" role="alert"></p>
-  <p class="hint dev-hint">Renaming and unpairing take effect at once. They are not part of tapamori.toml.</p>
-  <ul class="dev-list" id="dev-list"></ul>
-  <p class="empty" id="dev-empty" hidden>No devices paired. Show the pairing code from the tray menu.</p>
+  <section class="grp" aria-labelledby="sys-h">
+    <h2 id="sys-h">System</h2>
+    <p class="hint">Applies at once</p>
+    <label class="check"><input id="autostart" type="checkbox" role="switch"> Start with Windows</label>
+    <div class="row start"><button class="btn upd" type="button" data-out="set-upd">Check for updates</button><span class="upd-out" id="set-upd" role="status"></span></div>
+    <div class="row start">
+      <button class="btn" id="open-log" type="button">Open log</button>
+      <button class="btn" id="open-toml" type="button" aria-describedby="toml-note">Edit tapamori.toml</button>
+    </div>
+    <p class="hint" id="toml-note" hidden>Save or discard your changes here first</p>
+    <p class="setup-msg" id="sys-msg" role="status"></p>
+  </section>
+</section>
+</main>
+</div>
+</div>
+
+<dialog class="ask" id="ask">
+  <form method="dialog">
+    <p id="ask-text"></p>
+    <div class="row end">
+      <button class="btn" value="" type="submit">Cancel</button>
+      <button class="btn primary" id="ask-ok" value="ok" type="submit"></button>
+    </div>
+  </form>
 </dialog>
 
 <dialog class="pick symbols" id="symbols" aria-labelledby="sym-h">
