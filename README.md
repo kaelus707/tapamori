@@ -78,7 +78,7 @@ The **Action** menu has presets for common tasks.
 
 - **Open** includes File Explorer, Calculator, Notepad, Paint, Task Manager, Windows Settings, Control Panel, Command Prompt and Windows Terminal.
 - **Shortcut** includes Screenshot, Copy, Paste, Cut, Undo, Redo, Select all, Show desktop, Task view, Clipboard history and Close window.
-- **Media** includes Play / Pause, Next track, Previous track, Mute, Volume up, Volume down and Volume slider.
+- **Media** includes Play / Pause, Next track, Previous track, Mute, Volume up, Volume down, Volume slider and Mute microphone.
 - **System** includes Lock PC.
 
 Under **Custom**, choose **Own program, file or link…** to enter a target or **Own key combination…** to enter a shortcut of your own.
@@ -108,7 +108,7 @@ If the file has a mistake, the iPad shows an error bar with the line number. The
 | `theme` | Design for the deck and editor. See Design. | `"matte"` |
 | `mode` | `system`, `dark` or `light`. See Design. | `"system"` |
 
-Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button, shown in file order.
+Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button. Buttons flow left to right in file order unless they have a place of their own; see Layout.
 
 | Button field | Meaning |
 |---|---|
@@ -119,6 +119,8 @@ Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button, 
 | `color` | Accent color as `#rgb` or `#rrggbb`. Optional. |
 | `action` | What the button does. Required. See Actions. |
 | `target`, `args`, `keys`, `text`, `stat`, `steps`, `layout` | Depend on the action. See Actions. |
+| `row`, `col` | The cell of the button's top-left corner, counted from 1. Both or neither. Optional. See Layout. |
+| `size` | Width x height in cells, such as `"2x2"`, or `"full"` / `"fullx2"` for the whole width. Optional. See Layout. |
 | `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Only the actions marked in the Actions table take it. |
 
 The button shows a loaded `image` first. While the image loads or if it is missing, the button shows `symbol` if set, then falls back to `icon`. Use `symbol = "<name>"` on a button (`[[button]]` or `[[page.button]]`). Macro steps have their own fields, listed below.
@@ -146,6 +148,44 @@ icon = "🔊"
 action = "volume"
 ```
 
+## Layout
+
+Each page is a grid of `columns` cells per row. A button without `row` and `col` takes the next free spot that fits it, in file order, so a file without them looks as it did before. A button with `row` and `col` sits exactly there, and cells nobody uses stay empty. In the editor, dragging or resizing a button pins every button on that page to its cell.
+
+- `col` is 1 to the page's `columns`, and `row` is 1 to 100.
+- `size` is `"WxH"`: W is 1 to `columns`, H is 1 to 6. `"full"` is the whole width at the button's normal height, and `"fullxH"` sets the height too.
+- The normal size is 1x1. `volume` is `full` x 1, a Compact `player` `full` x 2 and a Cover `player` `full` x 4.
+- The smallest sizes: `volume` 2x1 (always one row tall), Compact `player` 4x2, Cover `player` 4x4.
+- Two buttons on the same cell, a button that sticks out past `columns`, or a size below the smallest are load errors with the button's line number.
+- A larger button shows a larger icon, and a larger `stat` tile a larger value.
+
+```toml
+columns = 5
+
+[[button]]
+label = "Mute"
+action = "mute"
+row = 1
+col = 1
+
+[[button]]
+label = "CPU"
+action = "stat"
+stat = "cpu"
+row = 1
+col = 4
+size = "2x2"
+
+[[button]]
+label = "Volume"
+action = "volume"
+row = 3
+col = 1
+size = "full"
+```
+
+Here the cells 2 and 3 of the first two rows stay empty.
+
 ## Design
 
 Choose **Matte** (the default), **Neon**, **iPad** or **Control Center** in the editor's **Design** menu. The editor previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
@@ -171,7 +211,7 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `volume_up`, `volume_down` | Media keys. They show the current volume. | | yes, on by default |
 | `mute`, `play_pause` | Media keys. They light up while muted or playing. | | yes |
 | `next`, `previous` | Media keys. | | yes |
-| `volume` | A full-width slider that sets the system volume directly. | | no |
+| `volume` | A slider (full width by default) that sets the system volume directly. | | no |
 | `lock` | Lock the PC. | | yes |
 | `page` | Switch to another page. | `target` (page name, required) | no |
 | `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
@@ -184,10 +224,11 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `obs_studio` | Turn studio mode on or off. | | no |
 | `obs_transition` | In studio mode, move the preview to program. Fails outside studio mode. | | no |
 | `obs_screenshot` | Save a PNG of the program scene in OBS's recording folder, named `Tapamori yyyy-mm-dd hh-mm-ss.png`. | | no |
-| `discord_mute`, `discord_deafen` | Press Discord's Toggle Mute or Toggle Deafen shortcut. See Discord. | `keys` (optional, default `ctrl+shift+m` / `ctrl+shift+d`) | no |
+| `discord_mute`, `discord_deafen` | Press Discord's Toggle Mute or Toggle Deafen shortcut. See Discord. | `keys` (optional, default `ctrl+shift+f13` / `ctrl+shift+f14`) | no |
 | `discord_sound` | Mute or unmute Discord's voice audio on the PC. Lights up while muted. See Discord. | | no |
+| `mic_mute` | Mute or unmute the PC's microphone for every app. Lights up while muted. See Discord. | | no |
 | `now_playing` | Show the current media title. See Live tiles. | | no |
-| `player` | A full-width media player for Spotify or any player on the PC. See Media player. | `layout` (`compact` or `cover`, optional) | no |
+| `player` | A media player (full width by default) for Spotify or any player on the PC. See Media player. | `layout` (`compact` or `cover`, optional) | no |
 | `stat` | Show CPU, RAM or the clock. See Live tiles. | `stat` (`cpu`, `ram` or `clock`, required) | no |
 
 The OBS actions need an `[obs]` section. See Integrations.
@@ -242,7 +283,7 @@ text = "We are live!\n"
 **`multi`**
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
-- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock`, the OBS actions and the Discord actions. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
+- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock`, the OBS actions, the Discord actions and `mic_mute`. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
@@ -363,8 +404,9 @@ Changes to this section apply without restarting Tapamori. In the editor, open *
 
 ### Discord
 
-- **Mute** and **Deafen** press a Discord keyboard shortcut, by default `Ctrl+Shift+M` (Toggle Mute) and `Ctrl+Shift+D` (Toggle Deafen). Discord's built-in shortcuts may only work while the Discord window has focus, and the keys also reach the app in front. For keys that work while you are in a game or in OBS, add a keybind for Toggle Mute and Toggle Deafen in Discord (`User Settings -> Keybinds`), using a combination no other program uses, such as `ctrl+alt+shift+m`, and enter the same keys in the button's `keys`. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus. Tapamori cannot read Discord's mute state, so these buttons do not light up.
+- **Mute** and **Deafen** press a keyboard shortcut, by default `Ctrl+Shift+F13` (Toggle Mute) and `Ctrl+Shift+F14` (Toggle Deafen). No real keyboard has these keys, so they reach no other program. Set them up once in Discord: `User Settings -> Keybinds`, add a keybind for **Toggle Mute**, click the key field and press the Mute button on the iPad; do the same for **Toggle Deafen** with the Deafen button. Discord then reacts while any window has focus, also in a game or in OBS. To use other keys, enter them in the button's `keys` and record those in Discord. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus. Tapamori cannot read Discord's mute state, so these buttons do not light up.
 - **Discord sound** mutes Discord's audio in the Windows volume mixer, so you hear nothing from the call while Discord itself stays unchanged. Tapamori looks on every output device and picks the audio Windows reports as Discord's active one, so notification sounds may go quiet too. The button lights up while muted. When Discord plays no audio, a press shows "Discord is not playing audio". The mute stays in Windows, also after Tapamori or Discord closes, until you press the button again or unmute Discord in the Windows volume mixer.
+- **Microphone** (`mic_mute`) mutes the PC's default microphone in Windows, for every app at once: Discord, OBS, games. Windows offers no microphone mute for Discord alone; use Mute for that. The button lights up while muted. Without a microphone a press shows "No microphone found".
 
 ```toml
 [[button]]
@@ -380,6 +422,10 @@ keys = "ctrl+alt+shift+d"
 [[button]]
 label = "Discord sound"
 action = "discord_sound"
+
+[[button]]
+label = "Mic"
+action = "mic_mute"
 ```
 
 ## Live tiles
@@ -415,10 +461,10 @@ stat = "clock"
 
 There are two layouts:
 
-- **Compact** (the default): title, artist, a progress bar with times, back / play / forward and a volume bar. Two key rows tall.
-- **Cover**: a large cover, title, artist, album where there is room, a progress bar with times, and shuffle / back / play / forward / repeat. Four key rows tall. The cover sits on the left in landscape and on top in portrait.
+- **Compact** (the default): title, artist, a progress bar with times, back / play / forward and a volume bar. Two key rows tall by default.
+- **Cover**: a large cover, title, artist, album where there is room, a progress bar with times, shuffle / back / play / forward / repeat, and a volume bar. Four key rows tall by default. The cover sits on the left in landscape and on top in portrait.
 
-The player always spans the full width of the page. Drag the progress bar to seek. Repeat cycles off, list, track. Controls the app does not allow are dimmed. With nothing playing, the player shows "Nothing playing", and play, back and forward send the media keys, so play starts the last player.
+The player spans the full width of the page unless its `size` says otherwise (at least 4 cells wide; see Layout). Drag the progress bar to seek. Repeat cycles off, list, track. Controls the app does not allow are dimmed. With nothing playing, the player shows "Nothing playing", and play, back and forward send the media keys, so play starts the last player.
 
 ```toml
 [[page]]
@@ -432,7 +478,7 @@ layout = "cover"
 
 - `layout` is `compact` or `cover`. Leave it out for Compact; the editor does not write `layout = "compact"`.
 - `label` is the player's accessible name, and `color` tints its bars and play button (Control Center keeps them white, like its volume slider). `icon`, `image`, `repeat` and `steps` are not allowed on a player.
-- The volume bar sets the Windows volume, like the `volume` slider, not Spotify's own volume.
+- The volume bar sets the volume of the playing app in the Windows volume mixer, for example Spotify's, not the Windows volume. The `volume` slider still sets the Windows volume. While the app plays no audio Windows can find, the bar is dimmed.
 - Likes, the queue, lyrics, devices and playlists are not available: Windows does not provide them.
 - If several apps have a media session, the player uses a playing Spotify first, then any playing app (Windows' current one first), then a paused Spotify, then Windows' current session. `now_playing` uses the same choice.
 

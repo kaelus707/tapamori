@@ -2,7 +2,7 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-Only 0.1.0 is a final release. 0.2.0 to 0.12.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
+Only 0.1.0 is a final release. 0.2.0 to 0.13.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
 
 ## [Unreleased]
 
@@ -10,6 +10,23 @@ Only 0.1.0 is a final release. 0.2.0 to 0.12.0 are published as release candidat
 
 - Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.13.0] - 2026-12-06
+
+Pre-release: v0.13.0-rc.1.
+
+### Added
+
+- Free layout: a button can sit on any cell of its page, with empty cells in between, and span several cells. New button fields `row`, `col` and `size` (`"2x2"`, `"full"`, `"fullx2"`). A file without them looks as before. See Layout in the README.
+- Editor: drag a button onto any cell, or move it with Alt+Arrow keys; resize it with the Size menu or the handle at its corner. Moving or resizing pins every button on that page. Alt+PageUp / Alt+PageDown move a button to another page, and **Earlier** / **Later** change its place in the file.
+- `mic_mute` mutes the PC's default microphone for every app and lights up while muted. It is in the editor's Media presets as Mute microphone and works as a macro step.
+- The Cover player has a volume bar.
+
+### Changed
+
+- `discord_mute` and `discord_deafen` without `keys` now press `Ctrl+Shift+F13` and `Ctrl+Shift+F14` instead of `Ctrl+Shift+M` and `Ctrl+Shift+D`. Record them once in Discord (`User Settings -> Keybinds`, Toggle Mute and Toggle Deafen) by pressing the buttons on the iPad; then they work while any window has focus. Before, `Ctrl+Shift+M` only worked with Discord in front. Buttons with their own `keys` keep them.
+- The player's volume bar sets the volume of the playing app (for example Spotify) in the Windows volume mixer, no longer the Windows volume. The `volume` slider still sets the Windows volume.
+- Alt+Up / Alt+Down in the editor now move a button one cell instead of to another page.
 
 ## [0.12.0] - 2026-12-06
 
@@ -289,6 +306,7 @@ Includes v0.1.0-rc.1.
 - A press is checked against its device key before its body is read.
 
 [Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.12.0-rc.1...HEAD
+[0.13.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.13.0-rc.1
 [0.12.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.12.0-rc.1
 [0.11.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.11.0-rc.1
 [0.10.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.10.0-rc.1
