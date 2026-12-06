@@ -485,30 +485,59 @@ body {
   font-size: clamp(12px, 100cqi / 4.9, calc(var(--icon, 40px) * .48));
 }
 
-/* Volume slider: a full-row key; icon, label and percentage on one row, the line (as the player's, below) under them.
-   The whole key is the hit area; the value comes from the finger's x on the line (app.js valueAt). */
-.slider {
-  --knob: 26px;
-  cursor: ew-resize;
-  touch-action: pan-y; /* vertical swipes still scroll the deck; app.js only takes horizontal drags and taps */
-}
-.slider > .face { flex-direction: row; flex-wrap: wrap; align-content: center; justify-content: flex-start; padding: 0 28px; overflow: hidden; }
-.slider.is-down > .face { transform: none; } /* the knob follows the finger 1:1, so the face holds still */
-.slider .icon { font-size: calc(var(--icon, 40px) * .6); }
-.slider .icon.sym { width: calc(var(--icon, 40px) * .5); height: calc(var(--icon, 40px) * .5); }
-.slider .icon-img { flex: none; width: calc(var(--icon, 40px) * .6); height: calc(var(--icon, 40px) * .6); }
-.slider .label { flex: 0 1 auto; min-width: 0; margin: 0 0 0 12px; text-align: left; -webkit-line-clamp: 1; }
-.slider .pct {
+/* Volume slider: a full-row key. Quieter and louder buttons (bare glyphs) sit at either end, the line between them;
+   the bar spans the key's full height as the hit area, and the value comes from the finger's x on the line (app.js valueAt). */
+.slider { cursor: default; }
+.slider > .face { flex-direction: row; align-items: center; justify-content: flex-start; padding: 0 10px; overflow: hidden; }
+.sl-bar { flex: 1 1 0; position: relative; align-self: stretch; min-width: 0; margin: 0 14px; border-radius: 8px; cursor: ew-resize; touch-action: pan-y; } /* vertical swipes still scroll the deck */
+.sl-bar.is-err .pl-track { background: var(--err); }
+.slider .pl-fill, .slider .sl-pct { transition: width var(--dur) ease-out, left var(--dur) ease-out; } /* live and step changes glide; the finger is followed 1:1 */
+.sl-bar.is-down .pl-fill, .sl-bar.is-down .sl-pct { transition: none; }
+
+/* Quieter / louder: a glyph on a 56px round hit area, a faint disc only while pressed. */
+.sl-btn {
   flex: none;
-  margin-left: auto;
-  padding-left: 16px;
-  font-size: 22px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform var(--dur) cubic-bezier(.2, .8, .2, 1), background-color var(--dur) ease-out, color var(--dur) ease-out;
 }
-.sl-line { flex: 0 0 100%; order: 1; position: relative; height: 28px; margin-top: 8px; }
-.slider .pl-fill { transition: width var(--dur) ease-out; } /* live and arrow-key changes glide; the finger is followed 1:1 */
-.slider.is-down .pl-fill { transition: none; }
+.sl-btn .pl-ic { width: 26px; height: 26px; }
+.sl-btn.is-down, .sl-btn:active { background: var(--pl-press); color: var(--text); transform: scale(.92); transition-duration: var(--dur-in); }
+.sl-btn[aria-disabled="true"] { opacity: .38; cursor: default; }
+.sl-btn[aria-disabled="true"].is-down, .sl-btn[aria-disabled="true"]:active { background: transparent; transform: none; }
+
+/* Volume lines (slider key and the players' volume bars): a pill knob with the percentage riding above it. */
+.sl-pill { --knob-w: 30px; --knob-h: 14px; }
+.sl-bar.sl-pill { --knob-w: 36px; --knob-h: 16px; } /* the full-row key gets the larger knob */
+.sl-pill .pl-fill::after { width: var(--knob-w); height: var(--knob-h); margin: calc(var(--knob-h) / -2) calc(var(--knob-w) / -2) 0 0; border-radius: 999px; }
+.sl-pct {
+  position: absolute;
+  bottom: calc(50% + var(--knob-h) / 2 + 6px);
+  left: 0;
+  transform: translateX(-50%);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text);
+  pointer-events: none;
+}
+.pl-bar .sl-pct { bottom: calc(50% + var(--knob-h) / 2 + 3px); font-size: 12px; line-height: 12px; color: var(--muted); }
+.pl-bar[aria-disabled="true"] .sl-pct { visibility: hidden; }
 
 /* Media player: a full-width card (the design's own key face) holding its own controls. Compact: title and
    controls, progress, volume. Cover: the cover beside (or above) title, progress and controls. app.js sets
@@ -629,9 +658,10 @@ body {
 .pl-stack .pl-btn { width: 46px; height: 46px; margin: 0 2px; }
 .pl-stack .pl-play { width: 64px; height: 64px; margin: 0 10px; }
 
-.pl-vol { display: flex; align-items: center; margin-top: 4px; color: var(--muted); }
-.pl-vol .pl-ic { width: 22px; height: 22px; }
-.pl-vol .pl-bar { margin: 0 14px; }
+.pl-vol { display: flex; align-items: center; margin-top: 4px; }
+.pl-vol .sl-btn { width: 44px; height: 44px; }
+.pl-vol .sl-btn .pl-ic { width: 22px; height: 22px; }
+.pl-vol .pl-bar { margin: 0 10px; }
 
 /* Compact, wide and short: title and controls share the first row; progress (times beside the bar) and volume follow. */
 .pl-compact:not(.pl-col) .pl-body { flex-direction: row; flex-wrap: wrap; align-items: center; }
@@ -652,7 +682,7 @@ body {
 .pl-roomy .pl-play { width: 88px; height: 88px; margin: 0 20px; }
 .pl-roomy .pl-play .pl-ic { width: 40px; height: 40px; }
 .pl-roomy .pl-vol { margin-top: 16px; }
-.pl-roomy .pl-vol .pl-ic { width: 26px; height: 26px; }
+.pl-roomy .pl-vol .sl-btn .pl-ic { width: 26px; height: 26px; }
 .pl-roomy.pl-compact:not(.pl-col) .pl-ctrls { margin-top: 0; }
 
 .empty {
@@ -1199,7 +1229,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   .key.has-level > .face { padding-top: 8px; padding-bottom: 14px; } /* a two-line label clears the gauge */
   /* No room for a third line: the idle face already says nothing plays; screen readers still hear it. */
   .np-none { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .slider > .face { padding: 0 20px; }
+  .slider > .face { padding: 0 4px; }
   .face > .level { left: 10px; right: 10px; bottom: 8px; }
   .face > .dot { top: 8px; right: 8px; width: 6px; height: 6px; }
   .pages > button { padding: 0 14px; }

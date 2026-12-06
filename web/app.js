@@ -12,7 +12,8 @@ var MIN_KEY_W = 44; // Apple's minimum touch target, in CSS px (= pt)
 var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch into slabs
 var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
 var SLIDE_MS = 100;  // slider: at most one value per this while dragging
-var STEP = 5;        // slider: arrow key step
+var STEP = 5;        // slider: arrow key and quieter / louder button step
+var HOLD_DELAY_MS = 400; // quieter / louder held: the first repeat after this, then every REPEAT_MS
 var OPTIMISTIC_MS = 1000; // slider: a set value nobody confirmed gives way to the live one after this
 var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
 var PAGE_KEY = 'tapamori.page'; // the page shown last on this device, by name
@@ -826,20 +827,22 @@ function makePlayer(b) {
   p.rem = span(prog, 'pl-time pl-rem');
   [p.pos, p.rem].forEach(function (t) { t.setAttribute('aria-hidden', 'true'); }); // the bar's value text says it
   var ctrls = span(body, 'pl-ctrls');
-  if (cover) p.shuffle = plButton(ctrls, el, 'shuffle', 'Shuffle', 'shuffle');
+  p.shuffle = plButton(ctrls, el, 'shuffle', 'Shuffle', 'shuffle');
   p.prev = plButton(ctrls, el, 'previous', 'Previous track', 'skip-prev');
   p.play = plButton(ctrls, el, 'play_pause', 'Play', 'play');
   p.play.classList.add('pl-play');
   p.next = plButton(ctrls, el, 'next', 'Next track', 'skip-next');
-  if (cover) p.repeat = plButton(ctrls, el, 'repeat', 'Repeat', 'repeat');
+  p.repeat = plButton(ctrls, el, 'repeat', 'Repeat', 'repeat');
   {
     var vol = span(body, 'pl-vol');
-    vol.appendChild(sym('sound-low', 'pl-ic'));
     var vb = plBar(vol, 'Volume');
-    vol.appendChild(sym('sound-high', 'pl-ic'));
+    vb.classList.add('sl-pill');
     vb.setAttribute('aria-valuemin', '0');
     vb.setAttribute('aria-valuemax', '100');
     el.sl = { el: vb, id: b.id, value: null, release: false, fill: vb.fill, track: vb, cmd: 'volume', app: true };
+    el.sl.pct = span(vb, 'sl-pct');
+    el.sl.pct.setAttribute('aria-hidden', 'true');
+    volButtons(vol, vb, el.sl);
     sliderInput(vb, el.sl);
   }
   seekInput(el);
@@ -967,7 +970,7 @@ function paintPlayer(el) {
     p.repeat.setAttribute('aria-label', r === 'track' ? 'Repeat: one' : r === 'list' ? 'Repeat: all' : 'Repeat: off');
   }
   if (p.art) paintArt(el, m);
-  if (el.sl) { able(el.sl.el, shown(el.sl) != null); paintVolume(el.sl); }
+  if (el.sl) { var on = shown(el.sl) != null; able(el.sl.el, on); able(el.sl.down, on); able(el.sl.up, on); paintVolume(el.sl); }
   paintProgress(el);
 }
 
@@ -1102,27 +1105,64 @@ async function tick(g, hold) {
   if (await press(g.btn, g.b.id, hold) === false && gesture === g) stopHold();
 }
 
-// The volume slider: a full-row key whose value follows the finger's x position.
+// The volume slider: a full-row key with a quieter and a louder button around the line; the value follows the finger's x
+// on the line. Its label is the slider's accessible name; the percentage rides above the knob.
 // Record: its own value, shown instead of the live one while it is being set (null = live).
 function makeSlider(b) {
   var el = document.createElement('div');
   el.className = 'key slider';
-  el.tabIndex = 0;
-  el.setAttribute('role', 'slider');
+  el.setAttribute('role', 'group');
   el.setAttribute('aria-label', b.label);
-  el.setAttribute('aria-valuemin', '0');
-  el.setAttribute('aria-valuemax', '100');
-  var sl = el.sl = { el: el, id: b.id, value: null, release: false };
-  face(el, b);
-  sl.pct = span(el.face, 'pct');
-  sl.pct.setAttribute('aria-hidden', 'true');
-  // The line the player's bars draw too (app.css), on a row of its own under the icon, label and percentage.
-  var line = span(el.face, 'sl-line');
-  line.setAttribute('aria-hidden', 'true');
-  sl.track = span(line, 'pl-track');
+  var f = faceOf(el, b);
+  var bar = document.createElement('span');
+  bar.className = 'sl-bar sl-pill';
+  var sl = el.sl = { el: bar, box: el, id: b.id, value: null, release: false };
+  volButtons(f, bar, sl);
+  bar.tabIndex = 0;
+  bar.setAttribute('role', 'slider');
+  bar.setAttribute('aria-label', b.label);
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  sl.track = span(bar, 'pl-track');
   sl.fill = span(sl.track, 'pl-fill');
-  sliderInput(el, sl);
+  sl.pct = span(bar, 'sl-pct');
+  sl.pct.setAttribute('aria-hidden', 'true');
+  sliderInput(bar, sl);
   return el;
+}
+
+// Quieter, the bar, louder: a tap steps STEP, holding repeats. The bar goes between the two buttons.
+function volButtons(parent, bar, sl) {
+  sl.down = volButton(parent, sl, -STEP, 'Quieter', 'sound-min');
+  parent.appendChild(bar);
+  sl.up = volButton(parent, sl, STEP, 'Louder', 'sound-high');
+}
+
+function volButton(parent, sl, d, label, icon) {
+  var c = document.createElement('button'), timer = null;
+  c.type = 'button';
+  c.className = 'sl-btn';
+  c.setAttribute('aria-label', label);
+  c.appendChild(sym(icon, 'pl-ic'));
+  var stop = function () { clearTimeout(timer); clearInterval(timer); timer = null; c.classList.remove('is-down'); };
+  c.addEventListener('pointerdown', function (e) {
+    if (e.button > 0 || drag) return;
+    e.preventDefault(); // no focus ring or text selection from a held finger
+    stop();
+    c.classList.add('is-down');
+    volStep(sl, d);
+    timer = setTimeout(function () { timer = setInterval(function () { volStep(sl, d); }, REPEAT_MS); }, HOLD_DELAY_MS);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (t) { c.addEventListener(t, stop); });
+  c.addEventListener('click', function (e) { if (e.detail === 0) volStep(sl, d); }); // keyboard; pointers stepped on pointerdown
+  parent.appendChild(c);
+  return c;
+}
+
+function volStep(sl, d) {
+  var cur = shown(sl);
+  if (cur == null || sl.el.getAttribute('aria-disabled') === 'true') return; // no live value: a step from a guess would set a random volume
+  slideTo({ sl: sl, sid: session, rev: rev, target: appTarget(sl), halt: null }, Math.max(0, Math.min(100, cur + d)));
 }
 
 // Drag, tap and arrow keys of a volume slider; el is its hit area.
@@ -1167,7 +1207,8 @@ function paintSlider(sl) {
   var v = shown(sl);
   sl.fill.hidden = v == null;
   sl.fill.style.width = v + '%';
-  if (sl.pct) sl.pct.textContent = v == null ? '–' : v + '%';
+  sl.pct.hidden = v == null;
+  if (v != null) { sl.pct.textContent = v + '%'; sl.pct.style.left = v + '%'; }
   if (v == null) sl.el.removeAttribute('aria-valuenow'); else sl.el.setAttribute('aria-valuenow', v);
   sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : v + '%');
 }
@@ -1261,14 +1302,14 @@ async function pump() {
       // The PC or the deck is gone: everything queued is void, and the finger still down waits for release.
       out.want = [];
       if (drag) drag.halt = r.status === 409 ? 'deck' : 'stop';
-      if (r.timeout) { flash(sl.el, false); toast('No answer from the PC – the volume may still have changed'); }
+      if (r.timeout) { flash(sl.box || sl.el, false); toast('No answer from the PC – the volume may still have changed'); }
       else if (r.net) goOffline();
       else if (!drag) { toast('Deck changed – tap again'); loadDeck(); }
     } else {
       // Only this gesture failed: drop its own work, a newer gesture keeps going.
       out.want = out.want.filter(function (x) { return x.g !== w.g; });
       if (drag === w.g) drag.halt = 'stop';
-      flash(sl.el, false);
+      flash(sl.box || sl.el, false);
       toast(r.data.error || 'Request failed (HTTP ' + r.status + ')');
     }
   }
@@ -1434,7 +1475,7 @@ codeInput.addEventListener('input', function () {
 // Swipe: a mostly horizontal move of SWIPE_PX anywhere on the deck (not from a slider) flips one page.
 deck.addEventListener('pointerdown', function (e) {
   if (e.isPrimary && swipe && swipe.pointerType === e.pointerType) swipe = null; // a lost pointerup must not lock swiping
-  if (pages.length < 2 || e.button > 0 || swipe || e.target.closest('.slider, .pl-drag')) return;
+  if (pages.length < 2 || e.button > 0 || swipe || e.target.closest('.slider, .pl-drag, .sl-btn')) return;
   swipe = { pointerId: e.pointerId, pointerType: e.pointerType, x0: e.clientX, y0: e.clientY };
 });
 window.addEventListener('pointermove', function (e) {
