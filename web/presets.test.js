@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { GROUPS, byId, normKeys, match, apply, describe } = require('./presets.js');
+const { GROUPS, ACTION_NAMES, tiles, filterTiles, currentKey, byId, normKeys, match, apply, describe } = require('./presets.js');
 
 test('catalog matches spec', () => {
   assert.deepEqual(GROUPS.map(({ name, presets }) => [name, presets.length]), [
@@ -191,4 +191,35 @@ test('player presets round-trip and drop the fields a player rejects', () => {
     assert.equal(match(button), id);
     assert.equal(describe(button), 'Shows what the PC plays and controls it');
   }
+});
+
+test('tiles_cover_every_action', () => {
+  const flat = tiles().flatMap(g => g.tiles);
+  const actions = new Set(flat.map(t => t.action));
+  for (const a of Object.keys(ACTION_NAMES)) assert.ok(actions.has(a), a);
+  const keys = flat.map(t => t.key);
+  for (const g of GROUPS) for (const p of g.presets) assert.ok(keys.includes(p.id), p.id);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.equal(flat.find(t => t.key === 'action:stat').preset, null);
+});
+
+test('tiles_group_order', () => {
+  assert.deepEqual(tiles().map(g => g.name),
+    ['Open', 'Shortcut', 'Media', 'System', 'OBS', 'Discord', 'Live tiles', 'Player', 'Page', 'Custom']);
+});
+
+test('filter_tiles_empty_query_and_no_hit', () => {
+  const g = tiles();
+  assert.deepEqual(filterTiles(g, ''), g);
+  assert.deepEqual(filterTiles(g, 'zzzz'), []);
+  const obs = filterTiles(g, ' OBS ').flatMap(x => x.tiles);
+  assert.ok(obs.length > 0);
+  for (const t of obs) assert.ok(t.name.toLowerCase().includes('obs'), t.name);
+});
+
+test('current_key_prefers_preset', () => {
+  assert.equal(currentKey({ action: 'hotkey', keys: 'ctrl+c' }), 'copy');
+  assert.equal(currentKey({ action: 'lock' }), 'lock-pc');
+  assert.equal(currentKey({ action: 'stat', stat: 'cpu' }), 'action:stat');
+  assert.equal(currentKey({ action: 'hotkey', keys: 'ctrl+alt+q' }), 'action:hotkey');
 });

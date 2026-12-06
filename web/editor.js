@@ -1019,7 +1019,11 @@ function renderForm() {
   setVal($("f-color"), k.color ? fullHex(k.color.toLowerCase()) : fullHex(getComputedStyle(document.documentElement).getPropertyValue("--accent-default").trim().toLowerCase()));
   // A matching preset shows by name; the stored keys or target are never rewritten by the match.
   const preset = formPreset;
-  $("f-action").value = preset ? "preset:" + preset : k.action;
+  const tile = tileByKey(preset || "action:" + k.action);
+  const actBtn = $("f-action"), actOld = actBtn.querySelector("svg");
+  if (actOld) actOld.remove();
+  if (tile) actBtn.prepend(symEl(tile.symbol));
+  $("f-action-name").textContent = tile ? tile.name : TapamoriPresets.ACTION_NAMES[k.action] || k.action;
   $("f-does").textContent = TapamoriPresets.describe(k);
   // A preset hides what it fills in; "Own …" shows the fields as before.
   const fields = preset && !DISCORD_KEYS[k.action] ? [] : ACTIONS[k.action] || [];
@@ -1119,8 +1123,7 @@ function stepRow(k, s, i) {
   head.className = "step-head";
   const sel = document.createElement("select");
   sel.setAttribute("aria-label", "Step " + n + " action");
-  const labels = {};
-  for (const o of $("f-action").options) labels[o.value] = o.textContent;
+  const labels = TapamoriPresets.ACTION_NAMES;
   for (const a of STEP_ACTIONS.concat("wait")) {
     const o = document.createElement("option");
     o.value = a;
@@ -1336,6 +1339,118 @@ async function openPicker() {
     };
     li.append(use, del);
     tiles.append(li);
+  });
+}
+
+const tileByKey = (key) => TapamoriPresets.tiles().flatMap((g) => g.tiles).find((t) => t.key === key);
+
+/** Choosing a tile in the action menu: a preset, or a plain action. */
+async function chooseAction(tile) {
+  const k = button(), next = tile.preset ? "preset:" + tile.preset : tile.action;
+  const n = k.steps ? k.steps.length : 0;
+  if (k.action === "multi" && n && next !== "multi" && !(await ask("Remove " + n + (n === 1 ? " step?" : " steps?"), "Remove"))) return;
+  // "Own …" for the action the preset already uses: show the fields, keep them.
+  if (next === k.action) {
+    formPreset = null;
+    changed();
+    return;
+  }
+  if (next.startsWith("preset:")) {
+    if (!guarded(page(), k, () => {
+      linkOf.delete(k);
+      if (freshLabel.delete(k)) k.label = ""; // the untouched default counts as empty, once, so the preset names the key
+      TapamoriPresets.apply(k, next.slice(7), formPreset);
+    })) return;
+    formPreset = next.slice(7);
+    changed();
+    return;
+  }
+  if (!guarded(page(), k, () => {
+    linkOf.delete(k);
+    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
+  })) return;
+  formPreset = null;
+  changed();
+}
+
+/** The action menu: a search field and one grid of tiles per group; arrows move in reading order, Enter picks, Esc closes. */
+function openActionMenu() {
+  const k = button(), dlg = $("action-menu"), q = $("am-q");
+  q.value = "";
+  renderActionMenu(k);
+  dlg.showModal();
+  q.focus();
+}
+
+function renderActionMenu(k) {
+  const body = $("am-body"), cur = formPreset || "action:" + k.action;
+  const groups = TapamoriPresets.filterTiles(TapamoriPresets.tiles(), $("am-q").value);
+  body.textContent = "";
+  $("am-empty").hidden = groups.length > 0;
+  groups.forEach((g, gi) => {
+    const sec = document.createElement("section"), h = document.createElement("h3"), grid = document.createElement("div");
+    h.id = "am-g" + gi;
+    h.textContent = g.name;
+    grid.className = "am-grid";
+    grid.setAttribute("role", "group");
+    grid.setAttribute("aria-labelledby", h.id);
+    g.tiles.forEach((t) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "am-tile";
+      b.tabIndex = -1; // one tab stop for the menu: the arrows move inside it
+      b.setAttribute("aria-pressed", String(t.key === cur));
+      b.append(symEl(t.symbol));
+      const name = document.createElement("span");
+      name.textContent = t.name;
+      b.append(name);
+      b.onclick = () => {
+        $("action-menu").close();
+        if (button() === k) chooseAction(t);
+      };
+      grid.append(b);
+    });
+    sec.append(h, grid);
+    body.append(sec);
+  });
+  const first = body.querySelector('[aria-pressed="true"]') || body.querySelector(".am-tile");
+  if (first) first.tabIndex = 0;
+}
+
+function wireActionMenu() {
+  const dlg = $("action-menu"), body = $("am-body"), q = $("am-q");
+  $("f-action").onclick = openActionMenu;
+  $("am-close").onclick = () => dlg.close();
+  dlg.addEventListener("close", () => { if (!$("form").hidden) $("f-action").focus(); });
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); }); // the backdrop
+  q.addEventListener("input", () => { if (button()) renderActionMenu(button()); });
+  const tiles = () => [...body.querySelectorAll(".am-tile")];
+  const goto = (t) => { tiles().forEach((x) => { x.tabIndex = -1; }); t.tabIndex = 0; t.focus(); };
+  q.addEventListener("keydown", (e) => {
+    const all = tiles();
+    if (e.key === "Enter" && all.length) { e.preventDefault(); all[0].click(); }
+    if (e.key === "ArrowDown" && all.length) { e.preventDefault(); goto(body.querySelector('[tabindex="0"]') || all[0]); }
+  });
+  body.addEventListener("keydown", (e) => {
+    const all = tiles(), i = all.indexOf(document.activeElement);
+    if (i < 0) return;
+    let to;
+    if (e.key === "ArrowRight") to = all[i + 1];
+    else if (e.key === "ArrowLeft") to = all[i - 1];
+    else if (e.key === "Home") to = all[0];
+    else if (e.key === "End") to = all[all.length - 1];
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      // The nearest row above or below, then the tile in it closest across; a group heading does not break the walk.
+      const r = all[i].getBoundingClientRect(), down = e.key === "ArrowDown";
+      const rows = all.filter((t) => (down ? t.getBoundingClientRect().top > r.top + 1 : t.getBoundingClientRect().top < r.top - 1));
+      if (rows.length) {
+        const rowTop = down ? Math.min(...rows.map((t) => t.getBoundingClientRect().top)) : Math.max(...rows.map((t) => t.getBoundingClientRect().top));
+        to = rows.filter((t) => t.getBoundingClientRect().top === rowTop)
+          .sort((a, b) => Math.abs(a.getBoundingClientRect().left - r.left) - Math.abs(b.getBoundingClientRect().left - r.left))[0];
+      } else if (!down) { q.focus(); e.preventDefault(); return; }
+    } else return;
+    e.preventDefault();
+    if (to) goto(to);
   });
 }
 
@@ -1654,43 +1769,7 @@ function wire() {
     button().color = e.target.checked ? null : $("f-color").value;
     changed();
   });
-  // Presets first, one group each, above the "Custom" actions from the page.
-  for (const g of TapamoriPresets.GROUPS) {
-    const og = document.createElement("optgroup");
-    og.label = g.name;
-    for (const p of g.presets) og.append(new Option(p.name, "preset:" + p.id));
-    $("f-action").insertBefore(og, $("f-custom"));
-  }
-  $("f-action").addEventListener("change", async (e) => {
-    const k = button(), next = e.target.value;
-    const n = k.steps ? k.steps.length : 0;
-    if (k.action === "multi" && n && next !== "multi" && !(await ask("Remove " + n + (n === 1 ? " step?" : " steps?"), "Remove"))) {
-      e.target.value = "multi";
-      return;
-    }
-    // "Own …" for the action the preset already uses: show the fields, keep them.
-    if (next === k.action) {
-      formPreset = null;
-      changed();
-      return;
-    }
-    if (next.startsWith("preset:")) {
-      if (!guarded(page(), k, () => {
-        linkOf.delete(k);
-        if (freshLabel.delete(k)) k.label = ""; // the untouched default counts as empty, once, so the preset names the key
-        TapamoriPresets.apply(k, next.slice(7), formPreset);
-      })) return;
-      formPreset = next.slice(7);
-      changed();
-      return;
-    }
-    if (!guarded(page(), k, () => {
-      linkOf.delete(k);
-      Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
-    })) return;
-    formPreset = null;
-    changed();
-  });
+  wireActionMenu();
   $("f-stat").addEventListener("change", (e) => { button().stat = e.target.value; changed(); });
   // Same as picking the other player preset, so a default label or symbol follows it.
   $("f-layout").addEventListener("change", (e) => {

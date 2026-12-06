@@ -65,60 +65,9 @@
     <h2 id="form-h">Button</h2>
     <p class="empty" id="form-empty">Select a button, or add one with + Button.</p>
     <div class="fields" id="form" hidden>
-      <label class="field">Label <input id="f-label" type="text" autocomplete="off"></label>
-      <div class="field">
-        <span id="f-symbol-h" aria-hidden="true">Symbol</span>
-        <button class="btn sym-btn" id="f-symbol" type="button" aria-haspopup="dialog"><span class="sr-only">Symbol: </span><span id="f-symbol-name"></span><span class="sym-act">Choose…</span></button>
-      </div>
-      <label class="field" id="f-icon-row">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
-      <fieldset class="field image" id="f-image-row">
-        <legend>Image</legend>
-        <div class="img-row"><span class="img-view" id="f-img-view"></span><span class="img-name" id="f-img-name"></span></div>
-        <div class="row">
-          <button class="btn" id="img-choose" type="button">Choose…</button>
-          <button class="btn" id="img-upload" type="button">Upload…</button>
-          <button class="btn" id="img-remove" type="button">Remove</button>
-        </div>
-        <input id="img-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
-      </fieldset>
-      <fieldset class="field color">
-        <legend>Color</legend>
-        <input id="f-color" type="color" aria-label="Button color">
-        <label class="check"><input id="f-nocolor" type="checkbox"> None</label>
-      </fieldset>
-      <label class="field">Action
-        <select id="f-action" aria-describedby="f-does">
-          <optgroup label="Custom" id="f-custom">
-          <option value="launch">Own program, file or link…</option>
-          <option value="hotkey">Own key combination…</option>
-          <option value="text">Type text</option>
-          <option value="url">Open a link</option>
-          <option value="multi">Macro: several steps</option>
-          <option value="page">Go to page</option>
-          <option value="volume">Volume slider</option>
-          <option value="volume_up">Volume up</option>
-          <option value="volume_down">Volume down</option>
-          <option value="mute">Mute</option>
-          <option value="now_playing">Now playing: title, play or pause</option>
-          <option value="stat">Show CPU, RAM or the time</option>
-          <option value="play_pause">Play or pause</option>
-          <option value="next">Next track</option>
-          <option value="previous">Previous track</option>
-          <option value="lock">Lock the PC</option>
-          <option value="obs_scene">OBS: switch scene</option>
-          <option value="obs_record">OBS: start or stop recording</option>
-          <option value="obs_stream">OBS: start or stop streaming</option>
-          <option value="obs_mute">OBS: mute or unmute a source</option>
-          <option value="obs_replay">OBS: start or stop the replay buffer</option>
-          <option value="obs_replay_save">OBS: save the replay</option>
-          <option value="obs_virtualcam">OBS: start or stop the virtual camera</option>
-          <option value="obs_studio">OBS: studio mode on or off</option>
-          <option value="obs_transition">OBS: studio mode transition</option>
-          <option value="obs_record_pause">OBS: pause or resume recording</option>
-          <option value="obs_screenshot">OBS: screenshot of the program</option>
-          </optgroup>
-        </select>
-      </label>
+      <section class="block" aria-labelledby="blk-action">
+        <h3 id="blk-action">Action</h3>
+        <button class="btn sym-btn" id="f-action" type="button" aria-haspopup="dialog" aria-describedby="f-does"><span class="sr-only">Action: </span><span id="f-action-name"></span><span class="sym-act">Choose…</span></button>
       <p class="hint" id="f-does" aria-live="polite"></p>
       <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
       <p class="hint" id="f-target-hint" hidden></p>
@@ -142,12 +91,40 @@
         <option value="clock">Clock</option>
       </select></label>
       <label class="field" data-field="page">Page <select id="f-page"></select></label>
-      <label class="field" id="f-size-row">Size <select id="f-size"></select></label>
       <label class="field" id="f-layout-row">Layout <select id="f-layout">
         <option value="player-compact">Compact</option>
         <option value="player-cover">Cover</option>
       </select></label>
       <label class="check" id="f-repeat-row"><input id="f-repeat" type="checkbox"> Repeat while held</label>
+      </section>
+      <section class="block" aria-labelledby="blk-look">
+        <h3 id="blk-look">Appearance</h3>
+      <label class="field">Label <input id="f-label" type="text" autocomplete="off"></label>
+      <div class="field">
+        <span id="f-symbol-h" aria-hidden="true">Symbol</span>
+        <button class="btn sym-btn" id="f-symbol" type="button" aria-haspopup="dialog"><span class="sr-only">Symbol: </span><span id="f-symbol-name"></span><span class="sym-act">Choose…</span></button>
+      </div>
+      <label class="field" id="f-icon-row">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
+      <fieldset class="field image" id="f-image-row">
+        <legend>Image</legend>
+        <div class="img-row"><span class="img-view" id="f-img-view"></span><span class="img-name" id="f-img-name"></span></div>
+        <div class="row">
+          <button class="btn" id="img-choose" type="button">Choose…</button>
+          <button class="btn" id="img-upload" type="button">Upload…</button>
+          <button class="btn" id="img-remove" type="button">Remove</button>
+        </div>
+        <input id="img-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      </fieldset>
+      <fieldset class="field color">
+        <legend>Color</legend>
+        <input id="f-color" type="color" aria-label="Button color">
+        <label class="check"><input id="f-nocolor" type="checkbox"> None</label>
+      </fieldset>
+      </section>
+      <section class="block" aria-labelledby="blk-size">
+        <h3 id="blk-size">Size</h3>
+      <label class="field" id="f-size-row"><span class="sr-only">Size</span> <select id="f-size"></select></label>
+      </section>
       <div class="row" role="group" aria-label="Order in the file">
         <button class="btn" id="b-earlier" type="button">Earlier</button>
         <button class="btn" id="b-later" type="button">Later</button>
@@ -213,6 +190,16 @@
     <button class="btn" id="sym-close" type="button">Close</button>
   </div>
   <div class="sym-grid" id="sym-grid" role="group" aria-labelledby="sym-h"></div>
+</dialog>
+
+<dialog class="pick actions" id="action-menu" aria-labelledby="am-h">
+  <div class="pick-head">
+    <h2 id="am-h">Action</h2>
+    <button class="btn" id="am-close" type="button">Close</button>
+  </div>
+  <div class="am-search"><input id="am-q" type="search" autocomplete="off" spellcheck="false" aria-label="Search actions" placeholder="Search actions"></div>
+  <div class="am-body" id="am-body"></div>
+  <p class="empty" id="am-empty" hidden>No matching action</p>
 </dialog>
 
 <dialog class="pick" id="pick" aria-labelledby="pick-h">

@@ -122,6 +122,52 @@ var TapamoriPresets = (function () {
     return null;
   }
 
+  // Today's names for every action, also the step menu's labels.
+  var ACTION_NAMES = {
+    launch: 'Own program, file or link\u2026', hotkey: 'Own key combination\u2026', text: 'Type text', url: 'Open a link',
+    multi: 'Macro: several steps', page: 'Go to page', volume: 'Volume slider', volume_up: 'Volume up', volume_down: 'Volume down',
+    mute: 'Mute', now_playing: 'Now playing: title, play or pause', stat: 'Show CPU, RAM or the time', play_pause: 'Play or pause',
+    next: 'Next track', previous: 'Previous track', lock: 'Lock the PC', obs_scene: 'OBS: switch scene',
+    obs_record: 'OBS: start or stop recording', obs_stream: 'OBS: start or stop streaming', obs_mute: 'OBS: mute or unmute a source',
+    obs_replay: 'OBS: start or stop the replay buffer', obs_replay_save: 'OBS: save the replay',
+    obs_virtualcam: 'OBS: start or stop the virtual camera', obs_studio: 'OBS: studio mode on or off',
+    obs_transition: 'OBS: studio mode transition', obs_record_pause: 'OBS: pause or resume recording',
+    obs_screenshot: 'OBS: screenshot of the program'
+  };
+  // Actions without a preset: one plain tile each, in its natural group.
+  var PLAIN = [
+    ['OBS', 'obs_scene', 'video-camera'], ['OBS', 'obs_record', 'play'], ['OBS', 'obs_stream', 'antenna-signal'],
+    ['OBS', 'obs_mute', 'microphone-mute'], ['Live tiles', 'now_playing', 'music-note'], ['Live tiles', 'stat', 'cpu'],
+    ['Page', 'page', 'home-simple'], ['Custom', 'launch', 'app-window'], ['Custom', 'hotkey', 'list'],
+    ['Custom', 'text', 'text'], ['Custom', 'url', 'link'], ['Custom', 'multi', 'flash']
+  ];
+  var TILE_ORDER = ['Open', 'Shortcut', 'Media', 'System', 'OBS', 'Discord', 'Live tiles', 'Player', 'Page', 'Custom'];
+
+  function tiles() {
+    var by = {};
+    TILE_ORDER.forEach(function (name) { by[name] = []; });
+    presets.forEach(function (p) {
+      var group = p.action === 'player' ? 'Player' : GROUPS.filter(function (g) { return g.presets.indexOf(p) !== -1; })[0].name;
+      by[group].push({ key: p.id, name: p.name, symbol: p.symbol, action: p.action, preset: p.id });
+    });
+    PLAIN.forEach(function (t) {
+      by[t[0]].push({ key: 'action:' + t[1], name: ACTION_NAMES[t[1]], symbol: t[2], action: t[1], preset: null });
+    });
+    return TILE_ORDER.filter(function (name) { return by[name].length; }).map(function (name) { return { name: name, tiles: by[name] }; });
+  }
+
+  function filterTiles(groups, query) {
+    var q = String(query || '').trim().toLowerCase();
+    if (!q) return groups;
+    return groups.map(function (g) {
+      return { name: g.name, tiles: g.tiles.filter(function (t) { return t.name.toLowerCase().indexOf(q) !== -1; }) };
+    }).filter(function (g) { return g.tiles.length; });
+  }
+
+  function currentKey(button) {
+    return match(button) || 'action:' + button.action;
+  }
+
   function apply(button, id, previousId) {
     var preset = byId(id);
     if (!preset) return;
@@ -183,7 +229,7 @@ var TapamoriPresets = (function () {
     }
   }
 
-  return { GROUPS: GROUPS, byId: byId, normKeys: normKeys, match: match, apply: apply, describe: describe };
+  return { GROUPS: GROUPS, ACTION_NAMES: ACTION_NAMES, tiles: tiles, filterTiles: filterTiles, currentKey: currentKey, byId: byId, normKeys: normKeys, match: match, apply: apply, describe: describe };
 }());
 
 if (typeof module !== 'undefined') module.exports = TapamoriPresets;
