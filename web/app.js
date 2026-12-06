@@ -15,7 +15,7 @@ var SLIDE_MS = 100;  // slider: at most one value per this while dragging
 var STEP = 5;        // slider: arrow key and quieter / louder button step
 var HOLD_DELAY_MS = 400; // quieter / louder held: the first repeat after this, then every REPEAT_MS
 var SL_BUTTONS_W = 240; // narrowest volume key that keeps its quieter / louder buttons and a usable line
-var PL_FIVE_W = 300;    // narrowest player text column for shuffle, back, play, forward and repeat in a row
+var PL_TITLE_W = 176;   // Compact on one row: the title's least width beside the controls (with its margin); five controls' widths are in plShape (app.css .pl-btn)
 var OPTIMISTIC_MS = 1000; // slider: a set value nobody confirmed gives way to the live one after this
 var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
 var PAGE_KEY = 'tapamori.page'; // the page shown last on this device, by name
@@ -1062,7 +1062,10 @@ function plShape(el, stack, w, h) {
   el.classList.toggle('pl-stack', stack);
   el.classList.toggle('pl-col', s.col);
   el.classList.toggle('pl-roomy', s.roomy);
-  el.classList.toggle('pl-tight', (el.pl.cover ? s.body : w - (stack ? 24 : 32)) < PL_FIVE_W); // too narrow for five controls: shuffle and repeat step aside
+  // Too narrow for five controls (and, Compact on one row, a title beside them): shuffle and repeat step aside.
+  var five = stack ? 284 : s.roomy ? 448 : 328, room = el.pl.cover ? s.body : w - (stack ? 24 : 32);
+  if (!el.pl.cover && !s.col) room -= PL_TITLE_W;
+  el.classList.toggle('pl-tight', room < five);
 }
 
 // A page key flips locally; the PC is never asked.
@@ -1153,7 +1156,7 @@ function volButton(parent, sl, d, label, icon) {
   // The whole hold keeps the session, deck and app it started on, like a drag of the bar.
   var stop = function () { if (hold) { clearTimeout(hold.timer); clearInterval(hold.timer); } hold = null; c.classList.remove('is-down'); };
   var step = function (h) {
-    if (hold !== h || !c.isConnected || h.g.target !== appTarget(sl)) { stop(); return; } // redrawn, or another app took over
+    if (hold !== h || h.g.halt || !c.isConnected || h.g.target !== appTarget(sl)) { stop(); return; } // failed, redrawn, or another app took over
     h.stepped = true;
     volStep(h.g, d);
   };
@@ -1164,7 +1167,9 @@ function volButton(parent, sl, d, label, icon) {
     c.classList.add('is-down');
     h.timer = setTimeout(function () { step(h); if (hold === h) h.timer = setInterval(function () { step(h); }, REPEAT_MS); }, HOLD_DELAY_MS);
   });
-  c.addEventListener('pointerup', function () { var h = hold; if (h && !h.stepped) step(h); stop(); });
+  // Touches stay captured by the button, so a finger that slides off it cancels the tap or the hold.
+  c.addEventListener('pointermove', function (e) { if (hold && !inside(c, e)) stop(); });
+  c.addEventListener('pointerup', function (e) { var h = hold; if (h && !h.stepped && inside(c, e)) step(h); stop(); });
   ['pointercancel', 'pointerleave'].forEach(function (t) { c.addEventListener(t, stop); });
   c.addEventListener('click', function (e) { if (e.detail === 0) volStep({ sl: sl, sid: session, rev: rev, target: appTarget(sl), halt: null }, d); }); // keyboard
   parent.appendChild(c);
@@ -1211,7 +1216,7 @@ function valueAt(sl, e) {
 
 // A player's bar shows the playing app's volume, every other slider the PC's.
 function shown(sl) {
-  if (sl.value !== null) return sl.value;
+  if (sl.value !== null && (!sl.app || sl.valueTarget === appTarget(sl))) return sl.value; // another app's value is not this one's
   if (!liveState) return null;
   return sl.app ? (liveState.media ? liveState.media.appVolume : null) : liveState.volume;
 }
@@ -1265,6 +1270,7 @@ function endDrag() {
 // g: the drag or key press that set the value.
 function slideTo(g, v) {
   g.sl.value = v;
+  g.sl.valueTarget = g.target;
   paintSlider(g.sl);
   if (g.halt || (g.sl.app && g.target === null)) return;
   clearTimeout(out.expire);
@@ -1307,6 +1313,7 @@ async function pump() {
   out.cur = null;
   if (!stale(r) && (r.net || r.status !== 200)) {
     sl.release = true; // the value did not (surely) take: show live again
+    if (!w.g.halt) w.g.halt = 'stop'; // a held quieter / louder button stops too (a drag's halt may still change below)
     if (r.status === 412) {
       // The player shows another app now: this gesture quietly stops, the bar shows the new app's volume.
       out.want = out.want.filter(function (x) { return x.g !== w.g; });
