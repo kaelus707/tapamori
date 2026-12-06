@@ -241,4 +241,6 @@ test('a recorded key press becomes keys text the PC understands', () => {
   assert.equal(comboOf(ev(';', 'Semicolon')), '');
   assert.equal(comboOf(ev('1', 'Numpad1')), '');
   assert.equal(comboOf(ev('F25', 'F25')), '');
+  assert.equal(comboOf(ev('Enter', 'NumpadEnter')), '');
+  assert.equal(comboOf(ev('Enter', 'Enter', { ctrlKey: true })), 'ctrl+enter');
 });

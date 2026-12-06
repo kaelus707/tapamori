@@ -601,7 +601,6 @@ kbd {
 body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
 /* A page being dragged fades; a line shows the gap it will land in. */
 .page-list li { position: relative; }
-.page-list button { touch-action: none; }
 .page-list button.is-lifted { opacity: .35; }
 .page-list li.drop-before::after, .page-list li.drop-after::after {
   content: "";

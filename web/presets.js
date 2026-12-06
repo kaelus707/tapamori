@@ -241,7 +241,7 @@ var TapamoriPresets = (function () {
     if (MODIFIERS.indexOf(e.key) >= 0) return null;
     var key = null, m;
     // The letter as the layout types it (a German Z is "z"); the physical key when a modifier changed the character.
-    if (/^Numpad[0-9]$/.test(e.code || '')) return ''; // the PC side has no numpad keys; the top-row digit would be another key
+    if (/^Numpad([0-9]|Enter)$/.test(e.code || '')) return ''; // the PC side has no numpad keys; the main key would be another key
     if (/^[a-z0-9]$/i.test(e.key)) key = e.key.toLowerCase();
     else if ((m = /^Key([A-Z])$/.exec(e.code || ''))) key = m[1].toLowerCase();
     else if ((m = /^Digit([0-9])$/.exec(e.code || ''))) key = m[1];
