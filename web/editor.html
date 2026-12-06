@@ -58,6 +58,7 @@
   <section class="col preview-col" aria-labelledby="preview-h">
     <h2 id="preview-h"></h2>
     <div class="grid" id="grid"></div>
+    <button class="btn add" id="b-add" type="button">+ Button</button>
   </section>
 
   <section class="col form-col" aria-labelledby="form-h">
@@ -141,6 +142,7 @@
         <option value="clock">Clock</option>
       </select></label>
       <label class="field" data-field="page">Page <select id="f-page"></select></label>
+      <label class="field" id="f-size-row">Size <select id="f-size"></select></label>
       <label class="field" id="f-layout-row">Layout <select id="f-layout">
         <option value="player-compact">Compact</option>
         <option value="player-cover">Cover</option>
@@ -150,8 +152,8 @@
         <button class="btn" id="b-dup" type="button">Duplicate</button>
         <button class="btn danger" id="b-del" type="button">Delete</button>
       </div>
-      <p class="hint keys-hint">Drag a button to reorder it, or onto a page in the list to move it there.
-        Keys: <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> reorder, <kbd>Alt</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> move to the previous or next page,
+      <p class="hint keys-hint">Drag a button to any cell, or onto a page in the list to move it there. Drag the corner of the chosen button, or use Size, to resize it.
+        Keys: <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> move one cell,
         <kbd>Delete</kbd> deletes, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves.</p>
     </div>
   </section>
@@ -223,6 +225,7 @@
 <datalist id="obs-inputs"></datalist>
 
 <script src="/presets.js"></script>
+<script src="/grid-core.js"></script>
 <script src="/editor.js"></script>
 </body>
 </html>

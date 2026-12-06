@@ -65,12 +65,11 @@ Tapamori writes `tapamori.log` next to the EXE. It is cleared at each start. Whe
 
 Choose **Edit buttons** in the tray menu. The editor opens in the PC's browser and works only on the PC. The link carries a secret in its address (after the `#`) that changes at every start, so opening `/edit` by hand only shows a hint to use the tray menu. The iPad and other devices cannot reach the editor.
 
-Pages are on the left, the buttons of the chosen page in the middle, and the form for the chosen button on the right. Drag a button to reorder it, or onto a page in the list to move it there. Shortcuts:
+Pages are on the left, the buttons of the chosen page in the middle, and the form for the chosen button on the right. Drag a button to any cell (empty cells are dashed), or onto a page in the list to move it there. Drag the corner of the chosen button, or use the Size menu, to resize it; moving or resizing a key pins every key on that page to its cell. Shortcuts:
 
 - **Ctrl+S**: save (also while typing in a field).
 - **Delete**: delete the chosen button, after a confirmation.
-- **Alt+Left / Alt+Right**: move the chosen button one place.
-- **Alt+Up / Alt+Down**: move the chosen button to the previous or next page.
+- **Alt+Arrow keys**: move the chosen button one cell.
 - **Esc**: cancel a drag.
 
 The **Action** menu has presets for common tasks.

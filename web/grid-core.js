@@ -40,6 +40,53 @@ var TapamoriGrid = (function () {
     });
   }
 
+
+  // Default and minimum size of a kind on a page of `columns`: { w, h, minW, minH }.
+  function bounds(kind, columns) {
+    var d = DEFAULTS[kind] || [1, 1], m = MINS[kind] || [1, 1];
+    return { w: d[0] || columns, h: d[1], minW: Math.min(m[0], columns), minH: m[1] };
+  }
+
+  // The file's size value for w x h: null for the kind's default, else "fullxH" or "WxH".
+  function sizeString(kind, columns, w, h) {
+    var b = bounds(kind, columns);
+    if (w === b.w && h === b.h) return null;
+    return (w === columns ? 'full' : w) + 'x' + h;
+  }
+
+  // The Size menu: the kind's default first, then the fixed sizes at or above its minimum that fit the page width.
+  function sizeOptions(kind, columns) {
+    var b = bounds(kind, columns), out = [], seen = {};
+    [['Default', b.w, b.h], ['1x1', 1, 1], ['2x1', 2, 1], ['1x2', 1, 2], ['2x2', 2, 2], ['4x2', 4, 2], ['Full width', columns, b.h]].forEach(function (o) {
+      var key = o[1] + 'x' + o[2];
+      if (o[1] < b.minW || o[2] < b.minH || o[1] > columns || seen[key]) return;
+      seen[key] = true;
+      out.push({ label: o[0] === 'Default' ? 'Default (' + (o[1] === columns ? 'full' : o[1]) + 'x' + o[2] + ')' : o[0], w: o[1], h: o[2], size: sizeString(kind, columns, o[1], o[2]) });
+    });
+    return out;
+  }
+
+  // The size nearest to dw x dh (not below the minimum) that cells[idx] can take at its row/col, or null.
+  function fitSize(cells, idx, dw, dh, minW, minH, columns) {
+    var c = cells[idx], best = null, bd = Infinity;
+    for (var h = minH; h <= Math.max(dh, minH); h++) {
+      for (var w = minW; w <= Math.max(dw, minW); w++) {
+        var d = Math.abs(dw - w) + Math.abs(dh - h);
+        if (d < bd && h <= 6 && fits(cells, idx, c.row, c.col, w, h, columns)) { bd = d; best = { w: w, h: h }; }
+      }
+    }
+    return best;
+  }
+
+  // Pins every key to its current cell (buttons and cells in the same order). Sizes are left as they are.
+  function pin(buttons, cells) {
+    buttons.forEach(function (b, i) { b.row = cells[i].row; b.col = cells[i].col; });
+  }
+
+  function isPinned(buttons) {
+    return buttons.some(function (b) { return b.row !== undefined && b.row !== null; });
+  }
+
   // buttons: [{ kind, row?, col?, size? }] with size "WxH", "full" or "fullxH". null when a key cannot be placed.
   function place(columns, buttons) {
     var cells = [], pinned = [], todo = [];
@@ -76,7 +123,7 @@ var TapamoriGrid = (function () {
     return out;
   }
 
-  return { place: place, fits: fits, flow: flow, rows: rows };
+  return { place: place, fits: fits, flow: flow, rows: rows, bounds: bounds, sizeString: sizeString, sizeOptions: sizeOptions, fitSize: fitSize, pin: pin, isPinned: isPinned };
 }());
 
 if (typeof module !== 'undefined') module.exports = TapamoriGrid;

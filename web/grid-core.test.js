@@ -43,3 +43,33 @@ test('rows_counts_tall_keys', () => {
   assert.strictEqual(G.rows([]), 0);
   assert.strictEqual(G.rows([{ row: 1, col: 1, w: 1, h: 1 }, { row: 2, col: 1, w: 2, h: 4 }]), 5);
 });
+
+test('size_menu_filters_by_minimum', () => {
+  const sizes = (kind, cols) => G.sizeOptions(kind, cols).map((o) => o.label);
+  assert.deepStrictEqual(sizes('key', 5), ['Default (1x1)', '2x1', '1x2', '2x2', '4x2', 'Full width']);
+  assert.deepStrictEqual(sizes('volume', 5), ['Default (fullx1)', '2x1', '2x2', '4x2']);
+  assert.deepStrictEqual(sizes('player:cover', 5), ['Default (fullx4)']);
+  assert.deepStrictEqual(sizes('key', 2), ['Default (1x1)', '2x1', '1x2', '2x2']);
+  assert.strictEqual(G.sizeOptions('key', 5)[0].size, null);
+  assert.strictEqual(G.sizeOptions('key', 5)[5].size, 'fullx1');
+  assert.strictEqual(G.sizeString('volume', 5, 5, 1), null);
+  assert.strictEqual(G.sizeString('volume', 5, 3, 1), '3x1');
+});
+
+test('fit_size_stops_at_neighbours_and_minimum', () => {
+  const cells = [{ row: 1, col: 1, w: 1, h: 1 }, { row: 1, col: 3, w: 1, h: 1 }];
+  assert.deepStrictEqual(G.fitSize(cells, 0, 4, 1, 1, 1, 5), { w: 2, h: 1 });
+  assert.deepStrictEqual(G.fitSize(cells, 0, 4, 3, 1, 1, 5), { w: 2, h: 3 });
+  assert.deepStrictEqual(G.fitSize(cells, 0, 0, 0, 1, 1, 5), { w: 1, h: 1 });
+  assert.strictEqual(G.fitSize([{ row: 1, col: 1, w: 4, h: 2 }, { row: 1, col: 3, w: 1, h: 1 }], 0, 4, 2, 4, 2, 5), null);
+});
+
+test('pin_page_writes_every_cell', () => {
+  const buttons = [{ kind: 'key' }, { kind: 'key', size: '2x1' }, { kind: 'key' }];
+  assert.strictEqual(G.isPinned(buttons), false);
+  const cells = G.place(3, buttons);
+  G.pin(buttons, cells);
+  assert.strictEqual(G.isPinned(buttons), true);
+  assert.deepStrictEqual(buttons.map((b) => [b.row, b.col]), [[1, 1], [1, 2], [2, 1]]);
+  assert.deepStrictEqual(G.place(3, buttons).map((c) => [c.row, c.col, c.w, c.h]), cells.map((c) => [c.row, c.col, c.w, c.h]));
+});
