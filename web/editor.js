@@ -190,6 +190,13 @@ function failText(status, data) {
   return status === 0 ? OFFLINE : status === 404 && !(data && data.error) ? EXPIRED : (data && data.error) || "Tapamori answered with an error (HTTP " + status + ").";
 }
 
+function discordKeysHint() {
+  const p = document.createElement("p");
+  p.className = "hint";
+  p.textContent = "Must match a keybind in Discord (User Settings > Keybinds).";
+  return p;
+}
+
 /** Destructive confirms start on Cancel; okFirst (the harmless save notice) starts on the OK button. */
 function ask(text, okLabel, okFirst) {
   const dlg = $("ask");
@@ -231,6 +238,7 @@ async function load() {
     errorBar(status, data, status === 422 || status === 500);
   }
   render();
+  return status === 200;
 }
 
 /** Mirrors the server's check_link. */
@@ -441,6 +449,10 @@ async function setupObs() {
     await save();
     if (dirty) return say("Your changes are not saved, so OBS was not set up.", true);
   }
+  const url = cfg && cfg.obs && cfg.obs.url;
+  const host = url && (/^ws:\/\/(\[[^\]]*\]|[^:/?#]*)/i.exec(url) || ["", ""])[1].toLowerCase();
+  if (url && !["127.0.0.1", "localhost", "[::1]"].includes(host) &&
+      !(await ask("This replaces the OBS address " + url + " with OBS on this PC. Continue?", "Continue"))) return;
   btn.disabled = true;
   say("Setting up OBS\u2026");
   const { status, data } = await api("POST", "/api/editor/obs/setup");
@@ -448,8 +460,8 @@ async function setupObs() {
     btn.disabled = false;
     return say(failText(status, data), true);
   }
-  await load(); // a later save must not write the old [obs] back
-  let text = data.restart_obs ? "Restart OBS to apply." : (await obsConnected()) ? "Connected." : "Set up. Tapamori connects when OBS is running.";
+  const reloaded = await load(); // a later save must not write the old [obs] back
+  let text = data.restart_obs ? "Restart OBS to apply." : reloaded && (await obsConnected()) ? "Connected." : "Set up. Tapamori connects when OBS is running.";
   if (data.warning) text += " " + data.warning;
   btn.disabled = false;
   say(text, !!data.warning);
@@ -912,6 +924,7 @@ function renderForm() {
   setVal($("f-args"), k.args || "");
   $("f-keys").placeholder = DISCORD_KEYS[k.action] || "ctrl+shift+m";
   setVal($("f-keys"), k.keys || "");
+  $("f-keys-hint").hidden = !DISCORD_KEYS[k.action];
   $("f-stat").value = k.stat || "";
   setVal($("f-text"), k.text || "");
   showCount($("f-text-count"), k.text || "");
@@ -1071,7 +1084,10 @@ function stepRow(k, s, i) {
     }
   }
   if (fields.includes("args")) field("Arguments", textInput("args"));
-  if (fields.includes("keys")) field("Keys", textInput("keys", DISCORD_KEYS[a] || "ctrl+shift+m"));
+  if (fields.includes("keys")) {
+    field("Keys", textInput("keys", DISCORD_KEYS[a] || "ctrl+shift+m"));
+    if (DISCORD_KEYS[a]) li.append(discordKeysHint());
+  }
   if (fields.includes("text")) {
     const ta = document.createElement("textarea");
     ta.rows = 3;

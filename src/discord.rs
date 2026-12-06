@@ -1,14 +1,16 @@
-//! Discord sound: the Windows mute of Discord's voice audio session on the default render device.
+//! Discord sound: the Windows mute of Discord's voice audio session, on whichever active render device it plays.
 
-use crate::audio::{default_render, exe_of_pid, file_time_ticks, with_com};
+use crate::audio::{exe_of_pid, file_time_ticks, with_com};
 use std::ptr;
 use windows::{
     core::{Interface, Result as WindowsResult},
     Win32::{
         Foundation::{CloseHandle, FILETIME, S_OK},
+        System::Com::{CoCreateInstance, CLSCTX_ALL},
         Media::Audio::{
-            AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2,
-            IAudioSessionManager2, ISimpleAudioVolume,
+            eRender, AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2,
+            IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+            DEVICE_STATE_ACTIVE,
         },
         System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     },
@@ -104,11 +106,24 @@ fn infos(found: &[(SessionInfo, ISimpleAudioVolume)]) -> Vec<SessionInfo> {
     found.iter().map(|(info, _)| *info).collect()
 }
 
-/// Discord's sessions on the default render device; other apps' sessions are skipped unread.
+/// Discord's sessions on every active render device; other apps' sessions are skipped unread.
 fn sessions() -> WindowsResult<Vec<(SessionInfo, ISimpleAudioVolume)>> {
-    let manager: IAudioSessionManager2 = default_render()?;
-    let list = unsafe { manager.GetSessionEnumerator() }?;
+    let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }?;
+    let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }?;
     let mut found = Vec::new();
+    for d in 0..unsafe { devices.GetCount() }? {
+        // One device that will not open must not hide Discord on the others.
+        let manager = unsafe { devices.Item(d) }
+            .and_then(|device| unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) });
+        if let Ok(manager) = manager {
+            let _ = device_sessions(&manager, &mut found);
+        }
+    }
+    Ok(found)
+}
+
+fn device_sessions(manager: &IAudioSessionManager2, found: &mut Vec<(SessionInfo, ISimpleAudioVolume)>) -> WindowsResult<()> {
+    let list = unsafe { manager.GetSessionEnumerator() }?;
     for i in 0..unsafe { list.GetCount() }? {
         let Ok(control) = (unsafe { list.GetSession(i) }).and_then(|c| c.cast::<IAudioSessionControl2>()) else {
             continue;
@@ -131,7 +146,7 @@ fn sessions() -> WindowsResult<Vec<(SessionInfo, ISimpleAudioVolume)>> {
         let active = state == AudioSessionStateActive;
         found.push((SessionInfo { active, created, muted: muted.as_bool() }, volume));
     }
-    Ok(found)
+    Ok(())
 }
 
 fn process_created(pid: u32) -> Option<u64> {

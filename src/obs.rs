@@ -452,6 +452,17 @@ fn request_error(d: &Value) -> Option<String> {
     )
 }
 
+/// OBS's own words can name a scene or source; known codes get fixed text, the rest keeps the (redacted) comment for the log.
+fn refusal(d: &Value, comment: &str, secrets: &[String]) -> ObsError {
+    let kind = d["requestType"].as_str().unwrap_or_default();
+    match d["requestStatus"]["code"].as_i64() {
+        Some(600) => ObsError::Unavailable("OBS has no scene or source with that name"),
+        Some(504) if kind.contains("VirtualCam") => ObsError::Unavailable("OBS virtual camera is not available"),
+        Some(504) if kind.contains("ReplayBuffer") => ObsError::Unavailable("Turn on the replay buffer in OBS settings"),
+        _ => ObsError::Failed(redact(comment, secrets).to_owned()),
+    }
+}
+
 fn next_backoff(delay: Duration, timing: &Timing) -> Duration {
     delay.saturating_mul(2).min(timing.backoff_max)
 }
@@ -864,9 +875,7 @@ impl Requests {
                 let result = match (op, is_batch) {
                     (9, true) => next.advance(d),
                     (7, false) => match request_error(d) {
-                        Some(comment) => {
-                            Err(ObsError::Failed(redact(&comment, secrets).to_owned()))
-                        }
+                        Some(comment) => Err(refusal(d, &comment, secrets)),
                         None => next.advance(d),
                     },
                     _ => Err(ObsError::Failed(
@@ -1062,6 +1071,10 @@ pub mod fake {
         state: ObsState,
         record_directory: PathBuf,
         hold_mute_replies: bool,
+        /// Refuses the next request of this type with this code and comment.
+        fail_next: Option<(String, i64, String)>,
+        /// Closes the connection, unanswered, on the next request of this type.
+        drop_on: Option<String>,
     }
 
     pub async fn start(addr: &str, password: Option<&str>) -> FakeObs {
@@ -1074,6 +1087,8 @@ pub mod fake {
             record_directory: std::env::temp_dir()
                 .join(format!("tapamori-fake-records-{}", rand::random::<u64>())),
             hold_mute_replies: false,
+            fail_next: None,
+            drop_on: None,
             state: ObsState {
                 scene: Some("Szene A".into()),
                 inputs_muted: BTreeMap::from([("Mic".into(), true)]),
@@ -1153,6 +1168,14 @@ pub mod fake {
             state.studio = Some(studio);
             state.recording = paused;
             state.record_paused = Some(paused);
+        }
+
+        pub fn fail_next(&self, request_type: &str, code: i64, comment: &str) {
+            self.shared.lock().unwrap().fail_next = Some((request_type.into(), code, comment.into()));
+        }
+
+        pub fn drop_on(&self, request_type: &str) {
+            self.shared.lock().unwrap().drop_on = Some(request_type.into());
         }
 
         pub fn drop_all(&self) {
@@ -1267,16 +1290,20 @@ pub mod fake {
             if message["op"] != 6 {
                 continue;
             }
-            let (result, hold) = {
+            let (result, hold, forced) = {
                 let mut shared = shared.lock().unwrap();
                 shared.requests.push(request.clone());
+                if shared.drop_on.take_if(|kind| request["requestType"] == kind.as_str()).is_some() {
+                    return None;
+                }
+                let forced = shared.fail_next.take_if(|(kind, ..)| request["requestType"] == kind.as_str());
                 let hold = shared.hold_mute_replies && request["requestType"] == "GetInputMute";
                 let Shared {
                     state,
                     record_directory,
                     ..
                 } = &mut *shared;
-                (fake_request(state, record_directory, request), hold)
+                (fake_request(state, record_directory, request), hold, forced)
             };
             let mut response = json!({"op": 7, "d": {
                 "requestType": request["requestType"],
@@ -1296,6 +1323,12 @@ pub mod fake {
                     });
                     None
                 }
+            };
+            let event = if let Some((_, code, comment)) = forced {
+                response["d"]["requestStatus"] = json!({"result": false, "code": code, "comment": comment});
+                None
+            } else {
+                event
             };
             if hold {
                 held = Some(response);
@@ -1896,7 +1929,7 @@ mod tests {
             assert!(matches!(
                 obs.request(ObsCommand::SetScene("Gibt es nicht".into()), None)
                     .await,
-                Err(ObsError::Failed(_))
+                Err(ObsError::Unavailable(_))
             ));
             assert_eq!(obs.current(), Some(expected));
             let identifies = fake.identifies();
@@ -1950,9 +1983,26 @@ mod tests {
             let result = obs
                 .request(ObsCommand::SetScene("Gibt es nicht".into()), None)
                 .await;
-            assert!(
-                matches!(result, Err(ObsError::Failed(comment)) if comment.contains("Gibt es nicht"))
-            );
+            // Code 600 never echoes the name OBS put in its comment.
+            assert_eq!(result, Err(ObsError::Unavailable("OBS has no scene or source with that name")));
+        }
+
+        #[tokio::test]
+        async fn obs_error_codes_map_to_fixed_messages() {
+            let (fake, obs) = connected().await;
+            for (command, request, code, expected) in [
+                (ObsCommand::ToggleVirtualCam, "ToggleVirtualCam", 504, ObsError::Unavailable("OBS virtual camera is not available")),
+                (ObsCommand::ToggleReplay, "ToggleReplayBuffer", 504, ObsError::Unavailable("Turn on the replay buffer in OBS settings")),
+                (ObsCommand::SaveReplay, "SaveReplayBuffer", 504, ObsError::Unavailable("Turn on the replay buffer in OBS settings")),
+                (ObsCommand::ToggleStream, "ToggleStream", 504, ObsError::Failed("secret scene".into())),
+                (ObsCommand::ToggleStream, "ToggleStream", 500, ObsError::Failed("secret scene".into())),
+                (ObsCommand::SetScene("Szene A".into()), "SetCurrentProgramScene", 600, ObsError::Unavailable("OBS has no scene or source with that name")),
+            ] {
+                // SaveReplay reads the replay state first, so keep it on.
+                fake.set_status(true, false, false, false);
+                fake.fail_next(request, code, "secret scene");
+                assert_eq!(obs.request(command, None).await, Err(expected), "{request} {code}");
+            }
         }
 
         #[tokio::test]
@@ -1963,7 +2013,8 @@ mod tests {
             wait_state(&obs, |s| s.is_some()).await;
             let echo = format!("x {} y", auth_string("secret", "salt", "challenge"));
             for scene in ["a secret b", "salt", "challenge", echo.as_str()] {
-                let result = obs.request(ObsCommand::SetScene(scene.into()), None).await;
+                fake.fail_next("SetCurrentProgramScene", 500, scene);
+                let result = obs.request(ObsCommand::SetScene("Szene A".into()), None).await;
                 assert_eq!(result, Err(ObsError::Failed("***".into())), "{scene}");
             }
         }
@@ -2029,6 +2080,54 @@ mod tests {
             fake.drop_all();
             wait_state(&obs, |s| s.is_none()).await;
             assert_not_connected_promptly(&obs).await;
+        }
+
+        #[tokio::test]
+        async fn drop_between_the_steps_of_a_command_fails_it_and_keeps_no_new_value() {
+            let (fake, obs) = connected().await;
+            fake.set_status(true, false, false, false);
+            for (command, second_step) in [
+                (ObsCommand::SaveReplay, "SaveReplayBuffer"),
+                (ObsCommand::ToggleStudio, "SetStudioModeEnabled"),
+            ] {
+                fake.drop_on(second_step);
+                let result = obs.request(command, None).await;
+                assert!(
+                    matches!(result, Err(ObsError::NotConnected | ObsError::Timeout)),
+                    "{second_step}: {result:?}"
+                );
+                wait_state(&obs, |s| s.is_none()).await;
+                // The re-read state is OBS's, never the toggled value.
+                wait_state(&obs, |s| s.is_some_and(|s| s.studio == Some(false) && s.replay == Some(true))).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn reconnect_does_not_keep_the_old_sessions_output_state() {
+            let (fake, obs) = connected().await;
+            fake.event("ReplayBufferStateChanged", json!({"outputActive": true}));
+            fake.event("VirtualcamStateChanged", json!({"outputActive": true}));
+            fake.event("StudioModeStateChanged", json!({"studioModeEnabled": true}));
+            fake.event("RecordStateChanged", json!({"outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_PAUSED"}));
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| s.replay == Some(true) && s.virtualcam == Some(true) && s.studio == Some(true) && s.record_paused == Some(true))
+            })
+            .await;
+            // OBS now says all off.
+            fake.set_status(false, false, false, false);
+            fake.drop_all();
+            wait_state(&obs, |s| s.is_none()).await;
+            // Every state seen after the reconnect is unread (None) or re-read (false), never the old true.
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| {
+                    assert_ne!(s.replay, Some(true));
+                    assert_ne!(s.virtualcam, Some(true));
+                    assert_ne!(s.studio, Some(true));
+                    assert_ne!(s.record_paused, Some(true));
+                    s.replay == Some(false) && s.virtualcam == Some(false) && s.studio == Some(false) && s.record_paused == Some(false)
+                })
+            })
+            .await;
         }
 
         #[tokio::test]

@@ -1073,7 +1073,7 @@ async fn editor_obs_names(st: Shared, command: ObsCommand) -> Response {
 }
 
 const OBS_CONFIG_RELATIVE_PATH: &str = "obs-studio/plugin_config/obs-websocket/config.json";
-const OBS_CONFIG_MISSING: &str = "OBS is not installed or has never started";
+const OBS_CONFIG_MISSING: &str = "OBS is not installed on this PC or has never started. For OBS on another PC, enter its address and password by hand.";
 const OBS_AUTH_WARNING: &str = "OBS accepts connections without a password. Turn on authentication in OBS: Tools > WebSocket Server Settings.";
 
 #[derive(Deserialize)]
@@ -1159,7 +1159,7 @@ async fn editor_obs_setup(
             )
         }
     };
-    let mut obs_json: serde_json::Value = match serde_json::from_slice(&original) {
+    let mut obs_json: serde_json::Value = match serde_json::from_slice(original.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&original)) {
         Ok(value) => value,
         Err(_) => {
             return err(
@@ -2442,6 +2442,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mode_change_changes_rev() {
+        let a = fx_tiles(CAT_TOML);
+        let b = fx_tiles(&format!("mode='light'\n{CAT_TOML}"));
+        let ra = a.state.deck.lock().unwrap().clone();
+        let rb = b.state.deck.lock().unwrap().clone();
+        assert_ne!(revision_with(&ra, &[]), revision_with(&rb, &[]));
+    }
+
+    #[tokio::test]
     async fn icons_svg_and_presets_js_are_served() {
         let f = fx();
         let (s, h, body) = send_raw(&f, LOCAL, Request::builder().uri("/icons.svg").body(Body::empty()).unwrap()).await;
@@ -3642,7 +3651,7 @@ mod tests {
         let req = "/api/editor/obs/setup";
         let (status, data, _) = obs_editor_call(&f, "POST", req, true).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(data["error"], "OBS is not installed or has never started");
+        assert_eq!(data["error"], "OBS is not installed on this PC or has never started. For OBS on another PC, enter its address and password by hand.");
         assert!(!path.exists());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         for malformed in [
@@ -3726,6 +3735,24 @@ mod tests {
             .obs
             .unwrap();
         assert!(saved.password.as_deref() == Some(password));
+    }
+
+    #[tokio::test]
+    async fn editor_obs_setup_accepts_crlf_and_bom_and_keeps_unknown_keys() {
+        for raw in [
+            "{\r\n  \"server_enabled\": false,\r\n  \"other\": [1]\r\n}".to_owned(),
+            "\u{feff}{\"server_enabled\": false, \"other\": [1]}".to_owned(),
+        ] {
+            let f = obs_editor_fixture();
+            let path = f.cfg.with_file_name("appdata").join(OBS_CONFIG_RELATIVE_PATH);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, raw).unwrap();
+            let (status, data, _) = obs_editor_call(&f, "POST", "/api/editor/obs/setup", true).await;
+            assert_eq!(status, StatusCode::OK, "{data}");
+            let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["other"], json!([1]));
+            assert_eq!(saved["server_enabled"], json!(true));
+        }
     }
 
     #[tokio::test]

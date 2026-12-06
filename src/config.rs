@@ -998,6 +998,9 @@ fn parse_action(
             };
             Action::Stat { stat }
         }
+        "adguard_protection" => {
+            return Err(err(act.span(), "`adguard_protection` was removed in 0.12; delete this button".into()))
+        }
         other => return Err(err(act.span(), format!("unknown action `{other}`"))),
     })
 }
@@ -2319,7 +2322,13 @@ action='lock'
 label='A'
 action = \"adguard_protection\"
 ").unwrap_err();
-        assert_eq!(e, "line 6: unknown action `adguard_protection`");
+        let msg = "line 6: `adguard_protection` was removed in 0.12; delete this button";
+        assert_eq!(e, msg);
+        let e = parse_edit("[[button]]
+label='A'
+action = \"adguard_protection\"
+").unwrap_err();
+        assert_eq!(e, "line 3: `adguard_protection` was removed in 0.12; delete this button");
     }
 
     const SECTIONS: &str = "[obs]\n";
