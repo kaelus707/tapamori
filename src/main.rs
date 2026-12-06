@@ -12,6 +12,7 @@ mod mic;
 mod images;
 mod keys;
 mod lan;
+mod layout;
 mod obs;
 mod pairing;
 mod server;

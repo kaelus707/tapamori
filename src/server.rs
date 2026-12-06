@@ -287,7 +287,8 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
             let buttons: Vec<_> = page
                 .buttons
                 .iter()
-                .map(|b| {
+                .zip(&page.cells)
+                .map(|(b, cell)| {
                     // Only the actions the UI draws state for; the action itself never leaves the PC.
                     let kind = match b.action {
                         Action::Mute => Some("mute"),
@@ -305,6 +306,10 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         _ => b.action.obs_kind(),
                     };
                     let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
+                    button["row"] = json!(cell.row);
+                    button["col"] = json!(cell.col);
+                    button["w"] = json!(cell.w);
+                    button["h"] = json!(cell.h);
                     match &b.action {
                         Action::Page { page } => button["page"] = json!(page),
                         Action::Player { layout } => button["layout"] = json!(layout.as_str()),
@@ -1021,10 +1026,15 @@ async fn editor_get_config(State(st): State<Shared>) -> Response {
         Ok(bytes) => bytes,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not read tapamori.toml: {e}")),
     };
-    let parsed = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(config::parse_edit);
+    let parsed = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(config::parse_models);
     match parsed {
-        Ok(mut config) => {
+        Ok((deck, mut config)) => {
             config::redact_secrets(&mut config);
+            for (page, edit_page) in deck.pages.iter().zip(&mut config.pages) {
+                for (cell, button) in page.cells.iter().zip(&mut edit_page.buttons) {
+                    button.cell = Some(*cell);
+                }
+            }
             Json(json!({ "rev": rev_hex(&bytes), "config": config, "symbols": crate::symbols::SYMBOLS })).into_response()
         }
         Err(e) => err(
@@ -1701,6 +1711,76 @@ mod tests {
         let (s, v, _) = call(f, "POST", "/api/pair", None, Some(&json!({ "code": code }).to_string())).await;
         assert_eq!(s, StatusCode::OK);
         v["token"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn deck_json_has_cells() {
+        let src = "columns=5\n[[page]]\nname='Main'\ncolumns=3\n\
+            [[page.button]]\nlabel='Auto'\naction='mute'\n\
+            [[page.button]]\nlabel='Pinned'\naction='mute'\nrow=1\ncol=1\nsize='2x2'\n\
+            [[page]]\nname='Music'\n[[page.button]]\nlabel='Player'\naction='player'\n";
+        let f = fx_with(src, config::parse(src).unwrap());
+        let token = pair(&f).await;
+        let (status, deck, _) = call(&f, "GET", "/api/deck", Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let editor = get_config(&f).await;
+        for (p, b, id, row, col, w, h) in [
+            (0usize, 0usize, 0, 1, 3, 1, 1),
+            (0, 1, 1, 1, 1, 2, 2),
+            (1, 0, 2, 1, 1, 5, 2),
+        ] {
+            let button = &deck["pages"][p]["buttons"][b];
+            assert_eq!(button["id"], id);
+            let cell = json!({"row": row, "col": col, "w": w, "h": h});
+            for field in ["row", "col", "w", "h"] {
+                assert_eq!(button[field], cell[field]);
+            }
+            assert_eq!(editor["config"]["pages"][p]["buttons"][b]["cell"], cell);
+        }
+        let buttons = &editor["config"]["pages"][0]["buttons"];
+        assert!(buttons[0].get("row").is_none());
+        assert_eq!(buttons[1]["row"], 1);
+        assert_eq!(buttons[1]["size"], "2x2");
+    }
+
+    #[tokio::test]
+    async fn editor_put_resolves_grid_and_ignores_cell() {
+        let f = fx_with(PLAIN_TOML, config::parse(PLAIN_TOML).unwrap());
+        let loaded = get_config(&f).await;
+        let mut config = loaded["config"].clone();
+        let button = &mut config["pages"][0]["buttons"][0];
+        button["row"] = json!(2);
+        button["col"] = json!(1);
+        button["size"] = json!("fullx2");
+        button["cell"] = json!("stale preview");
+        let (status, saved) = put_config(&f, &loaded["rev"], &config).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let after = get_config(&f).await;
+        let button = &after["config"]["pages"][0]["buttons"][0];
+        let columns = after["config"]["columns"].as_u64().unwrap();
+        assert_eq!(button["cell"], json!({"row": 2, "col": 1, "w": columns, "h": 2}));
+        assert_eq!(button["size"], "fullx2");
+        let written = std::fs::read_to_string(&f.cfg).unwrap();
+        assert!(!written.contains("cell"), "{written}");
+
+        config["pages"][0]["buttons"][0]["col"] = json!(2);
+        let (status, rejected) = put_config(&f, &saved["rev"], &config).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+        assert!(rejected["error"].as_str().unwrap().contains(button["label"].as_str().unwrap()));
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), written);
+    }
+
+    #[tokio::test]
+    async fn v012_file_saves_byte_equal_with_layout() {
+        let legacy = config::parse_edit(config::DEFAULT_TOML).unwrap();
+        let canonical = config::to_toml(&legacy).unwrap();
+        let f = fx_with(&canonical, config::parse(&canonical).unwrap());
+        let loaded = get_config(&f).await;
+        let (status, saved) = put_config(&f, &loaded["rev"], &loaded["config"]).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["rev"], loaded["rev"]);
+        assert_eq!(std::fs::read(&f.cfg).unwrap(), canonical.as_bytes());
+        assert_eq!(std::fs::read(bak(&f)).unwrap(), canonical.as_bytes());
     }
 
     #[tokio::test]
