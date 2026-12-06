@@ -587,15 +587,24 @@ function renderTop() {
   $("integrations-open").disabled = !cfg || loading; // outside #editor, so the reload lock needs it too
   if (cfg) setVal($("port"), String(cfg.port));
   $("theme").disabled = !cfg || loading;
+  $("mode").disabled = !cfg || loading;
   if (cfg) {
-    // The page shows the draft's design, so a change previews before saving and Discard (a reload) undoes it.
+    // The page shows the draft's design and mode, so a change previews before saving and Discard (a reload) undoes it.
+    const html = document.documentElement;
     const t = cfg.theme || "matte";
+    const m = cfg.mode === "dark" || cfg.mode === "light" ? cfg.mode : "system"; // system: no data-mode, the CSS follows Windows
     $("theme").value = t;
-    if (document.documentElement.dataset.theme !== t) {
-      document.documentElement.dataset.theme = t;
-      document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+    $("mode").value = m;
+    if (html.dataset.theme !== t || (html.dataset.mode || "system") !== m) {
+      html.dataset.theme = t;
+      if (m === "system") delete html.dataset.mode; else html.dataset.mode = m;
+      paintBar();
     }
   }
+}
+
+function paintBar() {
+  document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
 }
 
 function renderPages() {
@@ -758,7 +767,8 @@ function fullHex(c) {
 
 // Copied verbatim from ownInk in web/app.js: editor preview and deck must agree.
 // ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
-// Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key; on a key, --own-square when a
+// Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key (own-dim-light: on #ccdbe9, darker than
+// any light key face; the light slider always edges in the text color); on a key, --own-square when a
 // mid tone has to move until an ink reads 4.5:1; on the slider, --own-fill (dark text: full strength, white text: dimmed
 // until it reads), checked on the face at rest and pressed, through the .16 ok/error wash fading in and out (app.css holds its
 // color meanwhile). Self-contained, so the editor can port it as is.
@@ -805,6 +815,7 @@ function ownInk(el, color) {
   }
   var edge = function (f) { return ratio(lay(c, a, f), f); };
   if (slider ? Math.min(edge(KEY), edge(DOWN)) < 3 : edge(KEY) < 4.5) el.classList.add('own-dim'); // the slider's fill edge, pressed too
+  if (!slider && ratio(c, [204, 219, 233]) < 4.5) el.classList.add('own-dim-light');
   el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 
@@ -1315,6 +1326,11 @@ function wire() {
     cfg.theme = e.target.value === "matte" ? null : e.target.value; // matte is the default, never written
     changed();
   });
+  $("mode").addEventListener("change", (e) => {
+    cfg.mode = e.target.value === "system" ? null : e.target.value; // system is the default, never written
+    changed();
+  });
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", paintBar);
 
   // Pages
   $("page-add").onclick = () => {

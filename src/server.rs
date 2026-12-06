@@ -306,6 +306,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         .collect();
     Json(json!({
         "theme": deck.theme.as_str(),
+        "mode": deck.mode.as_str(),
         "pages": pages,
         "error": error,
         "rev": revision_with(&deck, &refs),
@@ -2090,6 +2091,16 @@ mod tests {
         assert_eq!(cats, ["media", "app", "key", "system", "tile", "plugin"]);
         assert_eq!(b[0]["symbol"], "folder");
         assert!(b[1]["symbol"].is_null());
+    }
+
+    #[tokio::test]
+    async fn deck_json_carries_mode() {
+        let f = fx_tiles(CAT_TOML);
+        let t = pair(&f).await;
+        assert_eq!(call(&f, "GET", "/api/deck", Some(&t), None).await.1["mode"], "system");
+        let f = fx_tiles(&format!("mode='light'\n{CAT_TOML}"));
+        let t = pair(&f).await;
+        assert_eq!(call(&f, "GET", "/api/deck", Some(&t), None).await.1["mode"], "light");
     }
 
     #[tokio::test]

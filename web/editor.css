@@ -4,7 +4,8 @@
   Same world as the iPad deck (see app.css), in the same four designs: the
   config's `theme` sets data-theme on <html> (none is matte), and changing
   it in the top bar previews it here at once, before saving. Each design is
-  a token block below plus a few rules of its own (marked "Design: …").
+  a token block below plus a few rules of its own (marked "Design: …"), and
+  has a light mode ("Light mode" below) that `mode` picks the same way.
 
   This page is a desk tool for mouse and keyboard at 1024px and up, so it
   stays quiet: three columns (pages, preview, form), plain labels over
@@ -108,7 +109,7 @@
   --line: #223041;
   --line-hover: #7a90a8;
   --text: #e6f6ff;
-  --muted: #8a97a6;
+  --muted: #9aa7b5;              /* 4.5:1 also where the glass is lightest */
   --label: #c3d0dc;
   --placeholder: #7d8a99;
   --accent-default: #6ee6ff;
@@ -193,7 +194,7 @@
   --line: rgba(255, 255, 255, .22);
   --line-hover: rgba(255, 255, 255, .65);
   --text: #fff;
-  --muted: rgba(255, 255, 255, .7);
+  --muted: rgba(255, 255, 255, .75); /* 4.5:1 also over the berry glow */
   --label: rgba(255, 255, 255, .85);
   --placeholder: rgba(255, 255, 255, .6);
   --accent-default: #fff;
@@ -786,6 +787,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 
 /* Design: control, own rules. The button's color shows on its icon; chosen, the key turns white. */
 :root[data-theme="control"] .key > .icon:not(.icon-img) { color: var(--own, var(--text)); }
+:root[data-theme="control"] .key.own-dim > .icon:not(.icon-img) { color: var(--text); } /* unless it nearly vanishes on the glass (ownInk) */
 :root[data-theme="control"] .key.is-sel > .icon:not(.icon-img) { color: var(--sel-ink); }
 
 /* Design: ipad and control share Apple's green switch for every checkbox. */
@@ -802,6 +804,284 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 }
 :root[data-theme="control"] .check input[type="checkbox"] { background-color: rgba(255, 255, 255, .2); }
 :root[data-theme="ipad"] .check input[type="checkbox"]:checked, :root[data-theme="control"] .check input[type="checkbox"]:checked { background-color: #30d158; background-position: 20px 0, 0 0; }
+
+/* Light mode. Written once for data-mode="light"; the @media copy after it (the same rules for System
+   mode, data-mode absent, when Windows is light) must stay equal: consistency.test.js checks it. Values as in
+   app.css, plus the editor's own panels, fields and bars. */
+/* light rules */
+:root[data-mode="light"] {
+  color-scheme: light;
+  --bg: #e4e6e9;
+  --key-top: #fbfbfc;
+  --key-bottom: #f1f2f4;
+  --scrim: rgba(228, 230, 233, .8);
+  --line: #c3c7cd;
+  --line-hover: #757b83;
+  --text: #16181b;
+  --muted: #4b5159;
+  --placeholder: #686e76;
+  --accent-default: #1d5fd0;
+  --field: #fbfbfc;
+  --field-line: #757b83;         /* 3:1 on the field and the page */
+  --edge-rest: .8;               /* every design below sets its own */
+  --ok: #12804a;
+  --err: #c42828;
+  --offline: #a45f00;
+  --err-text: #b42020;
+  --err-line: #e8b0b0;
+  --err-bg: #fbe9e9;
+  --err-bar-text: #7d1313;
+  --info-line: #b3c8ea;
+  --info-bg: #e8f0fc;
+  --info-bar-text: #12366e;
+}
+:root[data-mode="light"][data-theme="neon"] {
+  --bg: #e3ebf4;
+  --ground: radial-gradient(ellipse at top, #fff, #e3ebf4 70%);
+  --face: radial-gradient(ellipse at bottom, rgba(150, 214, 234, .32) 0%, rgba(255, 255, 255, .9) 60%);
+  --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .1);
+  --raise: rgba(16, 40, 64, .05);
+  --well: rgba(16, 40, 64, .05);
+  --panel: rgba(255, 255, 255, .5);
+  --panel-shadow: inset 0 0 0 1px rgba(16, 40, 64, .08);
+  --sheet: #f6f9fc;
+  --ask: #f6f9fc;
+  --scrim: rgba(227, 235, 244, .86);
+  --line: #c3d0dd;
+  --line-hover: #5f7389;
+  --text: #0a1824;
+  --muted: #455567;
+  --label: #2a3a4a;
+  --placeholder: #56677a;
+  --accent-default: #006782;
+  --btn-line: rgba(16, 40, 64, .14);
+  --field: rgba(255, 255, 255, .7);
+  --field-line: #6f8296;          /* 3:1 on the panel */
+  --edge-rest: 0;
+  --ok: #0d7c43;
+  --err: #c0222a;
+  --err-text: #b01e26;
+  --offline: #965a00;
+}
+:root[data-mode="light"][data-theme="ipad"] {
+  --bg: #f2f2f7;
+  --face: #fff;
+  --face-sel: #fff;
+  --raise: #e5e5ea;
+  --well: #f2f2f7;
+  --group: #fff;
+  --sheet: #f2f2f7;
+  --ask: #fff;
+  --scrim: rgba(242, 242, 247, .8);
+  --line: #c6c6c8;
+  --line-hover: #8e8e93;
+  --text: #000;
+  --muted: rgba(60, 60, 67, .76);
+  --label: rgba(60, 60, 67, .85);
+  --placeholder: rgba(60, 60, 67, .76); /* 4.5:1 on the #f2f2f7 field */
+  --accent-default: #0062cc;
+  --lit: #007aff;
+  --btn-bg: rgba(118, 118, 128, .12);
+  --field: #f2f2f7;
+  --field-line: #86868b;          /* 3:1 on the white group */
+  --edge-rest: 0;
+  --ok: #248a3d;
+  --err: #d70015;
+  --err-text: #d70015;
+  --offline: #b25000;
+}
+:root[data-mode="light"][data-theme="control"] {
+  --bg: #eef0f5;
+  --ground: radial-gradient(120% 90% at 10% 0%, #d4c8f2 0%, transparent 55%), radial-gradient(90% 80% at 100% 100%, #b2dce4 0%, transparent 60%), radial-gradient(70% 60% at 70% 20%, #f2c4d8 0%, transparent 60%), #eef0f5;
+  --face: rgba(255, 255, 255, .5);
+  --face-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1);
+  --face-sel: rgba(28, 28, 30, .88);
+  --sel-ink: #fff;
+  --raise: rgba(0, 0, 0, .06);
+  --well: rgba(255, 255, 255, .4);
+  --panel: rgba(255, 255, 255, .55);
+  --panel-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
+  --sheet: #f4f3f8;
+  --ask: #f4f3f8;
+  --scrim: rgba(238, 240, 245, .8);
+  --line: rgba(0, 0, 0, .14);
+  --line-hover: rgba(0, 0, 0, .5);
+  --text: #111;
+  --muted: rgba(0, 0, 0, .66);
+  --label: rgba(0, 0, 0, .78);
+  --placeholder: rgba(0, 0, 0, .6);
+  --accent-default: #111;
+  --btn-bg: rgba(0, 0, 0, .06);
+  --primary-bg: rgba(17, 17, 17, .88);
+  --primary-ink: #fff;
+  --primary-hover: #000;
+  --cur-bg: rgba(17, 17, 17, .88);
+  --cur-ink: #fff;
+  --field: rgba(255, 255, 255, .6);
+  --field-line: rgba(0, 0, 0, .45); /* 3:1 on the glass panel and on the field fill */
+  --edge-rest: 0;
+  --ok: #0f7a3a;
+  --err: #c4161c;
+  --err-text: #a8121a;          /* 4.5:1 on a glass button over the glass panel */
+  --offline: #9a5800;
+}
+:root[data-mode="light"] .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
+:root[data-mode="light"][data-theme="control"] .key.own-dim-light:not(.is-sel) > .icon:not(.icon-img) { color: var(--text); }
+:root[data-mode="light"][data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 12px -4px var(--accent); }
+:root[data-mode="light"][data-theme="neon"] .page-list button[aria-current]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
+/* Apple's switch: the off track keeps 3:1 on the light group, the on green too. */
+:root[data-mode="light"][data-theme="ipad"] .check input[type="checkbox"], :root[data-mode="light"][data-theme="control"] .check input[type="checkbox"] { background-color: #7c7c80; }
+:root[data-mode="light"][data-theme="ipad"] .check input[type="checkbox"]:checked, :root[data-mode="light"][data-theme="control"] .check input[type="checkbox"]:checked { background-color: #248a3d; }
+@media (prefers-contrast: more) {
+  :root[data-mode="light"], :root[data-mode="light"][data-theme] { --muted: var(--text); --label: var(--text); }
+  :root[data-mode="light"] { --line: #868c94; --field-line: #5c626a; }
+  :root[data-mode="light"][data-theme="neon"] { --line: #7d90a4; --field-line: #4f6276; --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .5); }
+  :root[data-mode="light"][data-theme="ipad"] { --line: #8e8e93; --field-line: #6c6c70; }
+  :root[data-mode="light"][data-theme="control"] { --line: rgba(0, 0, 0, .45); --field-line: rgba(0, 0, 0, .6); --face-shadow: inset 0 0 0 1px rgba(0, 0, 0, .5); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-mode="light"][data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #d6edf5 0%, #fcfdfe 60%); --panel: #f6f9fc; --field: #fff; }
+  :root[data-mode="light"][data-theme="ipad"] { --btn-bg: #e5e5ea; }
+  :root[data-mode="light"][data-theme="control"] { --face: #f6f5fa; --btn-bg: #e6e5ec; --panel: #f6f5fa; --field: #fff; --ground: #e9eaf0; }
+}
+/* light rules end */
+@media (prefers-color-scheme: light) {
+:root:not([data-mode="dark"]) {
+  color-scheme: light;
+  --bg: #e4e6e9;
+  --key-top: #fbfbfc;
+  --key-bottom: #f1f2f4;
+  --scrim: rgba(228, 230, 233, .8);
+  --line: #c3c7cd;
+  --line-hover: #757b83;
+  --text: #16181b;
+  --muted: #4b5159;
+  --placeholder: #686e76;
+  --accent-default: #1d5fd0;
+  --field: #fbfbfc;
+  --field-line: #757b83;         /* 3:1 on the field and the page */
+  --edge-rest: .8;               /* every design below sets its own */
+  --ok: #12804a;
+  --err: #c42828;
+  --offline: #a45f00;
+  --err-text: #b42020;
+  --err-line: #e8b0b0;
+  --err-bg: #fbe9e9;
+  --err-bar-text: #7d1313;
+  --info-line: #b3c8ea;
+  --info-bg: #e8f0fc;
+  --info-bar-text: #12366e;
+}
+:root:not([data-mode="dark"])[data-theme="neon"] {
+  --bg: #e3ebf4;
+  --ground: radial-gradient(ellipse at top, #fff, #e3ebf4 70%);
+  --face: radial-gradient(ellipse at bottom, rgba(150, 214, 234, .32) 0%, rgba(255, 255, 255, .9) 60%);
+  --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .1);
+  --raise: rgba(16, 40, 64, .05);
+  --well: rgba(16, 40, 64, .05);
+  --panel: rgba(255, 255, 255, .5);
+  --panel-shadow: inset 0 0 0 1px rgba(16, 40, 64, .08);
+  --sheet: #f6f9fc;
+  --ask: #f6f9fc;
+  --scrim: rgba(227, 235, 244, .86);
+  --line: #c3d0dd;
+  --line-hover: #5f7389;
+  --text: #0a1824;
+  --muted: #455567;
+  --label: #2a3a4a;
+  --placeholder: #56677a;
+  --accent-default: #006782;
+  --btn-line: rgba(16, 40, 64, .14);
+  --field: rgba(255, 255, 255, .7);
+  --field-line: #6f8296;          /* 3:1 on the panel */
+  --edge-rest: 0;
+  --ok: #0d7c43;
+  --err: #c0222a;
+  --err-text: #b01e26;
+  --offline: #965a00;
+}
+:root:not([data-mode="dark"])[data-theme="ipad"] {
+  --bg: #f2f2f7;
+  --face: #fff;
+  --face-sel: #fff;
+  --raise: #e5e5ea;
+  --well: #f2f2f7;
+  --group: #fff;
+  --sheet: #f2f2f7;
+  --ask: #fff;
+  --scrim: rgba(242, 242, 247, .8);
+  --line: #c6c6c8;
+  --line-hover: #8e8e93;
+  --text: #000;
+  --muted: rgba(60, 60, 67, .76);
+  --label: rgba(60, 60, 67, .85);
+  --placeholder: rgba(60, 60, 67, .76); /* 4.5:1 on the #f2f2f7 field */
+  --accent-default: #0062cc;
+  --lit: #007aff;
+  --btn-bg: rgba(118, 118, 128, .12);
+  --field: #f2f2f7;
+  --field-line: #86868b;          /* 3:1 on the white group */
+  --edge-rest: 0;
+  --ok: #248a3d;
+  --err: #d70015;
+  --err-text: #d70015;
+  --offline: #b25000;
+}
+:root:not([data-mode="dark"])[data-theme="control"] {
+  --bg: #eef0f5;
+  --ground: radial-gradient(120% 90% at 10% 0%, #d4c8f2 0%, transparent 55%), radial-gradient(90% 80% at 100% 100%, #b2dce4 0%, transparent 60%), radial-gradient(70% 60% at 70% 20%, #f2c4d8 0%, transparent 60%), #eef0f5;
+  --face: rgba(255, 255, 255, .5);
+  --face-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1);
+  --face-sel: rgba(28, 28, 30, .88);
+  --sel-ink: #fff;
+  --raise: rgba(0, 0, 0, .06);
+  --well: rgba(255, 255, 255, .4);
+  --panel: rgba(255, 255, 255, .55);
+  --panel-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
+  --sheet: #f4f3f8;
+  --ask: #f4f3f8;
+  --scrim: rgba(238, 240, 245, .8);
+  --line: rgba(0, 0, 0, .14);
+  --line-hover: rgba(0, 0, 0, .5);
+  --text: #111;
+  --muted: rgba(0, 0, 0, .66);
+  --label: rgba(0, 0, 0, .78);
+  --placeholder: rgba(0, 0, 0, .6);
+  --accent-default: #111;
+  --btn-bg: rgba(0, 0, 0, .06);
+  --primary-bg: rgba(17, 17, 17, .88);
+  --primary-ink: #fff;
+  --primary-hover: #000;
+  --cur-bg: rgba(17, 17, 17, .88);
+  --cur-ink: #fff;
+  --field: rgba(255, 255, 255, .6);
+  --field-line: rgba(0, 0, 0, .45); /* 3:1 on the glass panel and on the field fill */
+  --edge-rest: 0;
+  --ok: #0f7a3a;
+  --err: #c4161c;
+  --err-text: #a8121a;          /* 4.5:1 on a glass button over the glass panel */
+  --offline: #9a5800;
+}
+:root:not([data-mode="dark"]) .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
+:root:not([data-mode="dark"])[data-theme="control"] .key.own-dim-light:not(.is-sel) > .icon:not(.icon-img) { color: var(--text); }
+:root:not([data-mode="dark"])[data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 12px -4px var(--accent); }
+:root:not([data-mode="dark"])[data-theme="neon"] .page-list button[aria-current]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
+/* Apple's switch: the off track keeps 3:1 on the light group, the on green too. */
+:root:not([data-mode="dark"])[data-theme="ipad"] .check input[type="checkbox"], :root:not([data-mode="dark"])[data-theme="control"] .check input[type="checkbox"] { background-color: #7c7c80; }
+:root:not([data-mode="dark"])[data-theme="ipad"] .check input[type="checkbox"]:checked, :root:not([data-mode="dark"])[data-theme="control"] .check input[type="checkbox"]:checked { background-color: #248a3d; }
+@media (prefers-contrast: more) {
+  :root:not([data-mode="dark"]), :root:not([data-mode="dark"])[data-theme] { --muted: var(--text); --label: var(--text); }
+  :root:not([data-mode="dark"]) { --line: #868c94; --field-line: #5c626a; }
+  :root:not([data-mode="dark"])[data-theme="neon"] { --line: #7d90a4; --field-line: #4f6276; --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .5); }
+  :root:not([data-mode="dark"])[data-theme="ipad"] { --line: #8e8e93; --field-line: #6c6c70; }
+  :root:not([data-mode="dark"])[data-theme="control"] { --line: rgba(0, 0, 0, .45); --field-line: rgba(0, 0, 0, .6); --face-shadow: inset 0 0 0 1px rgba(0, 0, 0, .5); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root:not([data-mode="dark"])[data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #d6edf5 0%, #fcfdfe 60%); --panel: #f6f9fc; --field: #fff; }
+  :root:not([data-mode="dark"])[data-theme="ipad"] { --btn-bg: #e5e5ea; }
+  :root:not([data-mode="dark"])[data-theme="control"] { --face: #f6f5fa; --btn-bg: #e6e5ec; --panel: #f6f5fa; --field: #fff; --ground: #e9eaf0; }
+}
+} /* light copy end */
 
 /* Narrow window or 200 % zoom: one column that scrolls as a whole. */
 @media (max-width: 860px) {

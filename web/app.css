@@ -9,7 +9,9 @@
   each is a block of tokens under :root[data-theme="…"] plus a few rules of
   its own (marked "Design: …" below). No attribute, or an unknown one, is
   matte. The PC's tapamori.toml chooses; the deck remembers the last one so
-  pairing shows in it too.
+  pairing shows in it too. Each design has a light mode as well ("Light mode"
+  below): `mode` sets data-mode="dark" or "light" on <html>, or leaves it off
+  (system), where the iPad's own setting picks.
 
   matte (default; our own design; the section after this list describes it in full)
     A bank of matte hardware keys, not a web page of cards. The surface
@@ -150,7 +152,7 @@
   --line: #223041;
   --text: #e6f6ff;
   --label: #c3d0dc;
-  --muted: #8a97a6;
+  --muted: #9aa7b5;              /* 4.5:1 also where the glass is lightest */
   --faint: #7d8a99;
   --accent-default: #6ee6ff;
   --edge-rest: 0;
@@ -220,7 +222,7 @@
   --line: rgba(255, 255, 255, .22);
   --text: #fff;
   --label: rgba(255, 255, 255, .85);
-  --muted: rgba(255, 255, 255, .7);
+  --muted: rgba(255, 255, 255, .75); /* 4.5:1 also over the berry glow */
   --faint: rgba(255, 255, 255, .6);
   --on-ink: #111;
   --accent-default: #fff;
@@ -910,6 +912,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 
 /* Design: control, own rules */
 :root[data-theme="control"] .face > .icon { color: var(--own, var(--text)); } /* the button's color shows on its icon */
+:root[data-theme="control"] .key.own-dim > .face > .icon { color: var(--text); } /* unless it nearly vanishes on the glass (app.js ownInk) */
 :root[data-theme="control"] .key.is-on:not(.is-ok):not(.is-err) .icon { color: var(--on-ink); }
 :root[data-theme="control"] .key.is-on:not(.is-ok):not(.is-err) .dot,
 :root[data-theme="control"] .key.is-on:not(.is-ok):not(.is-err) .level-fill { background: var(--on-ink); }
@@ -960,6 +963,300 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 /* Every design: a player control flashes ok or error on its own edge (after the designs' play discs, so it wins). */
 :root .pl-btn.is-ok { box-shadow: inset 0 0 0 2px var(--ok); }
 :root .pl-btn.is-err { box-shadow: inset 0 0 0 2px var(--err); color: var(--err); }
+
+/* Light mode. Written once for data-mode="light"; the @media copy after it (the same rules for
+   system mode, data-mode absent, when the iPad is light) must stay equal: consistency.test.js checks it.
+   Every design keeps its own character in light: matte is a pale aluminium keyboard, neon bright glass with a
+   softer glow, ipad iPadOS's light system colours, control frosted light glass with dark glyphs (an on key turns
+   dark there, as the white one does in dark). Contrast rules as in dark. */
+/* light rules */
+:root[data-mode="light"] {
+  color-scheme: light;
+  --bg: #e4e6e9;
+  --key-top: #fbfbfc;
+  --key-bottom: #f1f2f4;
+  --scrim: rgba(228, 230, 233, .86);
+  --line: #c3c7cd;
+  --text: #16181b;
+  --label: #4b5159;
+  --muted: #4b5159;
+  --faint: #686e76;              /* placeholder: 4.5:1 on --key-bottom */
+  --accent-default: #1d5fd0;
+  --ok: #12804a;
+  --err: #c42828;
+  --offline: #a45f00;
+  --edge-rest: .8;               /* the resting accent edge keeps 3:1 on the pale face; every design below sets its own */
+  --fill: .12;
+}
+:root[data-mode="light"][data-theme="neon"] {
+  --bg: #e3ebf4;
+  --ground: radial-gradient(ellipse at top, #fff, #e3ebf4 70%);
+  --face: radial-gradient(ellipse at bottom, rgba(150, 214, 234, .32) 0%, rgba(255, 255, 255, .9) 60%);
+  --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .1);
+  --surface: #f6f9fc;
+  --scrim: rgba(227, 235, 244, .86);
+  --field: rgba(255, 255, 255, .6);
+  --line: #c3d0dd;
+  --text: #0a1824;
+  --label: #2a3a4a;
+  --muted: #455567;
+  --faint: #56677a;
+  --accent-default: #006782;     /* cyan dark enough for 3:1 edges and 4.5:1 text on bright glass */
+  --ok: #0d7c43;
+  --err: #c0222a;
+  --offline: #965a00;
+  --edge-rest: 0;
+  --edge-hover: .45;
+  --wash-rest: .5;
+  --fill: .16;
+}
+:root[data-mode="light"][data-theme="ipad"] {
+  --bg: #f2f2f7;
+  --face: #fff;
+  --face-down: #e5e5ea;
+  --face-on: #fff;
+  --surface: #fff;
+  --scrim: rgba(242, 242, 247, .8);
+  --field: #fff;
+  --line: #c6c6c8;
+  --text: #000;
+  --label: rgba(60, 60, 67, .85);
+  --muted: rgba(60, 60, 67, .76);
+  --faint: rgba(60, 60, 67, .72);
+  --accent-default: #0062cc;     /* system blue one step darker: 4.5:1 as text on the grey field */
+  --lit: #007aff;
+  --focus: #007aff;
+  --ok: #248a3d;
+  --err: #d70015;
+  --offline: #b25000;
+  --edge-rest: 0;
+  --fill: .22;
+  --pill-bg: rgba(255, 255, 255, .72);
+}
+:root[data-mode="light"][data-theme="control"] {
+  --bg: #eef0f5;
+  --ground: radial-gradient(120% 90% at 10% 0%, #d4c8f2 0%, transparent 55%), radial-gradient(90% 80% at 100% 100%, #b2dce4 0%, transparent 60%), radial-gradient(70% 60% at 70% 20%, #f2c4d8 0%, transparent 60%), #eef0f5;
+  --face: rgba(255, 255, 255, .5);
+  --face-down: rgba(255, 255, 255, .72);
+  --face-on: rgba(28, 28, 30, .88);
+  --face-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1);
+  --surface: #f4f3f8;
+  --scrim: rgba(238, 240, 245, .8);
+  --field: rgba(255, 255, 255, .5);
+  --line: rgba(0, 0, 0, .14);
+  --text: #111;
+  --label: rgba(0, 0, 0, .78);
+  --muted: rgba(0, 0, 0, .66);
+  --faint: rgba(0, 0, 0, .62);
+  --on-ink: #fff;
+  --accent-default: #111;
+  --ok: #0f7a3a;
+  --err: #c4161c;
+  --offline: #9a5800;
+  --edge-rest: 0;
+  --fill: .9;
+  --pill-bg: rgba(255, 255, 255, .45);
+}
+:root[data-mode="light"] .toast { box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
+:root[data-mode="light"] .player { --pl-track: rgba(0, 0, 0, .12); --pl-well: rgba(0, 0, 0, .05); --pl-press: rgba(0, 0, 0, .08); }
+/* An own color too light for the pale key (app.js ownInk): the player's bars and rings take the text color. */
+:root[data-mode="light"] .player.own-dim-light .pl-fill { background: var(--text); }
+:root[data-mode="light"] .player.own-dim-light .pl-btn.is-on { color: var(--text); }
+:root[data-mode="light"] .player.own-dim-light .pl-play { box-shadow: inset 0 0 0 1.5px var(--text); }
+/* neon: the glow softens on bright glass. */
+:root[data-mode="light"][data-theme="neon"] .face::before { box-shadow: 0 0 12px -4px var(--state); }
+:root[data-mode="light"][data-theme="neon"] .pages > button { box-shadow: inset 0 0 0 1px rgba(16, 40, 64, .1); }
+:root[data-mode="light"][data-theme="neon"] .pages > button:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+:root[data-mode="light"][data-theme="neon"] .pages > button[aria-current="page"]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
+:root[data-mode="light"][data-theme="neon"] .player { --pl-track: rgba(42, 58, 74, .16); --pl-well: rgba(16, 40, 64, .06); }
+:root[data-mode="light"][data-theme="neon"] .pl-play { box-shadow: inset 0 0 0 1px var(--accent), 0 0 12px -4px var(--accent); }
+/* ipad: dark bars and a dark play disc on the white card; the slider fill is a tint with a dark edge, the text stays dark. */
+@media (hover: hover) { :root[data-mode="light"][data-theme="ipad"] .key:not(.tile):not(.player):hover > .face { background: #f2f2f7; } }
+:root[data-mode="light"][data-theme="ipad"] .tile.own-dim-light .tile-value { color: var(--text); }
+:root[data-mode="light"][data-theme="ipad"] .key.own-dim-light .level-fill { background: var(--text); }
+:root[data-mode="light"][data-theme="ipad"] .slider .fill {
+  border-right: 2px solid transparent;
+  background: linear-gradient(var(--text) 25%, transparent 25%, transparent 75%, var(--text) 75%) right top / 2px 100% no-repeat border-box;
+}
+:root[data-mode="light"][data-theme="ipad"] .slider .fill::before { opacity: var(--fill); }
+:root[data-mode="light"][data-theme="ipad"] .slider.ink-dark .fill { z-index: 0; }
+:root[data-mode="light"][data-theme="ipad"] .slider.ink-dark .ink { display: none; }
+:root[data-mode="light"][data-theme="ipad"] .player { --accent: var(--own, #1c1c1e); --pl-track: rgba(60, 60, 67, .18); --pl-well: #f2f2f7; --pl-press: rgba(60, 60, 67, .1); }
+:root[data-mode="light"][data-theme="ipad"] .pl-play { background: var(--own-square, var(--own, #1c1c1e)); color: #fff; }
+:root[data-mode="light"][data-theme="ipad"] .player.ink-dark .pl-play { color: var(--ink-dark); }
+:root[data-mode="light"][data-theme="ipad"] .pages { box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1), 0 8px 24px rgba(0, 0, 0, .12); }
+:root[data-mode="light"][data-theme="ipad"] .pages > button[aria-current="page"] { background: rgba(60, 60, 67, .12); color: #000; }
+/* control: dark glyphs on frosted glass; what is white in dark (on keys, the fill, the play disc, the shown page) turns dark. */
+:root[data-mode="light"][data-theme="control"] .key > .face > .level { background: rgba(0, 0, 0, .14); }
+:root[data-mode="light"][data-theme="control"] .key.own-dim-light:not(.is-on):not(.is-running) > .face > .icon { color: var(--text); }
+/* The slider as light Control Center draws it: a white fill on the glass, ending in a dark edge; the text stays dark. */
+:root[data-mode="light"][data-theme="control"] .slider { --accent: #fff; }
+:root[data-mode="light"][data-theme="control"] .slider .fill { border-right: 2px solid var(--text); }
+:root[data-mode="light"][data-theme="control"] .slider .label,
+:root[data-mode="light"][data-theme="control"] .slider .pct,
+:root[data-mode="light"][data-theme="control"] .slider .icon { color: var(--text); mix-blend-mode: normal; }
+:root[data-mode="light"][data-theme="control"] .player { --accent: #111; --pl-track: rgba(0, 0, 0, .2); --pl-well: rgba(255, 255, 255, .45); --pl-press: rgba(0, 0, 0, .08); }
+:root[data-mode="light"][data-theme="control"] .pl-play { background: rgba(17, 17, 17, .88); }
+:root[data-mode="light"][data-theme="control"] .pair-go { background: rgba(17, 17, 17, .88); color: #fff; }
+:root[data-mode="light"][data-theme="control"] .pair-go:active { background: #000; }
+:root[data-mode="light"][data-theme="control"] .pages { box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1); }
+:root[data-mode="light"][data-theme="control"] .pages > button[aria-current="page"] { background: rgba(17, 17, 17, .88); color: #fff; }
+@media (prefers-contrast: more) {
+  :root[data-mode="light"][data-theme] { --label: var(--text); --muted: var(--text); }
+  :root[data-mode="light"] .player, :root[data-mode="light"][data-theme] .player { --pl-track: rgba(0, 0, 0, .4); }
+  :root[data-mode="light"][data-theme="neon"] { --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .5); }
+  :root[data-mode="light"][data-theme="control"] { --face-shadow: inset 0 0 0 1px rgba(0, 0, 0, .5); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-mode="light"][data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #d6edf5 0%, #fcfdfe 60%); }
+  :root[data-mode="light"][data-theme="ipad"] { --pill-bg: #fff; }
+  :root[data-mode="light"][data-theme="control"] { --face: #f6f5fa; --face-down: #fff; --face-on: #1c1c1e; --pill-bg: #f6f5fa; --ground: #e9eaf0; }
+}
+/* light rules end */
+@media (prefers-color-scheme: light) {
+:root:not([data-mode="dark"]) {
+  color-scheme: light;
+  --bg: #e4e6e9;
+  --key-top: #fbfbfc;
+  --key-bottom: #f1f2f4;
+  --scrim: rgba(228, 230, 233, .86);
+  --line: #c3c7cd;
+  --text: #16181b;
+  --label: #4b5159;
+  --muted: #4b5159;
+  --faint: #686e76;              /* placeholder: 4.5:1 on --key-bottom */
+  --accent-default: #1d5fd0;
+  --ok: #12804a;
+  --err: #c42828;
+  --offline: #a45f00;
+  --edge-rest: .8;               /* the resting accent edge keeps 3:1 on the pale face; every design below sets its own */
+  --fill: .12;
+}
+:root:not([data-mode="dark"])[data-theme="neon"] {
+  --bg: #e3ebf4;
+  --ground: radial-gradient(ellipse at top, #fff, #e3ebf4 70%);
+  --face: radial-gradient(ellipse at bottom, rgba(150, 214, 234, .32) 0%, rgba(255, 255, 255, .9) 60%);
+  --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .1);
+  --surface: #f6f9fc;
+  --scrim: rgba(227, 235, 244, .86);
+  --field: rgba(255, 255, 255, .6);
+  --line: #c3d0dd;
+  --text: #0a1824;
+  --label: #2a3a4a;
+  --muted: #455567;
+  --faint: #56677a;
+  --accent-default: #006782;     /* cyan dark enough for 3:1 edges and 4.5:1 text on bright glass */
+  --ok: #0d7c43;
+  --err: #c0222a;
+  --offline: #965a00;
+  --edge-rest: 0;
+  --edge-hover: .45;
+  --wash-rest: .5;
+  --fill: .16;
+}
+:root:not([data-mode="dark"])[data-theme="ipad"] {
+  --bg: #f2f2f7;
+  --face: #fff;
+  --face-down: #e5e5ea;
+  --face-on: #fff;
+  --surface: #fff;
+  --scrim: rgba(242, 242, 247, .8);
+  --field: #fff;
+  --line: #c6c6c8;
+  --text: #000;
+  --label: rgba(60, 60, 67, .85);
+  --muted: rgba(60, 60, 67, .76);
+  --faint: rgba(60, 60, 67, .72);
+  --accent-default: #0062cc;     /* system blue one step darker: 4.5:1 as text on the grey field */
+  --lit: #007aff;
+  --focus: #007aff;
+  --ok: #248a3d;
+  --err: #d70015;
+  --offline: #b25000;
+  --edge-rest: 0;
+  --fill: .22;
+  --pill-bg: rgba(255, 255, 255, .72);
+}
+:root:not([data-mode="dark"])[data-theme="control"] {
+  --bg: #eef0f5;
+  --ground: radial-gradient(120% 90% at 10% 0%, #d4c8f2 0%, transparent 55%), radial-gradient(90% 80% at 100% 100%, #b2dce4 0%, transparent 60%), radial-gradient(70% 60% at 70% 20%, #f2c4d8 0%, transparent 60%), #eef0f5;
+  --face: rgba(255, 255, 255, .5);
+  --face-down: rgba(255, 255, 255, .72);
+  --face-on: rgba(28, 28, 30, .88);
+  --face-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1);
+  --surface: #f4f3f8;
+  --scrim: rgba(238, 240, 245, .8);
+  --field: rgba(255, 255, 255, .5);
+  --line: rgba(0, 0, 0, .14);
+  --text: #111;
+  --label: rgba(0, 0, 0, .78);
+  --muted: rgba(0, 0, 0, .66);
+  --faint: rgba(0, 0, 0, .62);
+  --on-ink: #fff;
+  --accent-default: #111;
+  --ok: #0f7a3a;
+  --err: #c4161c;
+  --offline: #9a5800;
+  --edge-rest: 0;
+  --fill: .9;
+  --pill-bg: rgba(255, 255, 255, .45);
+}
+:root:not([data-mode="dark"]) .toast { box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
+:root:not([data-mode="dark"]) .player { --pl-track: rgba(0, 0, 0, .12); --pl-well: rgba(0, 0, 0, .05); --pl-press: rgba(0, 0, 0, .08); }
+/* An own color too light for the pale key (app.js ownInk): the player's bars and rings take the text color. */
+:root:not([data-mode="dark"]) .player.own-dim-light .pl-fill { background: var(--text); }
+:root:not([data-mode="dark"]) .player.own-dim-light .pl-btn.is-on { color: var(--text); }
+:root:not([data-mode="dark"]) .player.own-dim-light .pl-play { box-shadow: inset 0 0 0 1.5px var(--text); }
+/* neon: the glow softens on bright glass. */
+:root:not([data-mode="dark"])[data-theme="neon"] .face::before { box-shadow: 0 0 12px -4px var(--state); }
+:root:not([data-mode="dark"])[data-theme="neon"] .pages > button { box-shadow: inset 0 0 0 1px rgba(16, 40, 64, .1); }
+:root:not([data-mode="dark"])[data-theme="neon"] .pages > button:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+:root:not([data-mode="dark"])[data-theme="neon"] .pages > button[aria-current="page"]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
+:root:not([data-mode="dark"])[data-theme="neon"] .player { --pl-track: rgba(42, 58, 74, .16); --pl-well: rgba(16, 40, 64, .06); }
+:root:not([data-mode="dark"])[data-theme="neon"] .pl-play { box-shadow: inset 0 0 0 1px var(--accent), 0 0 12px -4px var(--accent); }
+/* ipad: dark bars and a dark play disc on the white card; the slider fill is a tint with a dark edge, the text stays dark. */
+@media (hover: hover) { :root:not([data-mode="dark"])[data-theme="ipad"] .key:not(.tile):not(.player):hover > .face { background: #f2f2f7; } }
+:root:not([data-mode="dark"])[data-theme="ipad"] .tile.own-dim-light .tile-value { color: var(--text); }
+:root:not([data-mode="dark"])[data-theme="ipad"] .key.own-dim-light .level-fill { background: var(--text); }
+:root:not([data-mode="dark"])[data-theme="ipad"] .slider .fill {
+  border-right: 2px solid transparent;
+  background: linear-gradient(var(--text) 25%, transparent 25%, transparent 75%, var(--text) 75%) right top / 2px 100% no-repeat border-box;
+}
+:root:not([data-mode="dark"])[data-theme="ipad"] .slider .fill::before { opacity: var(--fill); }
+:root:not([data-mode="dark"])[data-theme="ipad"] .slider.ink-dark .fill { z-index: 0; }
+:root:not([data-mode="dark"])[data-theme="ipad"] .slider.ink-dark .ink { display: none; }
+:root:not([data-mode="dark"])[data-theme="ipad"] .player { --accent: var(--own, #1c1c1e); --pl-track: rgba(60, 60, 67, .18); --pl-well: #f2f2f7; --pl-press: rgba(60, 60, 67, .1); }
+:root:not([data-mode="dark"])[data-theme="ipad"] .pl-play { background: var(--own-square, var(--own, #1c1c1e)); color: #fff; }
+:root:not([data-mode="dark"])[data-theme="ipad"] .player.ink-dark .pl-play { color: var(--ink-dark); }
+:root:not([data-mode="dark"])[data-theme="ipad"] .pages { box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1), 0 8px 24px rgba(0, 0, 0, .12); }
+:root:not([data-mode="dark"])[data-theme="ipad"] .pages > button[aria-current="page"] { background: rgba(60, 60, 67, .12); color: #000; }
+/* control: dark glyphs on frosted glass; what is white in dark (on keys, the fill, the play disc, the shown page) turns dark. */
+:root:not([data-mode="dark"])[data-theme="control"] .key > .face > .level { background: rgba(0, 0, 0, .14); }
+:root:not([data-mode="dark"])[data-theme="control"] .key.own-dim-light:not(.is-on):not(.is-running) > .face > .icon { color: var(--text); }
+/* The slider as light Control Center draws it: a white fill on the glass, ending in a dark edge; the text stays dark. */
+:root:not([data-mode="dark"])[data-theme="control"] .slider { --accent: #fff; }
+:root:not([data-mode="dark"])[data-theme="control"] .slider .fill { border-right: 2px solid var(--text); }
+:root:not([data-mode="dark"])[data-theme="control"] .slider .label,
+:root:not([data-mode="dark"])[data-theme="control"] .slider .pct,
+:root:not([data-mode="dark"])[data-theme="control"] .slider .icon { color: var(--text); mix-blend-mode: normal; }
+:root:not([data-mode="dark"])[data-theme="control"] .player { --accent: #111; --pl-track: rgba(0, 0, 0, .2); --pl-well: rgba(255, 255, 255, .45); --pl-press: rgba(0, 0, 0, .08); }
+:root:not([data-mode="dark"])[data-theme="control"] .pl-play { background: rgba(17, 17, 17, .88); }
+:root:not([data-mode="dark"])[data-theme="control"] .pair-go { background: rgba(17, 17, 17, .88); color: #fff; }
+:root:not([data-mode="dark"])[data-theme="control"] .pair-go:active { background: #000; }
+:root:not([data-mode="dark"])[data-theme="control"] .pages { box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1); }
+:root:not([data-mode="dark"])[data-theme="control"] .pages > button[aria-current="page"] { background: rgba(17, 17, 17, .88); color: #fff; }
+@media (prefers-contrast: more) {
+  :root:not([data-mode="dark"])[data-theme] { --label: var(--text); --muted: var(--text); }
+  :root:not([data-mode="dark"]) .player, :root:not([data-mode="dark"])[data-theme] .player { --pl-track: rgba(0, 0, 0, .4); }
+  :root:not([data-mode="dark"])[data-theme="neon"] { --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .5); }
+  :root:not([data-mode="dark"])[data-theme="control"] { --face-shadow: inset 0 0 0 1px rgba(0, 0, 0, .5); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root:not([data-mode="dark"])[data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #d6edf5 0%, #fcfdfe 60%); }
+  :root:not([data-mode="dark"])[data-theme="ipad"] { --pill-bg: #fff; }
+  :root:not([data-mode="dark"])[data-theme="control"] { --face: #f6f5fa; --face-down: #fff; --face-on: #1c1c1e; --pill-bg: #f6f5fa; --ground: #e9eaf0; }
+}
+} /* light copy end */
 
 @media (max-width: 600px) {
   :root { --gap: 8px; --radius: calc(var(--r) * .78); --key-min: 88px; }

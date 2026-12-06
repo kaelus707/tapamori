@@ -207,10 +207,29 @@ impl Theme {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deck {
     pub port: u16,
     pub theme: Theme,
+    pub mode: Mode,
     pub pages: Vec<Page>,
     pub obs: Option<ObsConfig>,
 }
@@ -220,6 +239,7 @@ impl Deck {
         Deck {
             port: 7878,
             theme: Theme::default(),
+            mode: Mode::default(),
             pages: vec![Page {
                 name: "Main".into(),
                 columns: 5,
@@ -301,6 +321,8 @@ pub struct EditConfig {
     pub columns: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     pub pages: Vec<EditPage>,
     #[serde(default)]
     pub obs: Option<EditObs>,
@@ -436,6 +458,7 @@ struct RawDeck {
     port: Option<u16>,
     columns: Option<Spanned<u32>>,
     theme: Option<Spanned<String>>,
+    mode: Option<Spanned<String>>,
     #[serde(default)]
     button: Vec<Spanned<RawButton>>,
     #[serde(default)]
@@ -638,6 +661,14 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
             }
         };
     }
+    if let Some(mode) = &raw.mode {
+        deck.mode = match mode.get_ref().as_str() {
+            "system" => Mode::System,
+            "dark" => Mode::Dark,
+            "light" => Mode::Light,
+            _ => return Err(err(mode.span(), "`mode` must be one of system, dark, light".into())),
+        };
+    }
     let mut edit_obs = None;
     if let Some(obs) = raw.obs {
         let obs = obs.into_inner();
@@ -661,6 +692,7 @@ fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
         port: deck.port,
         columns,
         theme: raw.theme.map(Spanned::into_inner),
+        mode: raw.mode.map(Spanned::into_inner),
         pages: Vec::new(),
         obs: edit_obs,
     };
@@ -1113,6 +1145,8 @@ struct TomlOut<'a> {
     columns: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     theme: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<&'a str>,
     obs: Option<TomlObs<'a>>,
     page: Vec<TomlPage<'a>>,
 }
@@ -1139,6 +1173,7 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
         port: c.port,
         columns: c.columns,
         theme: c.theme.as_deref().filter(|theme| *theme != Theme::Matte.as_str()),
+        mode: c.mode.as_deref().filter(|mode| *mode != Mode::System.as_str()),
         obs: c.obs.as_ref().map(|o| TomlObs {
             url: o.url.as_deref(),
             password: o.password.as_deref(),
@@ -1226,6 +1261,18 @@ mod tests {
     #[test] fn theme_defaults_to_matte() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().theme, Theme::Matte); }
     #[test] fn theme_parses_all_four() { for t in ["matte","neon","ipad","control"] { assert_eq!(parse(&format!("theme = '{t}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().theme.as_str(), t); } }
     #[test] fn theme_unknown_has_line() { let e = parse("columns = 4\ntheme = 'pink'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `theme` must be one of matte, neon, ipad, control"); }
+    #[test] fn mode_defaults_to_system() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().mode, Mode::System); }
+    #[test] fn mode_parses_all_three() { for m in ["system","dark","light"] { assert_eq!(parse(&format!("mode = '{m}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().mode.as_str(), m); } }
+    #[test] fn mode_unknown_has_line() { let e = parse("columns = 4\nmode = 'dim'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `mode` must be one of system, dark, light"); }
+    #[test] fn mode_system_not_written() {
+        let mut c = parse_edit("mode = 'system'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap();
+        assert_eq!(c.mode.as_deref(), Some("system"));
+        assert!(!to_toml(&c).unwrap().contains("mode"));
+        c.mode = None; assert!(!to_toml(&c).unwrap().contains("mode"));
+        c.mode = Some("light".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("mode = \"light\"")); assert_eq!(parse(&t).unwrap().mode, Mode::Light);
+        let src = parse_edit("mode = 'dark'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap();
+        assert_eq!(serde_json::from_value::<EditConfig>(serde_json::to_value(&src).unwrap()).unwrap().mode.as_deref(), Some("dark"));
+    }
     #[test] fn symbol_parses_and_unknown_has_line() {
         assert_eq!(parse("[[button]]\nlabel='x'\nsymbol='folder'\naction='lock'\n").unwrap().pages[0].buttons[0].symbol.as_deref(), Some("folder"));
         let e = parse("[[button]]\nlabel='x'\nsymbol='nope'\naction='lock'\n").unwrap_err();

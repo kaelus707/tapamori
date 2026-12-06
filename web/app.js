@@ -18,6 +18,7 @@ var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) 
 var PAGE_KEY = 'tapamori.page'; // the page shown last on this device, by name
 var THEME_KEY = 'tapamori.theme'; // the deck's last design, so pairing shows in it too
 var THEMES = ['matte', 'neon', 'ipad', 'control'];
+var MODE_KEY = 'tapamori.mode'; // the deck's last mode, likewise
 var SVG_NS = 'http://www.w3.org/2000/svg';
 var SWIPE_PX = 60;   // horizontal travel that flips the page
 
@@ -36,12 +37,25 @@ function remember(fn) {
 function setTheme(t) {
   t = THEMES.indexOf(t) >= 0 ? t : 'matte';
   document.documentElement.dataset.theme = t;
-  var meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+  paintBar();
   return t;
 }
+// dark or light is fixed; anything else (system, missing) leaves data-mode off and the CSS follows the iPad's setting.
+function setMode(m) {
+  m = m === 'dark' || m === 'light' ? m : 'system';
+  if (m === 'system') document.documentElement.removeAttribute('data-mode'); else document.documentElement.setAttribute('data-mode', m);
+  paintBar();
+  return m;
+}
+// The status bar takes the design's field color, in the mode it shows now.
+function paintBar() {
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+}
 // Before anything is drawn; not remember(): blocked storage only costs the remembered design.
-try { setTheme(localStorage.getItem(THEME_KEY)); } catch (e) { setTheme(null); }
+try { setTheme(localStorage.getItem(THEME_KEY)); setMode(localStorage.getItem(MODE_KEY)); } catch (e) { setTheme(null); setMode(null); }
+// addListener: iPadOS 13 has no addEventListener on a MediaQueryList.
+if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addListener(paintBar);
 
 var token = remember(function (s) { return s.getItem(TOKEN_KEY); });
 var rev = '';         // revision of the rendered deck, sent with every press
@@ -403,8 +417,8 @@ async function heartbeat() {
 // Draws the deck if the reply is a valid one; otherwise toasts and leaves the current grid alone.
 function applyDeck(r) {
   if (r.status === 200 && validDeck(r.data)) {
-    var t = setTheme(r.data.theme);
-    try { localStorage.setItem(THEME_KEY, t); } catch (e) { setTheme(null); } // blocked storage: matte throughout, as at pairing
+    var t = setTheme(r.data.theme), m = setMode(r.data.mode);
+    try { localStorage.setItem(THEME_KEY, t); localStorage.setItem(MODE_KEY, m); } catch (e) { setTheme(null); setMode(null); } // blocked storage: matte and system throughout, as at pairing
     render(r.data);
     return true;
   }
@@ -415,8 +429,8 @@ function applyDeck(r) {
 function validDeck(d) {
   var str = function (v) { return typeof v === 'string'; };
   var obj = function (v) { return v !== null && typeof v === 'object'; };
-  // theme, symbol and cat may be missing (an older PC); an unknown theme draws as matte.
-  return obj(d) && (d.error == null || str(d.error)) && (d.theme === undefined || str(d.theme)) && str(d.rev) && Array.isArray(d.pages) && d.pages.length > 0 &&
+  // theme, mode, symbol and cat may be missing (an older PC); an unknown theme draws as matte, an unknown mode as system.
+  return obj(d) && (d.error == null || str(d.error)) && (d.theme === undefined || str(d.theme)) && (d.mode === undefined || str(d.mode)) && str(d.rev) && Array.isArray(d.pages) && d.pages.length > 0 &&
     d.pages.every(function (p) {
       return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && Array.isArray(p.buttons) &&
         p.buttons.every(function (b) {
@@ -566,7 +580,8 @@ function faceOf(el, b) {
 }
 
 // ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
-// Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key; on a key, --own-square when a
+// Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key (own-dim-light: on #ccdbe9, darker than
+// any light key face; the light slider always edges in the text color); on a key, --own-square when a
 // mid tone has to move until an ink reads 4.5:1; on the slider, --own-fill (dark text: full strength, white text: dimmed
 // until it reads), checked on the face at rest and pressed, through the .16 ok/error wash fading in and out (app.css holds its
 // color meanwhile). Self-contained, so the editor can port it as is.
@@ -613,6 +628,7 @@ function ownInk(el, color) {
   }
   var edge = function (f) { return ratio(lay(c, a, f), f); };
   if (slider ? Math.min(edge(KEY), edge(DOWN)) < 3 : edge(KEY) < 4.5) el.classList.add('own-dim'); // the slider's fill edge, pressed too
+  if (!slider && ratio(c, [204, 219, 233]) < 4.5) el.classList.add('own-dim-light');
   el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 

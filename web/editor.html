@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0c0e">
+<meta name="color-scheme" content="dark light">
 <link rel="icon" href="/icon.png">
 <link rel="stylesheet" href="/editor.css">
 <title>Tapamori: edit buttons</title>
@@ -22,6 +23,11 @@
     <option value="neon">Neon</option>
     <option value="ipad">iPad</option>
     <option value="control">Control Center</option>
+  </select></label>
+  <label class="port">Mode <select id="mode">
+    <option value="system">System</option>
+    <option value="dark">Dark</option>
+    <option value="light">Light</option>
   </select></label>
   <label class="port">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric"></label>
   <button class="btn" id="discard" type="button">Discard</button>

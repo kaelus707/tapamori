@@ -44,3 +44,19 @@ test("the editor's categories match the server's", () => {
   const catOf = new Function(table + '\nreturn catOf;')();
   for (const [action, cat] of Object.entries(server)) assert.equal(catOf(action), cat, action);
 });
+
+// Light mode is written once for data-mode="light"; system mode (no data-mode) needs the same rules under the media
+// query, and plain CSS cannot share one block between the two, so the copy is checked here.
+test('the system-mode light copy equals the data-mode="light" rules', () => {
+  for (const file of ['app.css', 'editor.css']) {
+    const src = read(file);
+    const rules = between(src, '/* light rules */\n', '/* light rules end */\n').slice('/* light rules */\n'.length, -'/* light rules end */\n'.length);
+    for (const line of rules.split('\n')) {
+      const t = line.trim();
+      if (!t.includes('{') || t.startsWith('@media')) continue;
+      for (const sel of t.slice(0, t.indexOf('{')).split(',')) assert.ok(sel.trim().startsWith(':root[data-mode="light"]'), `${file}: ${sel.trim()}`);
+    }
+    const copy = '/* light rules end */\n@media (prefers-color-scheme: light) {\n' + rules.split(':root[data-mode="light"]').join(':root:not([data-mode="dark"])') + '} /* light copy end */\n';
+    assert.ok(src.includes(copy), `${file}: the @media (prefers-color-scheme: light) copy after "light rules end" differs`);
+  }
+});
