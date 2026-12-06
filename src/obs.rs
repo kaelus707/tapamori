@@ -750,11 +750,29 @@ impl FollowUp {
                     Self::Done,
                 )
             }
-            Self::ListScenes => ReplyStep::Reply(ObsReply::Names(
-                response_names(data, "scenes", "sceneName").ok_or_else(invalid)?,
-            )),
+            Self::ListScenes => {
+                let mut scenes: Vec<_> = data["scenes"]
+                    .as_array()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .collect();
+                // OBS assigns the highest sceneIndex to the top of its Scenes list.
+                scenes.sort_by_key(|scene| std::cmp::Reverse(scene["sceneIndex"].as_u64()));
+                let names = scenes
+                    .into_iter()
+                    .map(|scene| scene["sceneName"].as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(invalid)?;
+                ReplyStep::Reply(ObsReply::Names(names))
+            }
             Self::ListInputs => {
-                let names = response_names(data, "inputs", "inputName").ok_or_else(invalid)?;
+                let names = data["inputs"]
+                    .as_array()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .map(|input| input["inputName"].as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(invalid)?;
                 if names.is_empty() {
                     ReplyStep::Reply(ObsReply::Names(names))
                 } else {
@@ -782,14 +800,6 @@ enum ReplyStep {
     Reply(ObsReply),
     Request(&'static str, Option<Value>, FollowUp),
     ProbeAudio(Vec<String>),
-}
-
-fn response_names(data: &Value, array: &str, field: &str) -> Option<Vec<String>> {
-    data[array]
-        .as_array()?
-        .iter()
-        .map(|row| row[field].as_str().map(str::to_owned))
-        .collect()
 }
 
 fn screenshot_filename() -> String {
@@ -1356,7 +1366,11 @@ pub mod fake {
             )),
             "GetRecordDirectory" => Ok((json!({"recordDirectory": record_directory}), None)),
             "GetSceneList" => Ok((
-                json!({"scenes": [{"sceneName": "Szene A"}, {"sceneName": "Szene B"}]}),
+                // OBS returns the bottom of the UI list first, at sceneIndex 0.
+                json!({"scenes": [
+                    {"sceneName": "Szene A", "sceneIndex": 0},
+                    {"sceneName": "Szene B", "sceneIndex": 1}
+                ]}),
                 None,
             )),
             "GetInputList" => {

@@ -1041,6 +1041,7 @@ async fn editor_obs_names(st: Shared, command: ObsCommand) -> Response {
 
 const OBS_CONFIG_RELATIVE_PATH: &str = "obs-studio/plugin_config/obs-websocket/config.json";
 const OBS_CONFIG_MISSING: &str = "OBS is not installed or has never started";
+const OBS_AUTH_WARNING: &str = "OBS accepts connections without a password. Turn on authentication in OBS: Tools > WebSocket Server Settings.";
 
 #[derive(Deserialize)]
 #[serde(default)]
@@ -1048,7 +1049,7 @@ struct LocalObsConfig {
     server_enabled: bool,
     server_port: u16,
     auth_required: bool,
-    server_password: String,
+    server_password: Option<String>,
 }
 
 impl Default for LocalObsConfig {
@@ -1057,7 +1058,7 @@ impl Default for LocalObsConfig {
             server_enabled: false,
             server_port: 4455,
             auth_required: true,
-            server_password: String::new(),
+            server_password: None,
         }
     }
 }
@@ -1134,7 +1135,7 @@ async fn editor_obs_setup(
             )
         }
     };
-    let mut local = match LocalObsConfig::deserialize(&obs_json) {
+    let local = match LocalObsConfig::deserialize(&obs_json) {
         Ok(local) if obs_json.is_object() && local.server_port != 0 => local,
         _ => {
             return err(
@@ -1144,12 +1145,15 @@ async fn editor_obs_setup(
         }
     };
     let enabled_server = !local.server_enabled;
-    let generated_password = local.auth_required && local.server_password.is_empty();
+    let auth_required = enabled_server || local.auth_required;
+    let mut password = local.server_password.unwrap_or_default();
+    let generated_password = auth_required && password.is_empty();
     if enabled_server {
         obs_json["server_enabled"] = json!(true);
+        obs_json["auth_required"] = json!(true);
     }
     if generated_password {
-        local.server_password = match obs_password() {
+        password = match obs_password() {
             Ok(password) => password,
             Err(_) => {
                 return err(
@@ -1158,10 +1162,11 @@ async fn editor_obs_setup(
                 )
             }
         };
-        obs_json["server_password"] = json!(local.server_password);
+        obs_json["server_password"] = json!(password);
     }
     let url = format!("ws://127.0.0.1:{}", local.server_port);
-    let password = local.auth_required.then_some(local.server_password);
+    let password = auth_required.then_some(password);
+    let warning = (!auth_required).then_some(OBS_AUTH_WARNING);
     let current = match fs::read(&st.config_path) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -1215,7 +1220,14 @@ async fn editor_obs_setup(
     };
     let restart_obs = enabled_server || generated_password;
     if restart_obs {
-        match save_obs_config(&path, &original, obs_json.to_string().as_bytes()) {
+        // The default pretty formatter uses the OBS writer's two-space indent.
+        let Ok(contents) = serde_json::to_vec_pretty(&obs_json) else {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not serialize the OBS WebSocket configuration",
+            );
+        };
+        match save_obs_config(&path, &original, &contents) {
             Ok(true) => {}
             Ok(false) => {
                 return err(
@@ -1271,7 +1283,11 @@ async fn editor_obs_setup(
     if changed || restart_obs {
         logln!("[editor] saved OBS setup");
     }
-    Json(json!({ "enabled_server": enabled_server, "generated_password": generated_password, "url": url, "restart_obs": restart_obs })).into_response()
+    Json(json!({
+        "enabled_server": enabled_server, "generated_password": generated_password,
+        "url": url, "restart_obs": restart_obs, "warning": warning
+    }))
+    .into_response()
 }
 
 /// Image bytes typed from their first bytes, never by name, and never sniffed by the browser.
@@ -3459,7 +3475,7 @@ mod tests {
         let paths = [
             (
                 "/api/editor/obs/scenes",
-                json!({"names": ["Szene A", "Szene B"]}),
+                json!({"names": ["Szene B", "Szene A"]}),
             ),
             (
                 "/api/editor/obs/inputs",
@@ -3509,7 +3525,7 @@ mod tests {
             .join(OBS_CONFIG_RELATIVE_PATH);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let original = json!({
-            "server_enabled": false, "server_port": 4466, "auth_required": true,
+            "server_enabled": false, "server_port": 4466, "auth_required": false,
             "server_password": "", "other": {"items": [true, "keep"]}
         });
         std::fs::write(&path, original.to_string()).unwrap();
@@ -3530,16 +3546,21 @@ mod tests {
             data,
             json!({
                 "enabled_server": true, "generated_password": true,
-                "url": "ws://127.0.0.1:4466", "restart_obs": true
+                "url": "ws://127.0.0.1:4466", "restart_obs": true, "warning": null
             })
         );
-        let obs_json: Value = serde_json::from_reader(std::fs::File::open(&path).unwrap()).unwrap();
+        let obs_contents = std::fs::read_to_string(&path).unwrap();
+        assert!(obs_contents.starts_with("{\n  \"auth_required\": true,\n"));
+        assert!(obs_contents.contains("\n  \"other\": {\n    \"items\": [\n      true,"));
+        assert!(obs_contents.ends_with("\n}"));
+        let obs_json: Value = serde_json::from_str(&obs_contents).unwrap();
         let password = obs_json["server_password"].as_str().unwrap();
         assert_eq!(password.len(), 16);
         assert!(password.bytes().all(|b| b.is_ascii_alphanumeric()));
         assert!(!text.contains(password));
         let mut expected = original;
         expected["server_enabled"] = json!(true);
+        expected["auth_required"] = json!(true);
         expected["server_password"] = json!(password);
         assert_eq!(obs_json, expected);
         let tapamori = std::fs::read_to_string(&f.cfg).unwrap();
@@ -3561,10 +3582,11 @@ mod tests {
             data,
             json!({
                 "enabled_server": false, "generated_password": false,
-                "url": "ws://127.0.0.1:4466", "restart_obs": false
+                "url": "ws://127.0.0.1:4466", "restart_obs": false, "warning": null
             })
         );
         assert!(!text.contains(password));
+        assert!(std::fs::read_to_string(&path).unwrap() == obs_contents);
         assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), tapamori);
         assert_eq!(std::fs::read(bak(&f)).unwrap(), tapamori_before);
         let log = std::fs::read_to_string(log).unwrap();
@@ -3586,7 +3608,12 @@ mod tests {
         assert_eq!(data["error"], "OBS is not installed or has never started");
         assert!(!path.exists());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        for malformed in ["{malformed", "[]", r#"{"server_port": 65536}"#] {
+        for malformed in [
+            "{malformed",
+            "[]",
+            r#"{"server_port": 65536}"#,
+            r#"{"server_password": 123}"#,
+        ] {
             std::fs::write(&path, malformed).unwrap();
             assert_eq!(
                 obs_editor_call(&f, "POST", req, true).await.0,
@@ -3599,7 +3626,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn editor_obs_setup_uses_default_port_without_importing_inactive_password() {
+    async fn editor_obs_setup_warns_when_already_enabled_without_authentication() {
         let src = "port = 0\n[obs]\nurl='ws://127.0.0.1:4466'\npassword='old'\n";
         let f = fx_with(src, config::parse(src).unwrap());
         let path = f
@@ -3616,7 +3643,8 @@ mod tests {
             data,
             json!({
                 "enabled_server": false, "generated_password": false,
-                "url": "ws://127.0.0.1:4455", "restart_obs": false
+                "url": "ws://127.0.0.1:4455", "restart_obs": false,
+                "warning": "OBS accepts connections without a password. Turn on authentication in OBS: Tools > WebSocket Server Settings."
             })
         );
         assert!(!text.contains("unused"));
@@ -3627,6 +3655,78 @@ mod tests {
             .unwrap();
         assert_eq!(saved.url, "ws://127.0.0.1:4455");
         assert!(saved.password.is_none());
+    }
+
+    #[tokio::test]
+    async fn editor_obs_setup_treats_null_password_as_missing() {
+        let f = obs_editor_fixture();
+        let path = f
+            .cfg
+            .with_file_name("appdata")
+            .join(OBS_CONFIG_RELATIVE_PATH);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"server_enabled":true,"auth_required":true,"server_password":null}"#,
+        )
+        .unwrap();
+        let (status, data, text) = obs_editor_call(&f, "POST", "/api/editor/obs/setup", true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            data,
+            json!({
+                "enabled_server": false, "generated_password": true, "restart_obs": true,
+                "url": "ws://127.0.0.1:4455", "warning": null
+            })
+        );
+        let obs_json: Value = serde_json::from_reader(std::fs::File::open(&path).unwrap()).unwrap();
+        let password = obs_json["server_password"].as_str().unwrap();
+        assert_eq!(password.len(), 16);
+        assert!(password.bytes().all(|b| b.is_ascii_alphanumeric()));
+        assert!(!text.contains(password));
+        let saved = config::parse(&std::fs::read_to_string(&f.cfg).unwrap())
+            .unwrap()
+            .obs
+            .unwrap();
+        assert!(saved.password.as_deref() == Some(password));
+    }
+
+    #[tokio::test]
+    async fn editor_obs_setup_reuses_stored_password_when_enabling_authentication() {
+        let f = obs_editor_fixture();
+        let path = f
+            .cfg
+            .with_file_name("appdata")
+            .join(OBS_CONFIG_RELATIVE_PATH);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let password = "obs-existing-password";
+        std::fs::write(
+            &path,
+            json!({
+                "server_enabled": false, "auth_required": false, "server_password": password
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (status, data, text) = obs_editor_call(&f, "POST", "/api/editor/obs/setup", true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            data,
+            json!({
+                "enabled_server": true, "generated_password": false, "restart_obs": true,
+                "url": "ws://127.0.0.1:4455", "warning": null
+            })
+        );
+        let obs_json: Value = serde_json::from_reader(std::fs::File::open(&path).unwrap()).unwrap();
+        assert_eq!(obs_json["auth_required"], true);
+        assert_eq!(obs_json["server_enabled"], true);
+        assert!(obs_json["server_password"] == password);
+        assert!(!text.contains(password));
+        let saved = config::parse(&std::fs::read_to_string(&f.cfg).unwrap())
+            .unwrap()
+            .obs
+            .unwrap();
+        assert!(saved.password.as_deref() == Some(password));
     }
 
     #[tokio::test]
