@@ -211,7 +211,7 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `volume_up`, `volume_down` | Media keys. They show the current volume. | | yes, on by default |
 | `mute`, `play_pause` | Media keys. They light up while muted or playing. | | yes |
 | `next`, `previous` | Media keys. | | yes |
-| `volume` | A slider (full width by default) that sets the system volume directly. | | no |
+| `volume` | A slider (full width by default) that sets the system volume directly, with a quieter and a louder button at its ends (5 % per tap, repeating while held) and the percentage above the knob. Its `label` is read by screen readers; `icon`, `symbol` and `image` are not shown. | | no |
 | `lock` | Lock the PC. | | yes |
 | `page` | Switch to another page. | `target` (page name, required) | no |
 | `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
@@ -461,7 +461,7 @@ stat = "clock"
 
 There are two layouts:
 
-- **Compact** (the default): title, artist, a progress bar with times, back / play / forward and a volume bar. Two key rows tall by default.
+- **Compact** (the default): title, artist, a progress bar with times, shuffle / back / play / forward / repeat and a volume bar. Two key rows tall by default.
 - **Cover**: a large cover, title, artist, album where there is room, a progress bar with times, shuffle / back / play / forward / repeat, and a volume bar. Four key rows tall by default. The cover sits on the left in landscape and on top in portrait.
 
 The player spans the full width of the page unless its `size` says otherwise (at least 4 cells wide; see Layout). Drag the progress bar to seek. Repeat cycles off, list, track. Controls the app does not allow are dimmed. With nothing playing, the player shows "Nothing playing", and play, back and forward send the media keys, so play starts the last player.
@@ -478,7 +478,7 @@ layout = "cover"
 
 - `layout` is `compact` or `cover`. Leave it out for Compact; the editor does not write `layout = "compact"`.
 - `label` is the player's accessible name, and `color` tints its bars and play button (Control Center keeps them white, like its volume slider). `icon`, `image`, `repeat` and `steps` are not allowed on a player.
-- The volume bar sets the volume of the playing app in the Windows volume mixer, for example Spotify's, not the Windows volume. The `volume` slider still sets the Windows volume. While the app plays no audio Windows can find, the bar is dimmed. A drag stays with the app it started on: if another app takes over the player meanwhile, the drag stops and that app's volume stays as it was.
+- The volume bar sets the volume of the playing app in the Windows volume mixer, for example Spotify's, not the Windows volume. The `volume` slider still sets the Windows volume. The quieter and louder buttons at its ends step it by 5 % per tap and repeat while held, and the percentage rides above the knob. While the app plays no audio Windows can find, the bar and its buttons are dimmed. A drag stays with the app it started on: if another app takes over the player meanwhile, the drag stops and that app's volume stays as it was.
 - Likes, the queue, lyrics, devices and playlists are not available: Windows does not provide them.
 - If several apps have a media session, the player uses a playing Spotify first, then any playing app (Windows' current one first), then a paused Spotify, then Windows' current session. `now_playing` uses the same choice.
 
