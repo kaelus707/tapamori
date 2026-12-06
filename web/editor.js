@@ -768,16 +768,14 @@ function fullHex(c) {
 // Copied verbatim from ownInk in web/app.js: editor preview and deck must agree.
 // ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
 // Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key (own-dim-light: on #ccdbe9, darker than
-// any light key face; the light slider always edges in the text color); on a key, --own-square when a
-// mid tone has to move until an ink reads 4.5:1; on the slider, --own-fill (dark text: full strength, white text: dimmed
-// until it reads), checked on the face at rest and pressed, through the .16 ok/error wash fading in and out (app.css holds its
-// color meanwhile). Self-contained, so the editor can port it as is.
+// any light key face); on a key, --own-square when a mid tone has to move until an ink reads 4.5:1. On the slider own-dim
+// means its line and knob fall under 3:1 on the key at rest or pressed. Self-contained, so the editor can port it as is.
 function ownInk(el, color) {
   var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
   if (!m) return;
   var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
   var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
-  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255], WASH = [[255, 69, 58], [48, 209, 88]]; // ipad --face, --face-down, --err, --ok
+  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255]; // ipad --face, --face-down
   var lum = function (x) {
     var l = x.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
@@ -786,36 +784,19 @@ function ownInk(el, color) {
   var lay = function (x, a, under) { return x.map(function (v, i) { return v * a + under[i] * (1 - a); }); }; // x at alpha a
   var onWhite = function (bg) { return ratio(WHITE, bg); };
   var onDark = function (bg) { return ratio(lay([0, 0, 0], 0.85, bg), bg); };
-  var flashed = function (read, c, a) { // the worst on the fill over the key at rest and pressed, in every 10% frame of the ok/error wash
-    var r = Infinity;
-    [KEY, DOWN].forEach(function (f) {
-      var bg = lay(c, a, f);
-      WASH.forEach(function (w) { for (var k = 0; k <= 10; k++) r = Math.min(r, read(lay(w, k * 0.016, bg))); });
-    });
-    return r;
-  };
-  var slider = el.classList.contains('slider'), a = 1, dark, n;
-  if (slider) {
-    dark = flashed(onDark, c, 1) >= 4.5;
-    for (n = 39; !dark && n > 5 && flashed(onWhite, c, n / 50) < 4.5; n--); // from .78 down
-    if (!dark) a = n / 50;
-    el.style.setProperty('--own-fill', a.toFixed(2));
-  } else {
-    dark = onDark(c) > onWhite(c);
-    if (Math.max(onDark(c), onWhite(c)) < 4.5) {
-      // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
-      var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
-      var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
-      var d = 0, u = 0;
-      while (onWhite(down(d / 50)) < 4.5) d++;
-      while (onDark(up(u / 50)) < 4.5) u++;
-      dark = u < d;
-      el.style.setProperty('--own-square', 'rgb(' + (dark ? up(u / 50) : down(d / 50)).join(',') + ')');
-    }
+  var slider = el.classList.contains('slider'), dark = onDark(c) > onWhite(c);
+  if (!slider && Math.max(onDark(c), onWhite(c)) < 4.5) {
+    // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
+    var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
+    var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
+    var d = 0, u = 0;
+    while (onWhite(down(d / 50)) < 4.5) d++;
+    while (onDark(up(u / 50)) < 4.5) u++;
+    dark = u < d;
+    el.style.setProperty('--own-square', 'rgb(' + (dark ? up(u / 50) : down(d / 50)).join(',') + ')');
   }
-  var edge = function (f) { return ratio(lay(c, a, f), f); };
-  if (slider ? Math.min(edge(KEY), edge(DOWN)) < 3 : edge(KEY) < 4.5) el.classList.add('own-dim'); // the slider's fill edge, pressed too
-  if (!slider && ratio(c, [204, 219, 233]) < 4.5) el.classList.add('own-dim-light');
+  if (slider ? Math.min(ratio(c, KEY), ratio(c, DOWN)) < 3 : ratio(c, KEY) < 4.5) el.classList.add('own-dim');
+  if (ratio(c, [204, 219, 233]) < 4.5) el.classList.add('own-dim-light');
   el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 

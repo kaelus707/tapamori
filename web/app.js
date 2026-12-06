@@ -581,16 +581,14 @@ function faceOf(el, b) {
 
 // ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
 // Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key (own-dim-light: on #ccdbe9, darker than
-// any light key face; the light slider always edges in the text color); on a key, --own-square when a
-// mid tone has to move until an ink reads 4.5:1; on the slider, --own-fill (dark text: full strength, white text: dimmed
-// until it reads), checked on the face at rest and pressed, through the .16 ok/error wash fading in and out (app.css holds its
-// color meanwhile). Self-contained, so the editor can port it as is.
+// any light key face); on a key, --own-square when a mid tone has to move until an ink reads 4.5:1. On the slider own-dim
+// means its line and knob fall under 3:1 on the key at rest or pressed. Self-contained, so the editor can port it as is.
 function ownInk(el, color) {
   var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
   if (!m) return;
   var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
   var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
-  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255], WASH = [[255, 69, 58], [48, 209, 88]]; // ipad --face, --face-down, --err, --ok
+  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255]; // ipad --face, --face-down
   var lum = function (x) {
     var l = x.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
@@ -599,36 +597,19 @@ function ownInk(el, color) {
   var lay = function (x, a, under) { return x.map(function (v, i) { return v * a + under[i] * (1 - a); }); }; // x at alpha a
   var onWhite = function (bg) { return ratio(WHITE, bg); };
   var onDark = function (bg) { return ratio(lay([0, 0, 0], 0.85, bg), bg); };
-  var flashed = function (read, c, a) { // the worst on the fill over the key at rest and pressed, in every 10% frame of the ok/error wash
-    var r = Infinity;
-    [KEY, DOWN].forEach(function (f) {
-      var bg = lay(c, a, f);
-      WASH.forEach(function (w) { for (var k = 0; k <= 10; k++) r = Math.min(r, read(lay(w, k * 0.016, bg))); });
-    });
-    return r;
-  };
-  var slider = el.classList.contains('slider'), a = 1, dark, n;
-  if (slider) {
-    dark = flashed(onDark, c, 1) >= 4.5;
-    for (n = 39; !dark && n > 5 && flashed(onWhite, c, n / 50) < 4.5; n--); // from .78 down
-    if (!dark) a = n / 50;
-    el.style.setProperty('--own-fill', a.toFixed(2));
-  } else {
-    dark = onDark(c) > onWhite(c);
-    if (Math.max(onDark(c), onWhite(c)) < 4.5) {
-      // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
-      var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
-      var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
-      var d = 0, u = 0;
-      while (onWhite(down(d / 50)) < 4.5) d++;
-      while (onDark(up(u / 50)) < 4.5) u++;
-      dark = u < d;
-      el.style.setProperty('--own-square', 'rgb(' + (dark ? up(u / 50) : down(d / 50)).join(',') + ')');
-    }
+  var slider = el.classList.contains('slider'), dark = onDark(c) > onWhite(c);
+  if (!slider && Math.max(onDark(c), onWhite(c)) < 4.5) {
+    // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
+    var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
+    var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
+    var d = 0, u = 0;
+    while (onWhite(down(d / 50)) < 4.5) d++;
+    while (onDark(up(u / 50)) < 4.5) u++;
+    dark = u < d;
+    el.style.setProperty('--own-square', 'rgb(' + (dark ? up(u / 50) : down(d / 50)).join(',') + ')');
   }
-  var edge = function (f) { return ratio(lay(c, a, f), f); };
-  if (slider ? Math.min(edge(KEY), edge(DOWN)) < 3 : edge(KEY) < 4.5) el.classList.add('own-dim'); // the slider's fill edge, pressed too
-  if (!slider && ratio(c, [204, 219, 233]) < 4.5) el.classList.add('own-dim-light');
+  if (slider ? Math.min(ratio(c, KEY), ratio(c, DOWN)) < 3 : ratio(c, KEY) < 4.5) el.classList.add('own-dim');
+  if (ratio(c, [204, 219, 233]) < 4.5) el.classList.add('own-dim-light');
   el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 
@@ -673,7 +654,6 @@ function attachImage(el, path, ic) {
     if (!src || !el.isConnected || el.face.querySelector(':scope > .icon-img')) return;
     var im = imgEl(src), f = el.face;
     if (ic && ic.parentNode === f) f.replaceChild(im, ic); else f.insertBefore(im, f.firstChild);
-    if (el.sl) paintSlider(el.sl); // the slider's dark copy shows the image too
   });
 }
 
@@ -682,7 +662,7 @@ function retryImages() {
   Array.prototype.forEach.call(grid.children, function (el) {
     var path = el.imagePath;
     // Every key still without its image: two keys may share a path, and the first retry already makes the entry.
-    if (path && !el.face.querySelector(':scope > .icon-img')) attachImage(el, path, el.face.querySelector(':scope > .icon')); // not the slider's copy
+    if (path && !el.face.querySelector(':scope > .icon-img')) attachImage(el, path, el.face.querySelector(':scope > .icon'));
   });
 }
 
@@ -847,7 +827,7 @@ function makePlayer(b) {
     vol.appendChild(sym('sound-high', 'pl-ic'));
     vb.setAttribute('aria-valuemin', '0');
     vb.setAttribute('aria-valuemax', '100');
-    el.sl = { el: vb, id: b.id, value: null, release: false, fill: vb.fill, cmd: 'volume' };
+    el.sl = { el: vb, id: b.id, value: null, release: false, fill: vb.fill, track: vb, cmd: 'volume' };
     sliderInput(vb, el.sl);
   }
   seekInput(el);
@@ -1052,43 +1032,17 @@ function plClock() {
   }
 }
 
-// Player heights in px, as app.css draws them: padding 16 (12 stacked), title + artist 48 (+16 album), progress 44 inline or
-// 48 with the times under the bar, controls 64, volume 44, and the margins between them. Roomy (pl-roomy) scales them up:
-// title + artist 68 (+20 album), progress 52 under the bar, controls 88, wider margins.
-function plNeed(cover, stack, w) {
-  var pad = stack ? 24 : 32;
-  if (!cover) return pad + (stack ? 48 + 8 + 48 + 4 + 64 + 4 + 44 : 64 + 8 + 44 + 4 + 44);
-  return stack ? pad + Math.round((w - pad) * 0.6) + 12 + 172 : pad + 188;
-}
-
-var PL_SIDE_MIN = 336, PL_ROOMY_W = 448; // the narrowest text column for five controls in a row, normal and roomy
-
-// Compact: one column (title, progress, controls, volume) on a phone or when it is tall; else title and controls share a row.
-// Cover: left at full height when the text column keeps PL_SIDE_MIN, else on top if it can still be 160 px, else a smaller
-// square left. Either grows roomy when the text column has the room.
+// The sizes come from TapamoriPlayer.shape (player-core.js); this applies them.
 function plShape(el, stack, w, h) {
-  var pad = stack ? 24 : 32, iw = w - pad, ih = h - pad, col = stack, roomy = false, side, top, body;
-  if (!el.pl.cover) {
-    if (!stack) { col = roomy = ih >= 304 + 24; if (!roomy) roomy = ih >= 212 + 48; }
-  } else {
-    var info = stack ? 172 : 188;
-    if (stack) { side = Math.min(Math.round(iw * 0.6), ih - 12 - info); top = true; }
-    else if (iw - ih - 24 >= PL_SIDE_MIN) { side = ih; top = false; }
-    else if (ih - 12 - info >= 160) { side = Math.min(iw, ih - 12 - info); top = true; }
-    else { side = Math.max(80, Math.min(ih, iw - 24 - PL_SIDE_MIN)); top = false; }
-    body = top ? Math.max(side, Math.min(iw, 360)) : iw - side - 24;
-    if (!stack && top && Math.min(iw, ih - 12 - 264) >= 160 && iw >= PL_ROOMY_W) {
-      roomy = true;
-      side = Math.min(iw, ih - 12 - 264);
-      body = Math.max(side, PL_ROOMY_W);
-    } else if (!stack && !top && body >= PL_ROOMY_W && ih >= 264 + 48) roomy = true;
-    el.classList.toggle('pl-top', top);
-    el.style.setProperty('--pl-side', side + 'px');
-    el.style.setProperty('--pl-body', body + 'px');
+  var s = TapamoriPlayer.shape(el.pl.cover, stack, w, h);
+  if (el.pl.cover) {
+    el.classList.toggle('pl-top', s.top);
+    el.style.setProperty('--pl-side', s.side + 'px');
+    el.style.setProperty('--pl-body', s.body + 'px');
   }
   el.classList.toggle('pl-stack', stack);
-  el.classList.toggle('pl-col', col);
-  el.classList.toggle('pl-roomy', roomy);
+  el.classList.toggle('pl-col', s.col);
+  el.classList.toggle('pl-roomy', s.roomy);
 }
 
 // A page key flips locally; the PC is never asked.
@@ -1148,12 +1102,13 @@ function makeSlider(b) {
   el.setAttribute('aria-valuemax', '100');
   var sl = el.sl = { el: el, id: b.id, value: null, release: false };
   face(el, b);
-  sl.fill = span(el.face, 'fill');
-  el.face.insertBefore(sl.fill, el.face.firstChild); // under the icon and label
-  sl.fill.setAttribute('aria-hidden', 'true');
   sl.pct = span(el.face, 'pct');
   sl.pct.setAttribute('aria-hidden', 'true');
-  if (el.classList.contains('ink-dark')) sl.ink = span(sl.fill, 'ink'); // ipad: the dark copy of the row, see paintSlider
+  // The line the player's bars draw too (app.css), on a row of its own under the icon, label and percentage.
+  var line = span(el.face, 'sl-line');
+  line.setAttribute('aria-hidden', 'true');
+  sl.track = span(line, 'pl-track');
+  sl.fill = span(sl.track, 'pl-fill');
   sliderInput(el, sl);
   return el;
 }
@@ -1178,8 +1133,9 @@ function sliderInput(el, sl) {
   });
 }
 
-function valueAt(el, e) {
-  var r = el.getBoundingClientRect();
+// The value under the finger on the drawn line, so the knob lands under it.
+function valueAt(sl, e) {
+  var r = sl.track.getBoundingClientRect();
   return Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
 }
 
@@ -1190,12 +1146,6 @@ function paintSlider(sl) {
   sl.fill.hidden = v == null;
   sl.fill.style.width = v + '%';
   if (sl.pct) sl.pct.textContent = v == null ? '–' : v + '%';
-  if (sl.ink) {
-    // The light fill covers the white row; this dark copy inside it is clipped at the fill's exact edge.
-    sl.ink.textContent = '';
-    Array.prototype.forEach.call(sl.el.face.children, function (n) { if (n !== sl.fill) sl.ink.appendChild(n.cloneNode(true)); });
-    sl.ink.style.width = sl.el.face.clientWidth + 'px';
-  }
   if (v == null) sl.el.removeAttribute('aria-valuenow'); else sl.el.setAttribute('aria-valuenow', v);
   sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : v + '%');
 }
@@ -1216,12 +1166,12 @@ window.addEventListener('pointermove', function (e) {
     drag.axis = dx > dy ? 'x' : 'y';
     if (drag.axis === 'y') drag.sl.el.classList.remove('is-down');
   }
-  if (drag.axis === 'x' && drag.sl.el.isConnected) slideTo(drag, valueAt(drag.sl.el, e));
+  if (drag.axis === 'x' && drag.sl.el.isConnected) slideTo(drag, valueAt(drag.sl, e));
 });
 window.addEventListener('pointerup', function (e) {
   if (!dragging(e)) return;
   // A tap jumps to the finger; a drag ends exactly where the finger lifted.
-  if (drag.axis !== 'y' && drag.sl.el.isConnected) slideTo(drag, valueAt(drag.sl.el, e));
+  if (drag.axis !== 'y' && drag.sl.el.isConnected) slideTo(drag, valueAt(drag.sl, e));
   endDrag();
 });
 window.addEventListener('pointercancel', function (e) { if (dragging(e)) endDrag(); });
@@ -1403,7 +1353,7 @@ function layout() {
   var players = Array.prototype.filter.call(grid.children, function (el) { return el.pl; }), stack = width < 500;
   players.forEach(function (el) {
     var n = el.pl.cover ? 4 : 2;
-    rowH = Math.max(rowH, Math.ceil((plNeed(el.pl.cover, stack, width) - gap * (n - 1)) / n));
+    rowH = Math.max(rowH, Math.ceil((TapamoriPlayer.need(el.pl.cover, stack, width) - gap * (n - 1)) / n));
   });
   players.forEach(function (el) { var n = el.pl.cover ? 4 : 2; plShape(el, stack, width, n * rowH + gap * (n - 1)); });
   // A full-width key spans every track, so with one the grid keeps all columns even when there are few keys.
@@ -1411,7 +1361,6 @@ function layout() {
   grid.style.setProperty('--col', colW + 'px');
   grid.style.setProperty('--row', rowH + 'px');
   grid.style.setProperty('--icon', Math.round(Math.max(22, Math.min(72, Math.min(rowH * 0.34, colW * 0.42)))) + 'px');
-  Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) paintSlider(el.sl); }); // the dark copy follows the face width
 }
 
 function fullRows(k) { return k === 'volume' ? 1 : k === 'player:cover' ? 4 : k === 'player:compact' ? 2 : 0; }
