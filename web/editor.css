@@ -18,11 +18,11 @@
 
   matte   as before: near-black field, hairline columns, pale ice accent.
   neon    the side columns become glass panels over the night-blue field;
-          buttons are dark glass, the chosen key and the Save button glow
-          at the edge only.
+          buttons are dark glass, the chosen key and the Save button get a
+          crisp accent edge, no glow.
   ipad    iPad Settings: black field, fields in grouped #1c1c1e lists,
           green switches, capsule buttons, a blue Save capsule.
-  control a glass sheet over the still lila / petrol / berry field; the
+  control a glass sheet over the still graphite field; the
           chosen key turns white, Save is a white capsule.
 */
 
@@ -178,26 +178,26 @@
 
 /* Design: control (Apple Control Center, glass). Values as in app.css. */
 :root[data-theme="control"] {
-  --bg: #0b0b12;
-  --ground: radial-gradient(120% 90% at 10% 0%, #3b2a6b 0%, transparent 55%), radial-gradient(90% 80% at 100% 100%, #0f4c5c 0%, transparent 60%), radial-gradient(70% 60% at 70% 20%, #6b2a4a 0%, transparent 60%), #0b0b12;
+  --bg: #0d0d10;
+  --ground: radial-gradient(ellipse at top, #26262b, #0d0d10 70%);
   --face: rgba(255, 255, 255, .12);
   --face-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
   --face-sel: rgba(255, 255, 255, .92);
   --sel-ink: #111;
   --raise: rgba(255, 255, 255, .16);
   --well: rgba(255, 255, 255, .06);
-  --panel: rgba(22, 20, 30, .72);  /* dark enough that red text keeps 4.5:1 over the berry glow */
+  --panel: rgba(22, 22, 26, .72);  /* dark enough that red text keeps 4.5:1 on the glass */
   --panel-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .2);
   --panel-r: 26px;
   --col-line: transparent;
   --layout-pad: 12px;
-  --sheet: #24222f;
-  --ask: #24222f;
-  --scrim: rgba(11, 11, 18, .8);
+  --sheet: #242428;
+  --ask: #242428;
+  --scrim: rgba(13, 13, 16, .8);
   --line: rgba(255, 255, 255, .22);
   --line-hover: rgba(255, 255, 255, .65);
   --text: #fff;
-  --muted: rgba(255, 255, 255, .75); /* 4.5:1 also over the berry glow */
+  --muted: rgba(255, 255, 255, .75); /* 4.5:1 on the glass */
   --label: rgba(255, 255, 255, .85);
   --placeholder: rgba(255, 255, 255, .6);
   --accent-default: #fff;
@@ -478,7 +478,7 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   max-width: 100%;
   font-size: clamp(18px, 34cqi, 46px);
   line-height: 1.1;
-  font-weight: 700;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -698,7 +698,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 .am-search { padding: 12px 20px 0; }
 .am-search input { width: 100%; }
 .am-body { padding: 4px 20px 20px; overflow-y: auto; }
-.am-body h3 { margin: 16px 0 8px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.am-body h3 { margin: 16px 0 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .am-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .am-tile {
   position: relative;
@@ -721,7 +721,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 .am-tile:hover { border-color: var(--line-hover); }
 /* The current action: lit like the chosen key, plus a check so color is not the only mark. */
 .am-tile[aria-pressed="true"] { padding-right: 28px; border-color: var(--lit, var(--accent-default)); background: var(--face-sel); box-shadow: inset 0 0 0 1px var(--lit, var(--accent-default)); color: var(--sel-ink); }
-.am-tile[aria-pressed="true"]::after { content: "\2713"; position: absolute; top: 50%; right: 10px; transform: translateY(-50%); font-size: 13px; font-weight: 700; }
+.am-tile[aria-pressed="true"]::after { content: "\2713"; position: absolute; top: 50%; right: 10px; transform: translateY(-50%); font-size: 13px; font-weight: 600; }
 .am-tile:focus-visible { box-shadow: var(--face-shadow), var(--ring); }
 .am-tile[aria-pressed="true"]:focus-visible { box-shadow: inset 0 0 0 1px var(--lit, var(--accent-default)), var(--ring); }
 
@@ -820,9 +820,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   .dev-name:hover { border-color: var(--line); }
 }
 
-/* Design: neon, own rules. Glow on the edge only, never a haze behind a surface:
-   after uiverse.io/AyuuLima/modern-wasp-21, MIT */
-:root[data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 18px -3px var(--accent); }
+/* Design: neon, own rules. No glow: the lit edge is a crisp line. */
 /* Light edge along the foot: after uiverse.io/zanina-yassine/perfect-penguin-77, MIT */
 :root[data-theme="neon"] .key::after {
   top: auto;
@@ -835,7 +833,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 }
 :root[data-theme="neon"] .key.is-sel::after { opacity: 1; }
 :root[data-theme="neon"] .page-list button, :root[data-theme="neon"] .nav a { border-radius: 999px; }
-:root[data-theme="neon"] .page-list button[aria-current]::before, :root[data-theme="neon"] .nav a[aria-current]::before { border-color: var(--accent-default); box-shadow: 0 0 12px -2px var(--accent-default); }
+:root[data-theme="neon"] .page-list button[aria-current]::before, :root[data-theme="neon"] .nav a[aria-current]::before { border-color: var(--accent-default); }
 
 /* Design: ipad, own rules. Settings-style groups; each key's icon on a square in its category color
    or the button's own, the glyph white or near-black, whichever reads better (editor.js sets ink-dark). */
@@ -924,7 +922,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 :root[data-mode="light"][data-theme="neon"] {
   --bg: #e3ebf4;
   --ground: radial-gradient(ellipse at top, #fff, #e3ebf4 70%);
-  --face: radial-gradient(ellipse at bottom, rgba(150, 214, 234, .32) 0%, rgba(255, 255, 255, .9) 60%);
+  --face: radial-gradient(ellipse at bottom, rgba(196, 206, 216, .4) 0%, rgba(255, 255, 255, .9) 60%);
   --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .1);
   --raise: rgba(16, 40, 64, .05);
   --well: rgba(16, 40, 64, .05);
@@ -978,7 +976,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 }
 :root[data-mode="light"][data-theme="control"] {
   --bg: #eef0f5;
-  --ground: radial-gradient(120% 90% at 10% 0%, #d4c8f2 0%, transparent 55%), radial-gradient(90% 80% at 100% 100%, #b2dce4 0%, transparent 60%), radial-gradient(70% 60% at 70% 20%, #f2c4d8 0%, transparent 60%), #eef0f5;
+  --ground: radial-gradient(ellipse at top, #fafafc, #e6e7ec 70%);
   --face: rgba(255, 255, 255, .5);
   --face-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1);
   --face-sel: rgba(28, 28, 30, .88);
@@ -987,8 +985,8 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --well: rgba(255, 255, 255, .4);
   --panel: rgba(255, 255, 255, .55);
   --panel-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
-  --sheet: #f4f3f8;
-  --ask: #f4f3f8;
+  --sheet: #f4f4f6;
+  --ask: #f4f4f6;
   --scrim: rgba(238, 240, 245, .8);
   --line: rgba(0, 0, 0, .14);
   --line-hover: rgba(0, 0, 0, .5);
@@ -1013,8 +1011,6 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 }
 :root[data-mode="light"] .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
 :root[data-mode="light"][data-theme="control"] .key.own-dim-light:not(.is-sel) > .icon:not(.icon-img) { color: var(--text); }
-:root[data-mode="light"][data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 12px -4px var(--accent); }
-:root[data-mode="light"][data-theme="neon"] .page-list button[aria-current]::before, :root[data-mode="light"][data-theme="neon"] .nav a[aria-current]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
 @media (prefers-contrast: more) {
   :root[data-mode="light"], :root[data-mode="light"][data-theme] { --muted: var(--text); --label: var(--text); }
   :root[data-mode="light"] { --line: #868c94; --field-line: #5c626a; }
@@ -1023,7 +1019,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   :root[data-mode="light"][data-theme="control"] { --line: rgba(0, 0, 0, .45); --field-line: rgba(0, 0, 0, .6); --face-shadow: inset 0 0 0 1px rgba(0, 0, 0, .5); }
 }
 @media (prefers-reduced-transparency: reduce) {
-  :root[data-mode="light"][data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #d6edf5 0%, #fcfdfe 60%); --panel: #f6f9fc; --field: #fff; }
+  :root[data-mode="light"][data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #e2e7ec 0%, #fcfdfe 60%); --panel: #f6f9fc; --field: #fff; }
   :root[data-mode="light"][data-theme="ipad"] { --btn-bg: #e5e5ea; }
   :root[data-mode="light"][data-theme="control"] { --face: #f6f5fa; --btn-bg: #e6e5ec; --panel: #f6f5fa; --field: #fff; --ground: #e9eaf0; }
 }
@@ -1058,7 +1054,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 :root:not([data-mode="dark"])[data-theme="neon"] {
   --bg: #e3ebf4;
   --ground: radial-gradient(ellipse at top, #fff, #e3ebf4 70%);
-  --face: radial-gradient(ellipse at bottom, rgba(150, 214, 234, .32) 0%, rgba(255, 255, 255, .9) 60%);
+  --face: radial-gradient(ellipse at bottom, rgba(196, 206, 216, .4) 0%, rgba(255, 255, 255, .9) 60%);
   --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .1);
   --raise: rgba(16, 40, 64, .05);
   --well: rgba(16, 40, 64, .05);
@@ -1112,7 +1108,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 }
 :root:not([data-mode="dark"])[data-theme="control"] {
   --bg: #eef0f5;
-  --ground: radial-gradient(120% 90% at 10% 0%, #d4c8f2 0%, transparent 55%), radial-gradient(90% 80% at 100% 100%, #b2dce4 0%, transparent 60%), radial-gradient(70% 60% at 70% 20%, #f2c4d8 0%, transparent 60%), #eef0f5;
+  --ground: radial-gradient(ellipse at top, #fafafc, #e6e7ec 70%);
   --face: rgba(255, 255, 255, .5);
   --face-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1);
   --face-sel: rgba(28, 28, 30, .88);
@@ -1121,8 +1117,8 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --well: rgba(255, 255, 255, .4);
   --panel: rgba(255, 255, 255, .55);
   --panel-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
-  --sheet: #f4f3f8;
-  --ask: #f4f3f8;
+  --sheet: #f4f4f6;
+  --ask: #f4f4f6;
   --scrim: rgba(238, 240, 245, .8);
   --line: rgba(0, 0, 0, .14);
   --line-hover: rgba(0, 0, 0, .5);
@@ -1147,8 +1143,6 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 }
 :root:not([data-mode="dark"]) .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
 :root:not([data-mode="dark"])[data-theme="control"] .key.own-dim-light:not(.is-sel) > .icon:not(.icon-img) { color: var(--text); }
-:root:not([data-mode="dark"])[data-theme="neon"] .key.is-sel::before { box-shadow: 0 0 12px -4px var(--accent); }
-:root:not([data-mode="dark"])[data-theme="neon"] .page-list button[aria-current]::before, :root:not([data-mode="dark"])[data-theme="neon"] .nav a[aria-current]::before { box-shadow: 0 0 10px -3px var(--accent-default); }
 @media (prefers-contrast: more) {
   :root:not([data-mode="dark"]), :root:not([data-mode="dark"])[data-theme] { --muted: var(--text); --label: var(--text); }
   :root:not([data-mode="dark"]) { --line: #868c94; --field-line: #5c626a; }
@@ -1157,7 +1151,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   :root:not([data-mode="dark"])[data-theme="control"] { --line: rgba(0, 0, 0, .45); --field-line: rgba(0, 0, 0, .6); --face-shadow: inset 0 0 0 1px rgba(0, 0, 0, .5); }
 }
 @media (prefers-reduced-transparency: reduce) {
-  :root:not([data-mode="dark"])[data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #d6edf5 0%, #fcfdfe 60%); --panel: #f6f9fc; --field: #fff; }
+  :root:not([data-mode="dark"])[data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #e2e7ec 0%, #fcfdfe 60%); --panel: #f6f9fc; --field: #fff; }
   :root:not([data-mode="dark"])[data-theme="ipad"] { --btn-bg: #e5e5ea; }
   :root:not([data-mode="dark"])[data-theme="control"] { --face: #f6f5fa; --btn-bg: #e6e5ec; --panel: #f6f5fa; --field: #fff; --ground: #e9eaf0; }
 }
@@ -1196,7 +1190,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 @media (prefers-reduced-transparency: reduce) {
   :root[data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #2b333b 0%, #0b151e 60%); --panel: #0b1119; --field: #05070b; }
   :root[data-theme="ipad"] { --btn-bg: #2c2c2e; }
-  :root[data-theme="control"] { --face: #2a2833; --btn-bg: #2a2833; --panel: #16141e; --field: #2a2833; --ground: #0b0b12; }
+  :root[data-theme="control"] { --face: #2a2a2f; --btn-bg: #2a2a2f; --panel: #161619; --field: #2a2a2f; --ground: #0d0d10; }
 }
 
 @media (prefers-reduced-motion: reduce) {

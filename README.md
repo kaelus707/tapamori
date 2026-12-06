@@ -130,7 +130,7 @@ Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button. 
 | Button field | Meaning |
 |---|---|
 | `label` | Text under the icon. Required. |
-| `icon` | An emoji or short text. Optional. |
+| `icon` | An emoji or short text, shown when the button has no symbol. Optional. |
 | `symbol` | An Iconoir icon name from the editor's **Symbol** dialog. Optional. See `SYMBOLS` in [src/symbols.rs](src/symbols.rs). |
 | `image` | File name of a picture in the `images\` folder. Optional. See Images. |
 | `color` | Accent color as `#rgb` or `#rrggbb`. Optional. |
@@ -161,7 +161,7 @@ color = "#4ade80"
 
 [[button]]
 label = "Volume"
-icon = "🔊"
+symbol = "sound-high"
 action = "volume"
 ```
 
@@ -258,19 +258,19 @@ url = "ws://127.0.0.1:4455"
 
 [[button]]
 label = "Mail"
-icon = "✉️"
+symbol = "mail"
 action = "text"
 text = "max@example.com"
 
 [[button]]
 label = "Docs"
-icon = "📖"
+symbol = "link"
 action = "url"
 target = "https://docs.rs"
 
 [[button]]
 label = "Go live"
-icon = "🔴"
+symbol = "video-camera"
 action = "multi"
 
 [[button.steps]]
@@ -349,13 +349,13 @@ name = "Main"
 
 [[page.button]]
 label = "Explorer"
-icon = "📁"
+symbol = "folder"
 action = "launch"
 target = "explorer.exe"
 
 [[page.button]]
 label = "Media"
-icon = "🎵"
+symbol = "music-note"
 action = "page"
 target = "Media"
 
@@ -366,12 +366,12 @@ apps = ["spotify.exe", "vlc.exe"]
 
 [[page.button]]
 label = "Play/Pause"
-icon = "⏯"
+symbol = "play"
 action = "play_pause"
 
 [[page.button]]
 label = "Main"
-icon = "🏠"
+symbol = "home-simple"
 action = "page"
 target = "Main"
 ```
@@ -581,4 +581,4 @@ Bug reports and feature ideas are welcome as issues. Pull requests are not accep
 ### Credits
 
 - [Iconoir icons](https://iconoir.com) are MIT licensed. See [web/icons/LICENSE](web/icons/LICENSE).
-- The Neon design uses MIT-licensed uiverse.io elements by zanina-yassine ([perfect-penguin-77](https://uiverse.io/zanina-yassine/perfect-penguin-77)) and AyuuLima ([modern-wasp-21](https://uiverse.io/AyuuLima/modern-wasp-21)).
+- The Neon design uses an MIT-licensed uiverse.io element by zanina-yassine ([perfect-penguin-77](https://uiverse.io/zanina-yassine/perfect-penguin-77)). Up to 0.15 it also used AyuuLima's [modern-wasp-21](https://uiverse.io/AyuuLima/modern-wasp-21) for its glow.

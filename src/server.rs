@@ -2160,8 +2160,8 @@ mod tests {
         let kind = |label: &str| buttons.iter().find(|b| b["label"] == label).unwrap()["kind"].clone();
         assert_eq!(kind("Mute"), json!("mute"));
         assert_eq!(kind("Play/Pause"), json!("play_pause"));
-        assert_eq!(kind("Volume Up"), json!("volume_up"));
-        assert_eq!(kind("Volume Down"), json!("volume_down"));
+        assert_eq!(kind("Volume up"), json!("volume_up"));
+        assert_eq!(kind("Volume down"), json!("volume_down"));
         assert_eq!(kind("Volume"), json!("volume"));
         assert_eq!(kind("Explorer"), Value::Null);
         assert_eq!(kind("Next"), Value::Null);
@@ -3090,7 +3090,8 @@ mod tests {
         config["pages"][0]["buttons"][0]["symbol"] = json!("");
         let (s, r) = put_config(&f, &v["rev"], &config).await;
         assert_eq!(s, StatusCode::OK, "{r}");
-        assert!(!std::fs::read_to_string(&f.cfg).unwrap().contains("symbol"));
+        let saved = crate::config::parse(&std::fs::read_to_string(&f.cfg).unwrap()).unwrap();
+        assert_eq!(saved.pages[0].buttons[0].symbol, None);
     }
 
     #[test]

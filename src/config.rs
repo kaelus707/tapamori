@@ -2234,7 +2234,7 @@ password = 'o-pw'
                 ("Notepad", launch("notepad.exe")),
                 ("Browser", launch("https://github.com")),
                 ("Task Manager", hot("ctrl+shift+esc")),
-                ("Show Desktop", hot("win+d")),
+                ("Show desktop", hot("win+d")),
                 ("Screenshot", hot("win+shift+s")),
                 ("Lock", Action::Lock),
                 ("Settings", launch("ms-settings:")),
@@ -2244,8 +2244,8 @@ password = 'o-pw'
         assert_eq!(
             buttons(media),
             [
-                ("Volume Down", Action::VolumeDown),
-                ("Volume Up", Action::VolumeUp),
+                ("Volume down", Action::VolumeDown),
+                ("Volume up", Action::VolumeUp),
                 ("Mute", Action::Mute),
                 ("Previous", Action::Previous),
                 ("Play/Pause", Action::PlayPause),
@@ -2254,8 +2254,13 @@ password = 'o-pw'
                 ("Volume", Action::Volume { level: None }),
             ]
         );
-        assert_eq!(main.buttons.last().unwrap().icon, "🎵");
-        assert_eq!(media.buttons[6].icon, "🏠");
+        assert_eq!(main.buttons.last().unwrap().symbol.as_deref(), Some("music-note"));
+        assert_eq!(media.buttons[6].symbol.as_deref(), Some("home-simple"));
+        // Line symbols from one set, no emoji: every example key shows a symbol and no icon text.
+        for b in d.buttons() {
+            assert!(b.icon.is_empty(), "{} has icon {:?}", b.label, b.icon);
+            assert!(b.symbol.as_deref().is_some_and(crate::symbols::is_symbol), "{} has no known symbol", b.label);
+        }
     }
     #[test] fn volume_action_parses() { let d = parse("[[button]]
 label='v'
@@ -2266,7 +2271,7 @@ label='v'
 action='volume'
 repeat={r}
 ")).unwrap_err(); assert!(e.starts_with("line 1:"), "{e}"); } }
-    #[test] fn default_deck_has_volume_slider() { let d = parse(DEFAULT_TOML).unwrap(); let b = d.buttons().last().unwrap(); assert_eq!((b.label.as_str(), b.icon.as_str()), ("Volume", "🔊")); assert_eq!(b.action, Action::Volume { level: None }); }
+    #[test] fn default_deck_has_volume_slider() { let d = parse(DEFAULT_TOML).unwrap(); let b = d.buttons().last().unwrap(); assert_eq!((b.label.as_str(), b.symbol.as_deref()), ("Volume", Some("sound-high"))); assert_eq!(b.action, Action::Volume { level: None }); }
     #[test] fn repeat_defaults() { let d = parse(DEFAULT_TOML).unwrap(); for b in d.buttons() { assert_eq!(b.repeat, matches!(b.action, Action::VolumeUp | Action::VolumeDown)); } }
     #[test] fn repeat_override() { let d = parse("[[button]]\nlabel='x'\naction='mute'\nrepeat=true\n").unwrap(); assert!(d.pages[0].buttons[0].repeat); }
     #[test] fn unknown_action_has_line() { let e = parse("columns = 4\n\n[[button]]\nlabel='x'\naction='explode'\n").unwrap_err(); assert!(e.starts_with("line 5:"), "{e}"); assert!(e.contains("explode")); }

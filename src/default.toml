@@ -13,8 +13,9 @@
 # Each [[page.button]] is one touch button, shown in file order.
 # A deck without pages can use top-level [[button]] entries for a single Main page.
 #   label  = text under the icon (required)
-#   icon   = an emoji or short text (optional)
-# image = "logo.png"  # optional picture from the images folder next to tapamori.exe
+#   symbol = a line symbol by name, e.g. "folder" (optional; the editor lists all of them)
+#   icon   = an emoji or short text, shown when there is no symbol (optional)
+#   image  = a picture from the images folder next to tapamori.exe, e.g. "logo.png" (optional)
 #   color  = accent color, "#rgb" or "#rrggbb" (optional)
 #   action = what the button does (required), one of:
 #     launch      open a program, file, folder or URL; needs `target`, optional `args`
@@ -47,61 +48,61 @@ name = "Main"
 
 [[page.button]]
 label = "Explorer"
-icon = "📁"
+symbol = "folder"
 action = "launch"
 target = "explorer.exe"
 
 [[page.button]]
 label = "Calculator"
-icon = "🧮"
+symbol = "calculator"
 action = "launch"
 target = "calc.exe"
 
 [[page.button]]
 label = "Notepad"
-icon = "📝"
+symbol = "page-edit"
 action = "launch"
 target = "notepad.exe"
 
 [[page.button]]
 label = "Browser"
-icon = "🌐"
+symbol = "globe"
 action = "launch"
 target = "https://github.com"
 
 [[page.button]]
 label = "Task Manager"
-icon = "📊"
+symbol = "activity"
 action = "hotkey"
 keys = "ctrl+shift+esc"
 
 [[page.button]]
-label = "Show Desktop"
-icon = "🖥"
+label = "Show desktop"
+symbol = "computer"
 action = "hotkey"
 keys = "win+d"
 
 [[page.button]]
 label = "Screenshot"
-icon = "📸"
+symbol = "screenshot"
 action = "hotkey"
 keys = "win+shift+s"
 
 [[page.button]]
 label = "Lock"
-icon = "🔒"
+symbol = "lock"
 color = "#f87171"
 action = "lock"
 
 [[page.button]]
 label = "Settings"
-icon = "⚙"
+symbol = "settings"
 action = "launch"
 target = "ms-settings:"
 
 [[page.button]]
 label = "Media"
-icon = "🎵"
+symbol = "music-note"
 action = "page"
 target = "Media"
 
@@ -110,43 +111,43 @@ name = "Media"
 columns = 4
 
 [[page.button]]
-label = "Volume Down"
-icon = "🔉"
+label = "Volume down"
+symbol = "sound-low"
 action = "volume_down"
 
 [[page.button]]
-label = "Volume Up"
-icon = "🔊"
+label = "Volume up"
+symbol = "sound-high"
 action = "volume_up"
 
 [[page.button]]
 label = "Mute"
-icon = "🔇"
+symbol = "sound-off"
 action = "mute"
 
 [[page.button]]
 label = "Previous"
-icon = "⏮"
+symbol = "skip-prev"
 action = "previous"
 
 [[page.button]]
 label = "Play/Pause"
-icon = "⏯"
+symbol = "play"
 action = "play_pause"
 
 [[page.button]]
 label = "Next"
-icon = "⏭"
+symbol = "skip-next"
 action = "next"
 
 [[page.button]]
 label = "Main"
-icon = "🏠"
+symbol = "home-simple"
 action = "page"
 target = "Main"
 
 # Slider: drag to set the PC volume (0-100). Takes no `repeat`.
 [[page.button]]
 label = "Volume"
-icon = "🔊"
+symbol = "sound-high"
 action = "volume"
