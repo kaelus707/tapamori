@@ -298,7 +298,7 @@ function paintKey(el) {
     el.classList.toggle('st-live', fill && on === false);
     // Play/Pause names what a press does instead, so it is not also a pressed toggle.
     if (on == null || k === 'play_pause') el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
-    if (k === 'play_pause') paintPlayPause(el, liveState ? on === true : null); // connected but no media: Play
+    if (k === 'play_pause') paintPlayPause(el, on); // null also when Windows could not read it, so it stays neutral
     if (k === 'now_playing') paintMedia(el, s);
   } else if (k === 'stat') {
     paintTile(el, s.stats);
@@ -334,7 +334,11 @@ function paintVolume(sl) {
 // Pause while playing, Play otherwise; with no state the button's own label and symbol.
 function paintPlayPause(el, playing) {
   el.lbl.textContent = playing == null ? el.label : playing ? 'Pause' : 'Play';
-  if (el.sym) setSym(el.sym, playing == null ? el.baseSym : playing ? 'pause' : 'play');
+  if (!el.sym) return;
+  setSym(el.sym, playing == null ? el.baseSym : playing ? 'pause' : 'play');
+  // A key with its own text icon shows it while the state is unknown and the symbol once it is known.
+  var own = el.ownIc, show = playing == null ? own : el.sym, hide = show === own ? el.sym : own;
+  if (own && hide.parentNode === el.face) el.face.replaceChild(show, hide);
 }
 
 // With a title or artist the key shows them instead of its face; otherwise its normal face and "Nothing playing".
@@ -644,8 +648,8 @@ function ownInk(el, color) {
 function face(el, b) {
   var f = faceOf(el, b);
   var ic = null;
-  // Play/Pause swaps its symbol with the state (paintPlayPause), so it always draws one; an image that loads replaces it.
-  var pp = b.kind === 'play_pause', name = b.symbol || (pp ? 'play' : '');
+  // Play/Pause swaps its symbol with the state (paintPlayPause), so it always has one; an image that loads replaces it.
+  var pp = b.kind === 'play_pause', name = b.symbol || (pp && !b.icon ? 'play' : '');
   if (name) {
     ic = f.appendChild(sym(name, 'icon sym'));
     if (pp) { el.sym = ic; el.baseSym = name; }
@@ -653,6 +657,7 @@ function face(el, b) {
     // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
     ic = span(f, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon);
     ic.setAttribute('aria-hidden', 'true');
+    if (pp) { el.sym = sym('play', 'icon sym'); el.baseSym = 'play'; el.ownIc = ic; }
   }
   if (b.image) {
     el.imagePath = b.image;
