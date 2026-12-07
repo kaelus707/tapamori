@@ -5,6 +5,8 @@
 // The tray opens /edit?view=<section>#<secret>. Keep the secret in memory only and drop it from the address bar at once.
 const editorSecret = /^#[0-9a-f]{64}$/.test(location.hash) ? location.hash.slice(1) : "";
 const VIEWS = { overview: "Overview", buttons: "Buttons", connect: "Connect", devices: "Devices", settings: "Settings" };
+// Read before showView's replaceState rewrites the query.
+const justUpdated = new URLSearchParams(location.search).get("updated") === "1";
 let view = new URLSearchParams(location.search).get("view");
 if (!Object.hasOwn(VIEWS, view)) view = "overview";
 history.replaceState(null, "", "/edit?view=" + view);
@@ -887,7 +889,7 @@ async function loadStatus() {
   $("ov-err-row").hidden = !data.error;
   $("ov-err").textContent = data.error || "";
   $("ov-ver").textContent = "v" + data.version;
-  $("ov-updated").textContent = new URLSearchParams(location.search).get("updated") === "1" ? "Updated to v" + data.version : "";
+  $("ov-updated").textContent = justUpdated ? "Updated to v" + data.version : "";
 }
 
 async function loadConnect() {
