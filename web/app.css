@@ -544,13 +544,29 @@ body {
 /* Media player: a full-width card (the design's own key face) holding its own controls. Compact: title and
    controls, progress, volume. Cover: the cover beside (or above) title, progress and controls. app.js sets
    --pl-side (the cover square), --pl-body, and pl-top (cover above) / pl-stack (phone width); their sizes
-   (TapamoriPlayer.need and .shape in player-core.js) mirror the heights here, so rows grow until the card fits.
+   (TapamoriPlayer.need and .shape in player-core.js) mirror the heights here. .pl-in is laid out at TapamoriPlayer.fit's
+   size (--pl-w, --pl-h) and scaled by --pl-s onto the card, so a player of any size shows all of itself.
    The fill carries a bar's value at 3:1 or more on the card (own-dim colors fall back to the text color); the track under it is decorative, like a key's
    resting outline. Title 22, artist 15, album and times 12: the deck's own type scale. */
 .player, .slider { --pl-track: rgba(255, 255, 255, .14); --pl-well: rgba(255, 255, 255, .06); --pl-press: rgba(255, 255, 255, .1); }
 .player { cursor: default; }
-.player > .face { flex-direction: row; align-items: center; justify-content: center; padding: 16px; pointer-events: auto; text-align: left; }
-.player.pl-stack > .face { padding: 12px; }
+.player > .face { padding: 0; pointer-events: auto; text-align: left; }
+.player .pl-in {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: var(--pl-w, 100%);
+  height: var(--pl-h, 100%);
+  padding: 16px;
+  transform: scale(var(--pl-s, 1));
+  transform-origin: 0 0;
+}
+.player.pl-stack .pl-in { padding: 12px; }
 @media (hover: hover) { .player:hover > .face::before { opacity: var(--edge-rest); } }
 .pl-art {
   flex: none;
@@ -568,7 +584,7 @@ body {
 .pl-ph { width: 24%; height: 24%; } /* the sprite fixes the stroke at 1.5 of 24, so a big glyph would turn heavy */
 .pl-img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
 .pl-body { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; }
-.player.pl-top > .face { flex-direction: column; }
+.player.pl-top .pl-in { flex-direction: column; }
 .pl-top .pl-art { margin: 0 0 12px; }
 .pl-top .pl-body { flex: none; width: var(--pl-body, 100%); max-width: 100%; }
 

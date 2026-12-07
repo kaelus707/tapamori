@@ -1082,12 +1082,14 @@ function renderGrid() {
     if (i === sel.b) el.append(resizeHandle());
     grid.append(el);
   });
+  fitPreviewPlayers();
   if (refocus) (sel.b >= 0 ? grid.querySelectorAll(".key")[sel.b] : $("b-add")).focus();
 }
 
 function placeKey(el, c) {
   el.style.gridRow = c.row + " / span " + c.h;
   el.style.gridColumn = c.col + " / span " + c.w;
+  if (el.classList.contains("player") && el.isConnected) requestAnimationFrame(fitPreviewPlayers); // a resize drag changes its size
 }
 
 /** Puts a key just added to pg.buttons into the first free cell. On a page without pinned keys it just flows,
@@ -1190,8 +1192,9 @@ function playerFace(el, k, label) {
     parent.append(s);
     return s;
   };
-  if (cover) span(el, "pl-art").append(symEl(k.symbol || "music-double-note", "pl-glyph"));
-  const body = span(el, "pl-body");
+  const inner = span(el, "pl-in"); // scaled to the key by fitPreviewPlayers
+  if (cover) span(inner, "pl-art").append(symEl(k.symbol || "music-double-note", "pl-glyph"));
+  const body = span(inner, "pl-body");
   const meta = span(body, "pl-meta");
   meta.append(label);
   span(meta, "ph", "Song title");
@@ -1205,6 +1208,21 @@ function playerFace(el, k, label) {
   bars.forEach((b) => span(b, "pl-fill"));
   [...body.children].forEach((c) => { if (c !== meta) c.setAttribute("aria-hidden", "true"); });
   meta.querySelectorAll(".ph").forEach((c) => c.setAttribute("aria-hidden", "true"));
+}
+
+/** As on the deck, a player of any size scales as a whole: its face is laid out at the key's size / s, for the largest s
+ *  (down to 0.1, as on the deck) at which nothing overflows, and drawn scaled by s. */
+function fitPreviewPlayers() {
+  $("grid").querySelectorAll(".key.player > .pl-in").forEach((inner) => {
+    const key = inner.parentElement, w = key.clientWidth, h = key.clientHeight;
+    if (!w || !h) return; // hidden: the ResizeObserver runs this again once it shows
+    for (let s = 1; ; s = Math.max(0.1, s * 0.9)) {
+      inner.style.width = w / s + "px";
+      inner.style.height = h / s + "px";
+      inner.style.transform = s < 1 ? "scale(" + s + ")" : "";
+      if (s === 0.1 || (inner.scrollHeight <= inner.clientHeight + 1 && inner.scrollWidth <= inner.clientWidth + 1)) break;
+    }
+  });
 }
 
 /** Selects a preview key without rebuilding the grid, so focus and a starting drag keep their element. */
@@ -2331,6 +2349,7 @@ function wire() {
 
   wireDrag();
   wirePageDrag();
+  new ResizeObserver(fitPreviewPlayers).observe($("grid"));
   $("f-keys").after(recordButton($("f-keys")));
   document.addEventListener("keydown", recordKey, true);
   document.addEventListener("keyup", () => { recEat = false; }, true);

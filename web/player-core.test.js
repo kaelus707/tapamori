@@ -123,6 +123,25 @@ test('small cover cards: 2x3 keeps the cover on top, a short 3x2 puts it beside 
   assert.ok(land.body >= 328);
 });
 
+test('fit scales a player of any size instead of growing rows', () => {
+  const fit = require('./player-core.js').fit;
+  // A card with room keeps scale 1 and its own size.
+  assert.deepEqual(fit(true, 1000, 600, false), { s: 1, w: 1000, h: 600, stack: false });
+  assert.equal(fit(true, 145, 379, true).s, 1); // a 2x3 Cover on a phone still fits as it is
+  // Smaller cards scale down until the layout fits; the layout keeps the card's shape.
+  for (const cover of [true, false]) {
+    for (const [w, h] of [[62, 62], [140, 64], [358, 152], [96, 300], [300, 96], [1100, 90], [220, 220]]) {
+      for (const part of [true, false]) {
+        const f = fit(cover, w, h, part);
+        assert.ok(f.s > 0 && f.s < 1, `${cover} ${w}x${h} scales down`);
+        assert.ok(f.h >= need(cover, f.stack, f.w, part) || f.s === 0.1, `${cover} ${w}x${h} fits`);
+        assert.ok(Math.abs(f.w * f.s - w) < 1e-6 && Math.abs(f.h * f.s - h) < 1e-6, 'same shape as the card');
+        assert.equal(f.stack, f.w < 500);
+      }
+    }
+  }
+});
+
 test('cover_has_room_for_volume', () => {
   // 4 rows of 96 px keys (12 px gaps) on an iPad width still hold the Cover card with its volume line.
   assert.ok(need(true, false, 1024) <= 4 * 96 + 3 * 12);

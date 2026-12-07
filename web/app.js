@@ -815,11 +815,12 @@ function makePlayer(b) {
   el.setAttribute('aria-label', b.label);
   var f = faceOf(el, b);
   var p = el.pl = { id: b.id, cover: cover, seek: null, img: null };
+  var inner = span(f, 'pl-in'); // laid out at TapamoriPlayer.fit's size and scaled to the card
   if (cover) {
-    p.art = span(f, 'pl-art');
+    p.art = span(inner, 'pl-art');
     p.art.appendChild(sym(b.symbol || 'music-double-note', 'pl-ph'));
   }
-  var body = span(f, 'pl-body'), meta = span(body, 'pl-meta');
+  var body = span(inner, 'pl-body'), meta = span(body, 'pl-meta');
   p.title = span(meta, 'pl-title');
   p.artist = span(meta, 'pl-artist');
   if (cover) p.album = span(meta, 'pl-album');
@@ -1443,12 +1444,14 @@ function layout() {
   var rowH = Math.max(min, Math.min(Math.floor(colW * aspect), Math.floor((availH - gap * (rows - 1)) / rows)));
   var spanW = function (c) { return colW * c.w + gap * (c.w - 1); };
   var spanH = function (c) { return rowH * c.h + gap * (c.h - 1); };
-  // Rows grow until every player's content fits (a phone-width deck stacks it); the page scrolls if it must.
+  // A player of any size scales its content to its card (TapamoriPlayer.fit), so rows never grow for it.
   players.forEach(function (i) {
-    var c = cells[i], pw = spanW(c);
-    rowH = Math.max(rowH, Math.ceil((TapamoriPlayer.need(grid.children[i].pl.cover, pw < 500, pw, c.w < cols) - gap * (c.h - 1)) / c.h));
+    var c = cells[i], el = grid.children[i], part = c.w < cols, f = TapamoriPlayer.fit(el.pl.cover, spanW(c), spanH(c), part);
+    plShape(el, f.stack, f.w, f.h, part);
+    el.style.setProperty('--pl-w', f.w + 'px');
+    el.style.setProperty('--pl-h', f.h + 'px');
+    el.style.setProperty('--pl-s', String(f.s));
   });
-  players.forEach(function (i) { var c = cells[i], pw = spanW(c); plShape(grid.children[i], pw < 500, pw, spanH(c), c.w < cols); });
   var icon = function (w, h) { return Math.round(Math.max(22, Math.min(72, Math.min(h * 0.34, w * 0.42)))); };
   Array.prototype.forEach.call(grid.children, function (el, i) {
     var c = cells[i];

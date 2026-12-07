@@ -4,9 +4,10 @@ var TapamoriGrid = (function () {
   'use strict';
 
   // Default size and smallest sizes per kind ('key', 'volume', 'player:compact', 'player:cover'). A kind may have
-  // several smallest shapes: a size is allowed when it reaches one of them (Cover: 3x2 or 2x3). Mirrors src/layout.rs.
+  // several smallest shapes: a size is allowed when it reaches one of them. A player takes any size: its content scales
+  // to the card on the deck. Mirrors src/layout.rs.
   var DEFAULTS = { volume: [0, 1], 'player:compact': [0, 2], 'player:cover': [0, 4] }; // width 0 = full
-  var MINS = { volume: [[2, 1]], 'player:compact': [[3, 2]], 'player:cover': [[3, 2], [2, 3]] };
+  var MINS = { volume: [[2, 1]] };
   var MAX_ROW = 100;
 
   function overlaps(a, b) {
@@ -75,11 +76,11 @@ var TapamoriGrid = (function () {
   }
 
   // The Size menu: the kind's default first, then the fixed sizes allowed for it that fit the page width.
-  // A player lists its smallest shapes on this page (Cover 1x3 on one column) and larger ones instead of the key sizes.
+  // A player lists its own sizes (small to large) instead of the key sizes.
   function sizeOptions(kind, columns) {
     var b = bounds(kind, columns), out = [], seen = {};
-    var larger = { 'player:cover': [['4x2', 4, 2], ['4x4', 4, 4]], 'player:compact': [['4x2', 4, 2]] }[kind];
-    var fixed = larger ? b.least.map(function (m) { return [m.w + 'x' + m.h, m.w, m.h]; }).concat(larger) : [['1x1', 1, 1], ['2x1', 2, 1], ['1x2', 1, 2], ['2x2', 2, 2], ['4x2', 4, 2]];
+    var player = kind.indexOf('player') === 0;
+    var fixed = player ? [['1x1', 1, 1], ['2x1', 2, 1], ['2x2', 2, 2], ['3x2', 3, 2], ['2x3', 2, 3], ['4x2', 4, 2], ['4x4', 4, 4]] : [['1x1', 1, 1], ['2x1', 2, 1], ['1x2', 1, 2], ['2x2', 2, 2], ['4x2', 4, 2]];
     [['Default', b.w, b.h]].concat(fixed, [['Full width', columns, b.h]]).forEach(function (o) {
       var key = o[1] + 'x' + o[2];
       if (!allowed(kind, columns, o[1], o[2]) || o[2] > b.maxH || o[1] > columns || seen[key]) return;
@@ -97,7 +98,7 @@ var TapamoriGrid = (function () {
       for (var w = minW; w <= Math.max(dw, minW); w++) {
         if (kind && !allowed(kind, columns, w, h)) continue;
         var d = Math.abs(dw - w) + Math.abs(dh - h);
-        // a tie keeps the size it has, so a cover asked for 2x2 stays 2x3 rather than jumping to 3x2
+        // a tie keeps the size it has
         if ((d < bd || (d === bd && w === c.w && h === c.h)) && fits(cells, idx, c.row, c.col, w, h, columns)) { bd = d; best = { w: w, h: h }; }
       }
     }

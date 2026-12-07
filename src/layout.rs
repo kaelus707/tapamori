@@ -68,16 +68,11 @@ pub fn kind_default(action: &Action) -> Size {
 }
 
 /// The smallest sizes of a kind on a page of `columns`: a size is allowed when it reaches one of them. Only shapes that
-/// fit the width count; if none does, the narrowest at the page's width. Mirrors mins() in web/grid-core.js.
+/// fit the width count; if none does, the narrowest at the page's width. A player takes any size (its content scales
+/// to the card on the deck). Mirrors mins() in web/grid-core.js.
 pub fn kind_mins(action: &Action, columns: u32) -> Vec<(u32, u32)> {
     let all: &[(u32, u32)] = match action {
         Action::Volume { .. } => &[(2, 1)],
-        Action::Player {
-            layout: PlayerLayout::Compact,
-        } => &[(3, 2)],
-        Action::Player {
-            layout: PlayerLayout::Cover,
-        } => &[(3, 2), (2, 3)],
         _ => &[(1, 1)],
     };
     let fit: Vec<_> = all.iter().copied().filter(|&(w, _)| w <= columns).collect();
@@ -231,53 +226,32 @@ mod tests {
         }
     }
 
-    /// A deck of `columns` with one Cover player of `size`; parse places it, so a refused size is a parse error.
-    fn cover_on(columns: u32, size: &str) -> Result<Vec<Cell>, String> {
+    /// A deck of `columns` with one player (`layout` compact or cover) of `size`; parse places it.
+    fn player(columns: u32, layout: &str, size: &str) -> Result<Vec<Cell>, String> {
         let toml = format!(
-            "columns = {columns}\n[[button]]\nlabel = 'P'\naction = 'player'\nlayout = 'cover'\nsize = '{size}'\n"
+            "columns = {columns}\n[[button]]\nlabel = 'P'\naction = 'player'\nlayout = '{layout}'\nsize = '{size}'\n"
         );
         let deck = crate::config::parse(&toml)?;
         Ok(place(columns, &deck.pages[0].buttons).unwrap())
     }
 
-    fn cover(size: &str) -> Result<Vec<Cell>, String> {
-        cover_on(5, size)
-    }
-
     #[test]
-    fn narrow_pages_keep_the_cover_minimum_that_fits() {
-        // 2 columns: 3x2 does not fit, so only 2x3 counts; full width at 4 rows (the default) stays.
-        assert!(cover_on(2, "2x3").is_ok());
-        assert!(cover_on(2, "fullx4").is_ok());
-        for small in ["2x2", "fullx2"] {
-            let e = cover_on(2, small).unwrap_err();
-            assert!(e.contains("`size` is below the minimum of 2x3"), "{small}: {e}");
-        }
-        // 1 column: the narrowest shape at the page's width, 1x3.
-        assert!(cover_on(1, "1x3").is_ok());
-        assert!(cover_on(1, "1x2").unwrap_err().contains("minimum of 1x3"));
-    }
-
-    #[test]
-    fn compact_may_shrink_to_3x2() {
-        let toml = |size: &str| format!("columns = 5\n[[button]]\nlabel = 'P'\naction = 'player'\nsize = '{size}'\n");
-        let deck = crate::config::parse(&toml("3x2")).unwrap();
-        assert_eq!(place(5, &deck.pages[0].buttons).unwrap()[0], Cell { row: 1, col: 1, w: 3, h: 2 });
-        for small in ["2x2", "3x1"] {
-            let e = crate::config::parse(&toml(small)).unwrap_err();
-            assert!(e.contains("`size` is below the minimum of 3x2"), "{small}: {e}");
+    fn players_take_any_size() {
+        for layout in ["compact", "cover"] {
+            assert_eq!(player(5, layout, "1x1").unwrap()[0], Cell { row: 1, col: 1, w: 1, h: 1 });
+            for size in ["2x1", "1x6", "2x2", "fullx1"] {
+                assert!(player(5, layout, size).is_ok(), "{layout} {size}");
+            }
+            assert!(player(1, layout, "1x1").is_ok());
         }
     }
 
     #[test]
-    fn cover_may_shrink_to_3x2_or_2x3() {
-        assert_eq!(cover("3x2").unwrap()[0], Cell { row: 1, col: 1, w: 3, h: 2 });
-        assert_eq!(cover("2x3").unwrap()[0], Cell { row: 1, col: 1, w: 2, h: 3 });
-        assert!(cover("fullx2").is_ok());
-        assert!(cover("4x4").is_ok());
-        for small in ["2x2", "1x6", "5x1"] {
-            let e = cover(small).unwrap_err();
-            assert!(e.contains("`size` is below the minimum of 3x2 or 2x3"), "{small}: {e}");
-        }
+    fn volume_minimum_is_capped_at_the_columns() {
+        let toml = |columns: u32, size: &str| {
+            format!("columns = {columns}\n[[button]]\nlabel = 'V'\naction = 'volume'\nsize = '{size}'\n")
+        };
+        assert!(crate::config::parse(&toml(5, "1x1")).unwrap_err().contains("minimum of 2x1"));
+        assert!(crate::config::parse(&toml(1, "1x1")).is_ok());
     }
 }
