@@ -1119,7 +1119,7 @@ function guarded(pg, k, change) {
   change();
   if (!was || exactCells(pg)) return true;
   const cols = colsOf(pg), b = TapamoriGrid.bounds(kindOf(k), cols);
-  for (const size of [null, TapamoriGrid.sizeString(kindOf(k), cols, b.minW, b.minH, false)]) {
+  for (const size of [null, TapamoriGrid.sizeString(kindOf(k), cols, b.least.w, b.least.h, false)]) {
     k.size = size;
     if (exactCells(pg)) return true;
   }
@@ -1164,7 +1164,7 @@ function resizeKey(pg, i, w, h, full) {
   if (!cells) { showBar(DRAFT_MSG, "error"); return false; }
   const c = cells[i], b = TapamoriGrid.bounds(kind, cols);
   if (w === c.w && h === c.h) return true;
-  if (w < b.minW || h < b.minH || h > b.maxH || !TapamoriGrid.fits(cells, i, c.row, c.col, w, h, cols)) {
+  if (!TapamoriGrid.allowed(kind, cols, w, h) || h > b.maxH || !TapamoriGrid.fits(cells, i, c.row, c.col, w, h, cols)) {
     showBar(FIT_MSG, "error");
     return false;
   }
@@ -1941,7 +1941,7 @@ function wireDrag() {
     const c = drag.cells[drag.i];
     if (drag.resize) {
       const t = cellAt(x, y, true);
-      const b = drag.bounds, r = TapamoriGrid.fitSize(drag.cells, drag.i, t.col - c.col + 1, t.row - c.row + 1, b.minW, b.minH, b.maxH, drag.cols);
+      const b = drag.bounds, r = TapamoriGrid.fitSize(drag.cells, drag.i, t.col - c.col + 1, t.row - c.row + 1, b.minW, b.minH, b.maxH, drag.cols, kindOf(drag.key));
       if (r) {
         drag.size = r;
         placeKey(drag.el, { row: c.row, col: c.col, w: r.w, h: r.h });

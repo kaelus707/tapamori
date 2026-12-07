@@ -1439,7 +1439,8 @@ mod tests {
             "action='volume'\nsize='1x1'",
             "action='player'\nsize='3x2'",
             "action='player'\nsize='fullx1'",
-            "action='player'\nlayout='cover'\nsize='fullx3'",
+            "action='player'\nlayout='cover'\nsize='2x2'",
+            "action='player'\nlayout='cover'\nsize='fullx1'",
         ] {
             let error = parse(&format!("[[button]]\nlabel='Small'\n{fields}\n")).unwrap_err();
             assert!(error.starts_with("line 1:") && error.contains("minimum"), "{error}");

@@ -45,12 +45,16 @@ var TapamoriPlayer = (function () {
   // 48 with the times under the bar, controls 64, volume 44 (Cover has one too), and the margins between them. Roomy (pl-roomy) scales them up:
   // title + artist 68 (+20 album), progress 52 under the bar, controls 88 (the play button), volume 44 + 16, wider margins.
   var SIDE_MIN = 336, ROOMY_W = 448, ROOMY_INFO = 324; // narrowest text column for five controls in a row, normal and roomy
+  var STACK_FIVE = 284, BESIDE_MIN = 96; // a stacked card's column for five controls; the smallest cover beside it
 
   // The smallest card height that fits; w and h are the card's outer size.
   function need(cover, stack, w) {
     var pad = stack ? 24 : 32;
     if (!cover) return pad + (stack ? 48 + 8 + 48 + 4 + 64 + 4 + 44 : 64 + 8 + 44 + 4 + 44);
-    return stack ? pad + Math.round((w - pad) * 0.6) + 12 + 220 : pad + 236;
+    if (!stack) return pad + 236;
+    // A small card (a 3x2 Cover on a portrait iPad) wide enough for the cover beside the text needs only the text's height;
+    // a phone-wide card puts the cover on top at 60 % of its width.
+    return w - pad - 24 - STACK_FIVE >= BESIDE_MIN ? pad + 220 : pad + Math.round((w - pad) * 0.6) + 12 + 220;
   }
 
   // Compact: one column (title, progress, controls, volume) on a phone or when it is tall; else title and controls share a row.
@@ -64,7 +68,13 @@ var TapamoriPlayer = (function () {
       return { col: col, roomy: roomy };
     }
     var info = stack ? 220 : 236;
-    if (stack) { side = Math.min(Math.round(iw * 0.6), ih - 12 - info); top = true; }
+    if (stack) {
+      side = Math.min(Math.round(iw * 0.6), ih - 12 - info);
+      top = true;
+      // Too short for a 160 px cover on top: beside the text, if that makes it bigger.
+      var beside = Math.min(ih, iw - 24 - STACK_FIVE);
+      if (side < 160 && beside >= BESIDE_MIN && beside > side) { side = beside; top = false; }
+    }
     else if (iw > ih && ih >= ROOMY_INFO + 48 && Math.min(ih, iw - 24 - ROOMY_W) >= 160) {
       side = Math.min(ih, iw - 24 - ROOMY_W); top = false; roomy = true;
     }

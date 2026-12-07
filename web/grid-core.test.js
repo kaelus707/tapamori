@@ -48,7 +48,8 @@ test('size_menu_filters_by_minimum', () => {
   const sizes = (kind, cols) => G.sizeOptions(kind, cols).map((o) => o.label);
   assert.deepStrictEqual(sizes('key', 5), ['Default (1x1)', '2x1', '1x2', '2x2', '4x2', 'Full width']);
   assert.deepStrictEqual(sizes('volume', 5), ['Default (fullx1)', '2x1']); // a volume slider stays one row
-  assert.deepStrictEqual(sizes('player:cover', 5), ['Default (fullx4)']);
+  assert.deepStrictEqual(sizes('player:cover', 5), ['Default (fullx4)', '3x2', '2x3', '4x2', '4x4']);
+  assert.deepStrictEqual(sizes('player:cover', 3), ['Default (fullx4)', '3x2', '2x3']);
   assert.deepStrictEqual(sizes('key', 2), ['Default (1x1)', '2x1', '1x2', '2x2']);
   assert.strictEqual(G.sizeOptions('key', 5)[0].size, null);
   assert.strictEqual(G.sizeOptions('key', 5)[5].size, 'fullx1');
@@ -86,8 +87,19 @@ test('volume_height_is_fixed_at_one_like_rust', () => {
 
 test('player_minimums_match_rust', () => {
   assert.deepStrictEqual([G.bounds('player:compact', 5).minW, G.bounds('player:compact', 5).minH], [4, 2]);
-  assert.deepStrictEqual([G.bounds('player:cover', 5).minW, G.bounds('player:cover', 5).minH], [4, 4]);
-  assert.strictEqual(G.place(5, [{ kind: 'player:cover', size: 'fullx3' }]), null);
+  // Cover: at least 3x2 or 2x3, never 2x2.
+  assert.deepStrictEqual([G.bounds('player:cover', 5).minW, G.bounds('player:cover', 5).minH], [2, 2]);
+  assert.deepStrictEqual(G.bounds('player:cover', 5).least, { w: 3, h: 2 });
+  assert.ok(G.place(5, [{ kind: 'player:cover', size: '3x2' }]));
+  assert.ok(G.place(5, [{ kind: 'player:cover', size: '2x3' }]));
+  assert.ok(G.place(5, [{ kind: 'player:cover', size: 'fullx2' }]));
+  assert.strictEqual(G.place(5, [{ kind: 'player:cover', size: '2x2' }]), null);
+  assert.strictEqual(G.place(5, [{ kind: 'player:cover', size: '1x6' }]), null);
+  assert.strictEqual(G.place(5, [{ kind: 'player:cover', size: '5x1' }]), null);
+  // the resize handle never offers 2x2 for a cover (null: the drag keeps its last size); asking for 3x2 gives it
+  const b = G.bounds('player:cover', 5);
+  assert.strictEqual(G.fitSize([{ row: 1, col: 1, w: 2, h: 3 }], 0, 2, 2, b.minW, b.minH, b.maxH, 5, 'player:cover'), null);
+  assert.deepStrictEqual(G.fitSize([{ row: 1, col: 1, w: 2, h: 3 }], 0, 3, 2, b.minW, b.minH, b.maxH, 5, 'player:cover'), { w: 3, h: 2 });
 });
 
 test('full_is_written_only_when_chosen', () => {

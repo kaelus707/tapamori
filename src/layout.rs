@@ -67,16 +67,18 @@ pub fn kind_default(action: &Action) -> Size {
     }
 }
 
-pub fn kind_min(action: &Action) -> (u32, u32) {
+/// The smallest sizes of a kind: a size is allowed when it reaches one of them (widths capped at the columns).
+/// Mirrors MINS in web/grid-core.js.
+pub fn kind_mins(action: &Action) -> &'static [(u32, u32)] {
     match action {
-        Action::Volume { .. } => (2, 1),
+        Action::Volume { .. } => &[(2, 1)],
         Action::Player {
             layout: PlayerLayout::Compact,
-        } => (4, 2),
+        } => &[(4, 2)],
         Action::Player {
             layout: PlayerLayout::Cover,
-        } => (4, 4),
-        _ => (1, 1),
+        } => &[(3, 2), (2, 3)],
+        _ => &[(1, 1)],
     }
 }
 
@@ -94,11 +96,18 @@ pub fn place(columns: u32, buttons: &[Button]) -> Result<Vec<Cell>, (usize, Stri
         if !(1..=6).contains(&h) {
             return Err(err("`size` height must be 1 to 6 rows".into()));
         }
-        let (min_w, min_h) = kind_min(&button.action);
-        let min_w = min_w.min(columns);
-        if w < min_w || h < min_h {
+        let mins = kind_mins(&button.action);
+        if !mins
+            .iter()
+            .any(|&(min_w, min_h)| w >= min_w.min(columns) && h >= min_h)
+        {
+            let list: Vec<String> = mins
+                .iter()
+                .map(|&(min_w, min_h)| format!("{}x{min_h}", min_w.min(columns)))
+                .collect();
             return Err(err(format!(
-                "`size` is below the minimum of {min_w}x{min_h}"
+                "`size` is below the minimum of {}",
+                list.join(" or ")
             )));
         }
         if matches!(button.action, Action::Volume { .. }) && h != 1 {
@@ -213,6 +222,27 @@ mod tests {
                 .map(|Cell { row, col, w, h }| [row, col, w, h])
                 .collect();
             assert_eq!(cells, fixture.cells, "{}", fixture.name);
+        }
+    }
+
+    /// A deck with one Cover player of `size`; parse places it, so a refused size is a parse error.
+    fn cover(size: &str) -> Result<Vec<Cell>, String> {
+        let toml = format!(
+            "columns = 5\n[[button]]\nlabel = 'P'\naction = 'player'\nlayout = 'cover'\nsize = '{size}'\n"
+        );
+        let deck = crate::config::parse(&toml)?;
+        Ok(place(5, &deck.pages[0].buttons).unwrap())
+    }
+
+    #[test]
+    fn cover_may_shrink_to_3x2_or_2x3() {
+        assert_eq!(cover("3x2").unwrap()[0], Cell { row: 1, col: 1, w: 3, h: 2 });
+        assert_eq!(cover("2x3").unwrap()[0], Cell { row: 1, col: 1, w: 2, h: 3 });
+        assert!(cover("fullx2").is_ok());
+        assert!(cover("4x4").is_ok());
+        for small in ["2x2", "1x6", "5x1"] {
+            let e = cover(small).unwrap_err();
+            assert!(e.contains("`size` is below the minimum of 3x2 or 2x3"), "{small}: {e}");
         }
     }
 }
