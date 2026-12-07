@@ -75,10 +75,10 @@ var TapamoriGrid = (function () {
   }
 
   // The Size menu: the kind's default first, then the fixed sizes allowed for it that fit the page width.
-  // Cover lists its two smallest shapes instead of the key sizes.
+  // Cover lists its smallest shapes on this page (1x3 on one column) and two larger ones instead of the key sizes.
   function sizeOptions(kind, columns) {
     var b = bounds(kind, columns), out = [], seen = {};
-    var fixed = kind === 'player:cover' ? [['3x2', 3, 2], ['2x3', 2, 3], ['4x2', 4, 2], ['4x4', 4, 4]] : [['1x1', 1, 1], ['2x1', 2, 1], ['1x2', 1, 2], ['2x2', 2, 2], ['4x2', 4, 2]];
+    var fixed = kind === 'player:cover' ? b.least.map(function (m) { return [m.w + 'x' + m.h, m.w, m.h]; }).concat([['4x2', 4, 2], ['4x4', 4, 4]]) : [['1x1', 1, 1], ['2x1', 2, 1], ['1x2', 1, 2], ['2x2', 2, 2], ['4x2', 4, 2]];
     [['Default', b.w, b.h]].concat(fixed, [['Full width', columns, b.h]]).forEach(function (o) {
       var key = o[1] + 'x' + o[2];
       if (!allowed(kind, columns, o[1], o[2]) || o[2] > b.maxH || o[1] > columns || seen[key]) return;

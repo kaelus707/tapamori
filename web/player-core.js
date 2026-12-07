@@ -47,8 +47,8 @@ var TapamoriPlayer = (function () {
   var SIDE_MIN = 336, ROOMY_W = 448, ROOMY_INFO = 324; // narrowest text column for five controls in a row, normal and roomy
   var STACK_FIVE = 284, BESIDE_MIN = 80; // a stacked card's column for five controls; the smallest cover beside it
   // A stacked column narrower than previous, play and next in a row (46 + 4, 64 + 20, 46 + 4) puts play above the other
-  // two (pl-narrow): 46 px and a 4 px gap more.
-  var STACK_THREE = 184, NARROW_ROW = 50;
+  // two (pl-narrow), which shrink to 44 px side by side: 44 px and a 4 px gap more.
+  var STACK_THREE = 184, NARROW_ROW = 48;
 
   // The smallest card height that fits; w and h are the card's outer size.
   function need(cover, stack, w) {

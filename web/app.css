@@ -663,7 +663,8 @@ body {
 /* A Cover narrower than three controls (a 2x3 on a phone): play on its own row above previous and next; the volume
    line keeps its bar and drops the step buttons. */
 .pl-narrow .pl-ctrls { flex-wrap: wrap; }
-.pl-narrow .pl-play { order: -1; margin: 0 calc(50% - 32px) 4px; }
+.pl-narrow .pl-btn { width: 44px; height: 44px; margin: 0; } /* previous and next side by side down to 88 px */
+.pl-narrow .pl-play { order: -1; width: 64px; height: 64px; margin: 0 calc(50% - 32px) 4px; }
 .pl-narrow .pl-vol .sl-btn { display: none; }
 .pl-narrow .pl-vol .pl-bar { margin: 0; }
 

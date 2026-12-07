@@ -112,6 +112,7 @@ test('narrow_pages_keep_the_cover_minimum_that_fits', () => {
   assert.ok(G.place(1, [{ kind: 'player:cover', size: '1x3' }]));
   assert.strictEqual(G.place(1, [{ kind: 'player:cover', size: '1x2' }]), null);
   assert.deepStrictEqual(G.sizeOptions('player:cover', 2).map((o) => o.label), ['Default (fullx4)', '2x3']);
+  assert.deepStrictEqual(G.sizeOptions('player:cover', 1).map((o) => o.label), ['Default (fullx4)', '1x3']);
   const b = G.bounds('player:cover', 2);
   assert.deepStrictEqual(G.fitSize([{ row: 1, col: 1, w: 2, h: 3 }], 0, 2, 2, b.minW, b.minH, b.maxH, 2, 'player:cover'), { w: 2, h: 3 });
   // the old limits stay where the shapes fit: volume 1x1 on 1 column, Compact 3x2 on 3
