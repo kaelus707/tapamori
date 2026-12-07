@@ -76,10 +76,9 @@
     <h2 id="preview-h"></h2>
     <div class="look-row">
       <label class="field">Design <select id="theme-b">
+        <option value="default">Default</option>
         <option value="matte">Matte</option>
         <option value="neon">Neon</option>
-        <option value="ipad">iPad</option>
-        <option value="control">Control Center</option>
       </select></label>
       <label class="field">Mode <select id="mode-b">
         <option value="system">System</option>
@@ -94,6 +93,7 @@
   <section class="col form-col" aria-labelledby="form-h">
     <h2 id="form-h">Button</h2>
     <p class="empty" id="form-empty">Select a button, or click a free cell to add one there.</p>
+    <p class="empty" id="form-many" aria-live="polite" hidden></p>
     <div class="fields" id="form" hidden>
       <section class="block" aria-labelledby="blk-action">
         <h3 id="blk-action">Action</h3>
@@ -137,7 +137,6 @@
         <span id="f-symbol-h" aria-hidden="true">Symbol</span>
         <button class="btn sym-btn" id="f-symbol" type="button" aria-haspopup="dialog"><span class="sr-only">Symbol: </span><span id="f-symbol-name"></span><span class="sym-act">Choose…</span></button>
       </div>
-      <label class="field" id="f-icon-row">Icon <input id="f-icon" type="text" autocomplete="off" placeholder="Emoji or short text"></label>
       <fieldset class="field image" id="f-image-row">
         <legend>Image</legend>
         <div class="img-row"><span class="img-view" id="f-img-view"></span><span class="img-name" id="f-img-name"></span></div>
@@ -207,10 +206,9 @@
     <h2 id="deck-h">Deck</h2>
     <div class="fields set-fields">
       <label class="field">Design <select id="theme">
+        <option value="default">Default</option>
         <option value="matte">Matte</option>
         <option value="neon">Neon</option>
-        <option value="ipad">iPad</option>
-        <option value="control">Control Center</option>
       </select></label>
       <label class="field">Mode <select id="mode">
         <option value="system">System</option>
@@ -298,6 +296,7 @@
       <dl class="sc-list">
         <div><dt>Add a button</dt><dd>Click a free cell</dd></div>
         <div><dt>Move a button</dt><dd>Drag it to a cell</dd></div>
+        <div><dt>Select several</dt><dd><kbd>Ctrl</kbd>-click them, or drag across from a free cell</dd></div>
         <div><dt>Move it to another page</dt><dd>Drop it on the page in the list</dd></div>
         <div><dt>Resize a button</dt><dd>Drag its corner, or use Size</dd></div>
       </dl>

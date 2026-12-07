@@ -90,11 +90,13 @@ Pages are on the left, the buttons of the chosen page in the middle, and the for
 - **Alt+Arrow keys**: move the chosen button one cell.
 - **Alt+PageUp / Alt+PageDown**: move the chosen button to the previous or next page.
 - **Earlier / Later** (in the form): change the button's place in the file.
-- **Esc**: cancel a drag.
+- **Esc**: cancel a drag, or go back from several chosen buttons to one.
+
+To work on several buttons at once, Ctrl-click (or Shift-click) them, or press on a free cell and drag a rectangle across them; with Ctrl or Shift held, the rectangle adds to what is chosen. Drag any of the chosen buttons, or press Alt+Arrow keys, to move them all by the same number of cells. They move only if every one of them lands on a free cell of the page; otherwise nothing moves. Drop them on a page in the list to move them all there. Delete, Ctrl+C / Ctrl+V and Ctrl+D work on all of them, and each is one undo step. Pasted or duplicated buttons keep their layout in the first free spot that holds it; if the layout does not fit the page (it is wider than the page), each button takes the first free cell, as a single paste does. A plain click chooses just one button again.
 
 The browser's Back and Forward buttons move between the app's sections; unsaved changes stay.
 
-The form starts with the action, then the action's fields, then the button's look (Label, Symbol, Icon, Image, Color), then its size. Click the action button to open the action menu over the page. Type to search (for example "obs" or "lock"), move between tiles with the arrow keys, and press Enter or click to choose. Esc, the close button or a click beside the menu leaves the action as it was.
+The form starts with the action, then the action's fields, then the button's look (Label, Symbol, Image, Color), then its size. Click the action button to open the action menu over the page. Type to search (for example "obs" or "lock"), move between tiles with the arrow keys, and press Enter or click to choose. Esc, the close button or a click beside the menu leaves the action as it was.
 
 The action menu has presets for common tasks, grouped as Open, Shortcut, Media, System, OBS, Discord, Live tiles, Player, Page and Custom.
 
@@ -127,7 +129,7 @@ If the file has a mistake, the iPad shows an error bar with the line number. The
 |---|---|---|
 | `port` | TCP port the server listens on | `7878` |
 | `columns` | Default buttons per row for all pages, 1 to 12 | `5` |
-| `theme` | Design for the deck and editor. See Design. | `"matte"` |
+| `theme` | Design for the deck and editor. See Design. | `"default"` |
 | `mode` | `system`, `dark` or `light`. See Design. | `"system"` |
 
 Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button. Buttons flow left to right in file order unless they have a place of their own; see Layout.
@@ -135,7 +137,6 @@ Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button. 
 | Button field | Meaning |
 |---|---|
 | `label` | Text under the icon. Required. |
-| `icon` | An emoji or short text, shown when the button has no symbol. Optional. |
 | `symbol` | An Iconoir icon name from the editor's **Symbol** dialog. Optional. See `SYMBOLS` in [src/symbols.rs](src/symbols.rs). |
 | `image` | File name of a picture in the `images\` folder. Optional. See Images. |
 | `color` | Accent color as `#rgb` or `#rrggbb`. Optional. |
@@ -145,12 +146,12 @@ Each `[[button]]` (or `[[page.button]]`, see Pages and profiles) is one button. 
 | `size` | Width x height in cells, such as `"2x2"`, or `"full"` / `"fullx2"` for the whole width. Optional. See Layout. |
 | `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Only the actions marked in the Actions table take it. |
 
-The button shows a loaded `image` first. While the image loads or if it is missing, the button shows `symbol` if set, then falls back to `icon`. Use `symbol = "<name>"` on a button (`[[button]]` or `[[page.button]]`). Macro steps have their own fields, listed below.
+The button shows a loaded `image` first. While the image loads or if it is missing, the button shows `symbol` if set. Use `symbol = "<name>"` on a button (`[[button]]` or `[[page.button]]`). Macro steps have their own fields, listed below.
 
 ```toml
 port = 7878
 columns = 5
-theme = "ipad"
+theme = "neon"
 
 [[button]]
 label = "Task Manager"
@@ -210,9 +211,11 @@ Here the cells 2 and 3 of the first two rows stay empty.
 
 ## Design
 
-Choose **Matte** (the default), **Neon**, **iPad** or **Control Center** under **Design**, in the app's Settings or above the buttons in Buttons. The app previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
+Choose **Default**, **Matte** or **Neon** under **Design**, in the app's Settings or above the buttons in Buttons. The app previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
 
-You can also add `theme = "ipad"` at the top level of `tapamori.toml`, before any `[[page]]` or `[[button]]` tables. The accepted values are `matte`, `neon`, `ipad` and `control`. If you leave out `theme`, Tapamori uses Matte. The editor omits `theme` when it writes a Matte configuration.
+Default is the iPadOS look: opaque keys, each with its symbol in the button's own color. Matte is a bank of matte hardware keys that light from their edge, Neon dark blue glass with a lit edge.
+
+You can also add `theme = "neon"` at the top level of `tapamori.toml`, before any `[[page]]` or `[[button]]` tables. The accepted values are `default`, `matte` and `neon`. If you leave out `theme`, Tapamori uses Default. The editor omits `theme` when it writes a Default configuration. The older values `ipad` and `control` (before 0.21) still load as Default.
 
 Each design has a dark and a light look. Choose it in the app's Settings, under **Mode**:
 
@@ -233,7 +236,7 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `volume_up`, `volume_down` | Media keys. They show the current volume. | | yes, on by default |
 | `mute`, `play_pause` | Media keys. `mute` is red while the PC is muted and green while its sound is on. `play_pause` lights up while playing and then reads Pause with the pause symbol, else Play. | | yes |
 | `next`, `previous` | Media keys. | | yes |
-| `volume` | A slider (full width by default) that sets the system volume directly, with a quieter and a louder button at its ends (5 % per tap, repeating while held) and the percentage above the knob. Its `label` is read by screen readers; `icon`, `symbol` and `image` are not shown. | | no |
+| `volume` | A slider (full width by default) that sets the system volume directly, with a quieter and a louder button at its ends (5 % per tap, repeating while held) and the percentage above the knob. Its `label` is read by screen readers; `symbol` and `image` are not shown. | | no |
 | `lock` | Lock the PC. | | yes |
 | `page` | Switch to another page. | `target` (page name, required) | no |
 | `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
@@ -305,7 +308,7 @@ text = "We are live!\n"
 **`multi`**
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
-- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock`, the OBS actions, the Discord actions and `mic_mute`. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `icon`, `symbol`, `image` or `color`. A `volume_up` step fires once.
+- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock`, the OBS actions, the Discord actions and `mic_mute`. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `symbol`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
@@ -501,7 +504,7 @@ layout = "cover"
 ```
 
 - `layout` is `compact` or `cover`. Leave it out for Compact; the editor does not write `layout = "compact"`.
-- `label` is the player's accessible name, and `color` tints its bars and play button (Control Center keeps them white, like its volume slider). `icon`, `image`, `repeat` and `steps` are not allowed on a player.
+- `label` is the player's accessible name, and `color` tints its bars and play button. `image`, `repeat` and `steps` are not allowed on a player.
 - The volume bar sets the volume of the playing app in the Windows volume mixer, for example Spotify's, not the Windows volume. The `volume` slider still sets the Windows volume. The quieter and louder buttons at its ends step it by 5 % per tap and repeat while held, and the percentage rides above the knob. While the app plays no audio Windows can find, the bar and its buttons are dimmed. A drag stays with the app it started on: if another app takes over the player meanwhile, the drag stops and that app's volume stays as it was.
 - Likes, the queue, lyrics, devices and playlists are not available: Windows does not provide them.
 - If several apps have a media session, the player uses a playing Spotify first, then any playing app (Windows' current one first), then a paused Spotify, then Windows' current session. `now_playing` uses the same choice.

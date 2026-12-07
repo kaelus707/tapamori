@@ -213,7 +213,6 @@ fn check_link(link: &str) -> Result<(), &'static str> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Button {
     pub label: String,
-    pub icon: String,
     pub symbol: Option<String>,
     pub image: Option<String>,
     pub color: Option<String>,
@@ -254,20 +253,19 @@ impl fmt::Debug for ObsConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
+    /// The iPad look with plain icons in the button's color; 0.21 merged ipad and control into it.
     #[default]
+    Default,
     Matte,
     Neon,
-    Ipad,
-    Control,
 }
 
 impl Theme {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Default => "default",
             Self::Matte => "matte",
             Self::Neon => "neon",
-            Self::Ipad => "ipad",
-            Self::Control => "control",
         }
     }
 }
@@ -477,8 +475,6 @@ pub struct EditPage {
 #[serde(deny_unknown_fields)]
 pub struct EditButton {
     pub label: String,
-    #[serde(default)]
-    pub icon: Option<String>,
     /// An empty name from the editor means none.
     #[serde(default, deserialize_with = "none_if_empty")]
     pub symbol: Option<String>,
@@ -605,7 +601,9 @@ struct RawPage {
 #[serde(deny_unknown_fields)]
 struct RawButton {
     label: Option<String>,
-    icon: Option<String>,
+    /// Removed in 0.21 (symbols and images replaced it): still accepted in any form, ignored and dropped on save.
+    #[allow(dead_code)]
+    icon: RawField,
     symbol: Option<Spanned<String>>,
     image: Option<Spanned<String>>,
     color: Option<Spanned<String>>,
@@ -742,14 +740,14 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     deck.port = raw.port.unwrap_or(deck.port);
     if let Some(theme) = &raw.theme {
         deck.theme = match theme.get_ref().as_str() {
+            // ipad and control (before 0.21) became default.
+            "default" | "ipad" | "control" => Theme::Default,
             "matte" => Theme::Matte,
             "neon" => Theme::Neon,
-            "ipad" => Theme::Ipad,
-            "control" => Theme::Control,
             _ => {
                 return Err(err(
                     theme.span(),
-                    "`theme` must be one of matte, neon, ipad, control".into(),
+                    "`theme` must be one of default, matte, neon".into(),
                 ));
             }
         };
@@ -784,7 +782,7 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     let mut edit = EditConfig {
         port: deck.port,
         columns,
-        theme: raw.theme.map(Spanned::into_inner),
+        theme: Some(deck.theme.as_str().to_owned()).filter(|t| *t != Theme::Default.as_str()),
         mode: raw.mode.map(Spanned::into_inner),
         pages: Vec::new(),
         obs: edit_obs,
@@ -1013,9 +1011,6 @@ fn parse_action(
         }
         "now_playing" => Action::NowPlaying,
         "player" => {
-            if b.icon.is_some() {
-                return Err(err(span, "`player` does not take `icon`".into()));
-            }
             if b.image.is_some() {
                 return Err(err(span, "`player` does not take `image`".into()));
             }
@@ -1062,7 +1057,6 @@ fn parse_step(
     let err = |message: String| line_error(src, span.clone(), format!("{prefix}{message}"));
     let forbidden = [
         ("label", s.label.is_some()),
-        ("icon", s.icon.is_some()),
         ("symbol", s.symbol.is_some()),
         ("image", s.image.is_some()),
         ("color", s.color.is_some()),
@@ -1254,7 +1248,6 @@ fn parse_button(
         .transpose()?;
     let edit = EditButton {
         label,
-        icon: b.icon,
         symbol: b.symbol.map(Spanned::into_inner),
         image: b.image.map(Spanned::into_inner),
         color: b.color.map(Spanned::into_inner),
@@ -1274,7 +1267,6 @@ fn parse_button(
     };
     let button = Button {
         label: edit.label.clone(),
-        icon: edit.icon.clone().unwrap_or_default(),
         symbol: edit.symbol.clone(),
         image: edit.image.clone(),
         color: edit.color.clone(),
@@ -1325,7 +1317,7 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
     let out = TomlOut {
         port: c.port,
         columns: c.columns,
-        theme: c.theme.as_deref().filter(|theme| *theme != Theme::Matte.as_str()),
+        theme: c.theme.as_deref().filter(|theme| *theme != Theme::Default.as_str()),
         mode: c.mode.as_deref().filter(|mode| *mode != Mode::System.as_str()),
         obs: c.obs.as_ref().map(|o| TomlObs {
             url: o.url.as_deref(),
@@ -1501,9 +1493,9 @@ mod tests {
         }
     }
 
-    #[test] fn theme_defaults_to_matte() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().theme, Theme::Matte); }
-    #[test] fn theme_parses_all_four() { for t in ["matte","neon","ipad","control"] { assert_eq!(parse(&format!("theme = '{t}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().theme.as_str(), t); } }
-    #[test] fn theme_unknown_has_line() { let e = parse("columns = 4\ntheme = 'pink'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `theme` must be one of matte, neon, ipad, control"); }
+    #[test] fn theme_defaults_to_default() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().theme, Theme::Default); }
+    #[test] fn theme_parses_all_and_maps_the_old_apple_designs() { for (t, want) in [("default","default"),("matte","matte"),("neon","neon"),("ipad","default"),("control","default")] { assert_eq!(parse(&format!("theme = '{t}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().theme.as_str(), want); } }
+    #[test] fn theme_unknown_has_line() { let e = parse("columns = 4\ntheme = 'pink'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `theme` must be one of default, matte, neon"); }
     #[test] fn mode_defaults_to_system() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().mode, Mode::System); }
     #[test] fn mode_parses_all_three() { for m in ["system","dark","light"] { assert_eq!(parse(&format!("mode = '{m}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().mode.as_str(), m); } }
     #[test] fn mode_unknown_has_line() { let e = parse("columns = 4\nmode = 'dim'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `mode` must be one of system, dark, light"); }
@@ -1541,11 +1533,19 @@ mod tests {
         assert_eq!(b.symbol, None);
     }
     #[test] fn symbol_not_allowed_on_steps() { assert!(parse("[[button]]\nlabel='m'\naction='multi'\n[[button.steps]]\naction='lock'\nsymbol='folder'\n").is_err()); }
-    #[test] fn to_toml_writes_theme_only_when_not_matte() {
+    #[test] fn to_toml_writes_theme_only_when_not_default() {
         let mut c = parse_edit("[[button]]\nlabel='x'\naction='lock'\n").unwrap();
         assert!(!to_toml(&c).unwrap().contains("theme"));
-        c.theme = Some("matte".into()); assert!(!to_toml(&c).unwrap().contains("theme"));
-        c.theme = Some("ipad".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("theme = \"ipad\"")); assert_eq!(parse(&t).unwrap().theme, Theme::Ipad);
+        c.theme = Some("default".into()); assert!(!to_toml(&c).unwrap().contains("theme"));
+        c.theme = Some("matte".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("theme = \"matte\"")); assert_eq!(parse(&t).unwrap().theme, Theme::Matte);
+    }
+    #[test] fn edit_drops_the_old_apple_theme_names() {
+        for t in ["ipad", "control", "default"] {
+            let c = parse_edit(&format!("theme = '{t}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap();
+            assert_eq!(c.theme, None, "{t}");
+            assert!(!to_toml(&c).unwrap().contains("theme"));
+        }
+        assert_eq!(parse_edit("theme = 'neon'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap().theme.as_deref(), Some("neon"));
     }
     #[test] fn edit_round_trip_keeps_symbol() { let c = parse_edit("[[button]]\nlabel='x'\nsymbol='cpu'\naction='stat'\nstat='cpu'\n").unwrap(); assert_eq!(c.pages[0].buttons[0].symbol.as_deref(), Some("cpu")); assert!(to_toml(&c).unwrap().contains("symbol = \"cpu\"")); }
 
@@ -1589,7 +1589,6 @@ mod tests {
     #[test]
     fn player_rejects_fields() {
         for (field, message) in [
-            ("icon=''", "`player` does not take `icon`"),
             ("image='cover.png'", "`player` does not take `image`"),
             ("repeat=true", "`player` does not take `repeat`"),
             ("repeat=false", "`player` does not take `repeat`"),
@@ -1690,7 +1689,8 @@ action = "stat"
 stat = "cpu"
 "##,
         );
-        assert_eq!(to_toml(&parse_edit(src).unwrap()).unwrap(), src);
+        // Byte-equal apart from `icon`, which 0.21 ignores and drops on save.
+        assert_eq!(to_toml(&parse_edit(src).unwrap()).unwrap(), src.replace("icon = \"🧮\"\n", ""));
     }
 
     #[test]
@@ -2253,9 +2253,8 @@ password = 'o-pw'
         );
         assert_eq!(main.buttons.last().unwrap().symbol.as_deref(), Some("music-note"));
         assert_eq!(media.buttons[6].symbol.as_deref(), Some("home-simple"));
-        // Line symbols from one set, no emoji: every example key shows a symbol and no icon text.
+        // Line symbols from one set: every example key shows a known symbol.
         for b in d.buttons() {
-            assert!(b.icon.is_empty(), "{} has icon {:?}", b.label, b.icon);
             assert!(b.symbol.as_deref().is_some_and(crate::symbols::is_symbol), "{} has no known symbol", b.label);
         }
     }
@@ -3087,7 +3086,7 @@ action='now_playing'
 
     #[test]
     fn step_field_rules() {
-        for f in ["repeat=true", "label='x'", "icon='x'", "image='a.png'", "color='#fff'", "steps=[]"] {
+        for f in ["repeat=true", "label='x'", "image='a.png'", "color='#fff'", "steps=[]"] {
             let e = steps_deck(&format!("{{action='mute',{f}}}")).unwrap_err();
             let name = f.split('=').next().unwrap();
             assert!(e.ends_with(&format!("step 1: steps do not take `{name}`")), "{e}");

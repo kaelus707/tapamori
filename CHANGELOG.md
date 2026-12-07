@@ -11,6 +11,22 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 - Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
+## [0.21.0] - 2026-12-07
+
+Release candidate: v0.21.0-rc.1.
+
+### Added
+
+- Edit several buttons at once in the editor's Buttons grid: Ctrl-click (or Shift-click) buttons, or drag a rectangle from a free cell, to select them. Drag one of them or press Alt+Arrow keys to move them all by the same offset (only when every button has a free cell to land in), drop them on a page in the list to move them there, and use Delete, Ctrl+C / Ctrl+V and Ctrl+D on all of them. Pasted and duplicated buttons keep their layout. Each of these is one undo step.
+
+### Changed
+
+- The iPad and Control Center designs are one design, **Default**: the iPad look, with each symbol drawn in the button's own color instead of on a colored square. It is the new default, so a `tapamori.toml` without `theme` (Matte until now) shows Default; add `theme = "matte"` to keep Matte. `theme = "ipad"` and `theme = "control"` still load, as Default. Matte and Neon stay. In light mode a color too pale for the white key is darkened just enough to stay readable, keeping its hue.
+
+### Removed
+
+- The button field `icon` (an emoji or short text) and its **Icon** field in the editor: symbols and images replaced it. An `icon` in `tapamori.toml` is still accepted but ignored, and saving in the editor drops it.
+
 ## [0.20.0] - 2026-12-07
 
 Final release: v0.20.0, the state of release candidate v0.20.0-rc.1 after the user's test on a real PC and iPad.

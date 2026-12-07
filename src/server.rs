@@ -221,7 +221,7 @@ fn replace_deck(st: &AppState, deck: &mut Deck, new: Deck) {
     }
 }
 
-/// Colour family of a button's action (the `ipad` theme tints by it); no `_` arm, so a new action must pick one.
+/// Colour family of a button's action (data-cat on the key); no `_` arm, so a new action must pick one.
 fn category(a: &Action) -> &'static str {
     match a {
         Action::PlayPause
@@ -312,7 +312,8 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::MicMute => Some("mic_mute"),
                         _ => b.action.obs_kind(),
                     };
-                    let mut button = json!({ "id": id, "label": b.label, "icon": b.icon, "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
+                    // "icon": "" only for decks still open from before 0.21, whose check requires a string icon.
+                    let mut button = json!({ "id": id, "label": b.label, "icon": "", "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
                     button["row"] = json!(cell.row);
                     button["col"] = json!(cell.col);
                     button["w"] = json!(cell.w);
@@ -2973,11 +2974,12 @@ mod tests {
         let t = pair(&f).await;
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["theme"], "ipad");
+        assert_eq!(v["theme"], "default"); // ipad (before 0.21) is default now
         let b = &v["pages"][0]["buttons"];
         let cats: Vec<_> = (0..6).map(|i| b[i]["cat"].as_str().unwrap().to_owned()).collect();
         assert_eq!(cats, ["media", "app", "key", "system", "tile", "plugin"]);
         assert_eq!(b[0]["symbol"], "folder");
+        assert_eq!(b[0]["icon"], ""); // a deck still open from 0.20 requires a string icon
         assert!(b[1]["symbol"].is_null());
     }
 
@@ -3072,9 +3074,6 @@ mod tests {
             let button = &mut config["pages"][0]["buttons"][0];
             button["action"] = json!(action);
             button["layout"] = json!(layout);
-            if action == "player" {
-                button["icon"] = Value::Null;
-            }
             let (status, response) = put_config(&f, &v["rev"], &config).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
             assert_eq!(response["error"], message);

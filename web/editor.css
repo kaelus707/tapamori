@@ -1,8 +1,9 @@
 /*
   Tapamori editor
 
-  Same world as the iPad deck (see app.css), in the same four designs: the
-  config's `theme` sets data-theme on <html> (none is matte), and changing
+  Same world as the iPad deck (see app.css), in the same three designs: the
+  config's `theme` sets data-theme on <html> (none is matte here; the PC always
+  sends one, default unless the config says otherwise), and changing
   it in Settings previews it here at once, before saving. Each design is
   a token block below plus a few rules of its own (marked "Design: …"), and
   has a light mode ("Light mode" below) that `mode` picks the same way.
@@ -20,10 +21,9 @@
   neon    the side columns become glass panels over the night-blue field;
           buttons are dark glass, the chosen key and the Save button get a
           crisp accent edge, no glow.
-  ipad    iPad Settings: black field, fields in grouped #1c1c1e lists,
-          green switches, capsule buttons, a blue Save capsule.
-  control a glass sheet over the still graphite field; the
-          chosen key turns white, Save is a white capsule.
+  default iPad Settings: black field, fields in grouped #1c1c1e lists,
+          green switches, capsule buttons, a blue Save capsule; icons in
+          the button's own color.
 */
 
 /* Design: matte (also the default without data-theme) */
@@ -43,7 +43,7 @@
   --panel-r: 0px;
   --col-line: var(--line);       /* hairline between the columns */
   --layout-pad: 0px;
-  --group: transparent;          /* grouped field lists (ipad) */
+  --group: transparent;          /* grouped field lists (default) */
   --group-pad: 0px;
   --sheet: var(--bg);            /* dialogs */
   --ask: var(--face);
@@ -128,8 +128,8 @@
   --radius: 16px;
 }
 
-/* Design: ipad (Apple, opaque): iPad Settings. Values as in app.css. */
-:root[data-theme="ipad"] {
+/* Design: default (Apple, opaque): iPad Settings. Values as in app.css. */
+:root[data-theme="default"] {
   --bg: #000;
   --face: #1c1c1e;
   --face-sel: #2c2c2e;
@@ -167,60 +167,7 @@
   --err: #ff453a;
   --err-text: #ff6961;
   --radius: 22px;
-  --cat-media: #ff453a;
-  --cat-app: #0a84ff;
-  --cat-key: #ff9f0a;
-  --cat-system: #48484a;
-  --cat-tile: #30d158;
-  --cat-plugin: #bf5af2;
   --ink-dark: rgba(0, 0, 0, .85);
-}
-
-/* Design: control (Apple Control Center, glass). Values as in app.css. */
-:root[data-theme="control"] {
-  --bg: #0d0d10;
-  --ground: radial-gradient(ellipse at top, #26262b, #0d0d10 70%);
-  --face: rgba(255, 255, 255, .12);
-  --face-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
-  --face-sel: rgba(255, 255, 255, .92);
-  --sel-ink: #111;
-  --raise: rgba(255, 255, 255, .16);
-  --well: rgba(255, 255, 255, .06);
-  --panel: rgba(22, 22, 26, .72);  /* dark enough that red text keeps 4.5:1 on the glass */
-  --panel-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .2);
-  --panel-r: 26px;
-  --col-line: transparent;
-  --layout-pad: 12px;
-  --sheet: #242428;
-  --ask: #242428;
-  --scrim: rgba(13, 13, 16, .8);
-  --line: rgba(255, 255, 255, .22);
-  --line-hover: rgba(255, 255, 255, .65);
-  --text: #fff;
-  --muted: rgba(255, 255, 255, .75); /* 4.5:1 on the glass */
-  --label: rgba(255, 255, 255, .85);
-  --placeholder: rgba(255, 255, 255, .6);
-  --accent-default: #fff;
-  --btn-bg: rgba(255, 255, 255, .12);
-  --btn-line: transparent;
-  --btn-r: 999px;
-  --primary-bg: rgba(255, 255, 255, .92);
-  --primary-ink: #111;
-  --primary-line: transparent;
-  --primary-hover: #fff;
-  --cur-bg: rgba(255, 255, 255, .92);
-  --cur-ink: #111;
-  --cur-line: transparent;
-  --field: rgba(255, 255, 255, .1);
-  --field-line: rgba(255, 255, 255, .45); /* 3:1 on the glass panel and on the field fill */
-  --field-r: 12px;
-  --edge-rest: 0;
-  --edge-hover: .5;
-  --sel-w: 0px;
-  --wash-sel: 0;
-  --err: #ff8f8f;
-  --err-text: #ff8f8f;
-  --radius: 26px;
 }
 
 * { box-sizing: border-box; }
@@ -493,7 +440,6 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .icon.sym { flex: none; width: clamp(20px, 30cqi, 40px); height: clamp(20px, 30cqi, 40px); }
 .icon-img { display: block; flex: none; width: clamp(22px, 34cqi, 48px); height: clamp(22px, 34cqi, 48px); object-fit: contain; }
 .key.slider .icon-img, .key.slider .icon.sym { width: 28px; height: 28px; }
-.icon.is-text { font-size: clamp(13px, 20cqi, 28px); letter-spacing: -.01em; }
 .label {
   max-width: 100%;
   margin-top: 4px;
@@ -568,10 +514,6 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   .pl-compact .pl-ctrls { order: 2; margin-top: 8px; }
   .pl-compact .pl-play { margin: 0 8px; }
 }
-/* Control Center: the chosen key turns white, where its white accent would vanish. */
-:root[data-theme="control"] .key.player.is-sel .pl-prog > .pl-fill { background: currentColor; }
-:root[data-theme="control"] .key.player.is-sel .pl-play { box-shadow: inset 0 0 0 1.5px currentColor; }
-
 /* Image in the form */
 .img-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; min-width: 0; }
 .img-view {
@@ -639,6 +581,9 @@ kbd {
   pointer-events: none;
 }
 body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
+/* The selection rectangle drawn from a free cell; the keys it touches are chosen on release. */
+.band { position: fixed; z-index: 29; border: 1.5px solid var(--accent-default); border-radius: 4px; background: var(--accent-wash); pointer-events: none; }
+body.is-banding, body.is-banding * { cursor: crosshair !important; user-select: none; }
 /* A page being dragged fades; a line shows the gap it will land in. */
 .page-list li { position: relative; }
 .page-list button.is-lifted { opacity: .35; }
@@ -748,7 +693,7 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 .glyph > svg { flex: none; width: 28px; height: 28px; margin-bottom: 6px; }
 .glyph > span { max-width: 100%; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .glyph.none > i { width: 24px; height: 24px; margin: 2px 2px 8px; border: 1.5px dashed var(--muted); border-radius: 7px; } /* an empty slot, not a glyph */
-/* The current symbol is lit like the chosen key (white in control). */
+/* The current symbol is lit like the chosen key. */
 .glyph[aria-current] { border-color: var(--lit, var(--accent-default)); background: var(--face-sel); box-shadow: inset 0 0 0 1px var(--lit, var(--accent-default)); color: var(--sel-ink); }
 .glyph[aria-current] > span { color: var(--sel-ink); }
 .glyph:focus-visible { box-shadow: var(--face-shadow), var(--ring); }
@@ -791,8 +736,8 @@ dialog[open] { animation: sheet-in var(--dur) ease-out; }
 .block + .block { padding-top: 14px; border-top: 1px solid var(--line); }
 .block > h3 { margin: 0; color: var(--text); font-size: 13px; font-weight: 600; }
 
-/* Sections other than Buttons: one column of groups. A group is a glass panel in neon and control, a grouped
-   list in ipad, and in matte only a hairline above it: never a card inside a card. */
+/* Sections other than Buttons: one column of groups. A group is a glass panel in neon, a grouped
+   list in default, and in matte only a hairline above it: never a card inside a card. */
 .page { padding: 24px 28px 32px; }
 .page > * { max-width: 760px; }
 .grp { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px; border-radius: var(--panel-r); background: var(--panel); box-shadow: var(--panel-shadow); }
@@ -896,48 +841,23 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 :root[data-theme="neon"] .page-list button, :root[data-theme="neon"] .nav a { border-radius: 999px; }
 :root[data-theme="neon"] .page-list button[aria-current]::before, :root[data-theme="neon"] .nav a[aria-current]::before { border-color: var(--accent-default); }
 
-/* Design: ipad, own rules. Settings-style groups; each key's icon on a square in its category color
-   or the button's own, the glyph white or near-black, whichever reads better (editor.js sets ink-dark). */
-:root[data-theme="ipad"] .col > .fields, :root[data-theme="ipad"] .int .fields {
+/* Design: default, own rules. Settings-style groups; each key's icon in the button's own color, or the text color
+   where that nearly vanishes on the key (editor.js ownInk), as on the deck. */
+:root[data-theme="default"] .key > .icon:not(.icon-img) { color: var(--own, var(--text)); }
+:root[data-theme="default"] .key.own-dim > .icon:not(.icon-img) { color: var(--text); }
+:root[data-theme="default"] .col > .fields, :root[data-theme="default"] .int .fields {
   padding: var(--group-pad);
   border-radius: 12px;
   background: var(--group);
 }
-:root[data-theme="ipad"] .pages-col .fields { margin-top: 20px; border-top: 0; }
-:root[data-theme="ipad"] .grp { background: var(--group); border-radius: 12px; }
-:root[data-theme="ipad"] .grp + .grp { margin-top: 20px; border-top: 0; }
-:root[data-theme="ipad"] .step { border-color: transparent; }
-:root[data-theme="ipad"] .key[data-cat="media"] { --cat: var(--cat-media); --glyph-text: var(--ink-dark); }
-:root[data-theme="ipad"] .key[data-cat="app"] { --cat: var(--cat-app); --glyph-text: var(--ink-dark); }
-:root[data-theme="ipad"] .key[data-cat="key"] { --cat: var(--cat-key); --glyph: var(--ink-dark); }
-:root[data-theme="ipad"] .key[data-cat="system"] { --cat: var(--cat-system); }
-:root[data-theme="ipad"] .key[data-cat="tile"] { --cat: var(--cat-tile); --glyph: var(--ink-dark); }
-:root[data-theme="ipad"] .key[data-cat="plugin"] { --cat: var(--cat-plugin); --glyph-text: var(--ink-dark); }
-:root[data-theme="ipad"] .key.ink-light { --glyph: #fff; --glyph-text: #fff; }
-:root[data-theme="ipad"] .key.ink-dark { --glyph: var(--ink-dark); --glyph-text: var(--ink-dark); }
-:root[data-theme="ipad"] .key:not(.slider) > .icon:not(.icon-img) {
-  --sq: clamp(30px, 38cqi, 52px);
-  flex: none;
-  min-width: var(--sq);
-  height: var(--sq);
-  padding: 0 calc(var(--sq) * .14);
-  border-radius: calc(var(--sq) * .26);
-  background: var(--own-square, var(--own, var(--cat, var(--cat-system))));
-  color: var(--glyph, #fff);
-  font-size: calc(var(--sq) * .58);
-  line-height: var(--sq);
-  text-align: center;
-}
-:root[data-theme="ipad"] .key:not(.slider) > .icon.is-text { font-size: calc(var(--sq) * .4); color: var(--glyph-text, var(--glyph, #fff)); } /* small text needs 4.5:1: dark on red, blue, purple too (as app.css) */
-:root[data-theme="ipad"] .key:not(.slider) > .icon.sym { width: var(--sq); padding: calc(var(--sq) * .2); }
-/* Design: control, own rules. The button's color shows on its icon; chosen, the key turns white. */
-:root[data-theme="control"] .key > .icon:not(.icon-img) { color: var(--own, var(--text)); }
-:root[data-theme="control"] .key.own-dim > .icon:not(.icon-img) { color: var(--text); } /* unless it nearly vanishes on the glass (ownInk) */
-:root[data-theme="control"] .key.is-sel > .icon:not(.icon-img) { color: var(--sel-ink); }
+:root[data-theme="default"] .pages-col .fields { margin-top: 20px; border-top: 0; }
+:root[data-theme="default"] .grp { background: var(--group); border-radius: 12px; }
+:root[data-theme="default"] .grp + .grp { margin-top: 20px; border-top: 0; }
+:root[data-theme="default"] .step { border-color: transparent; }
 
-/* Design: ipad and control share Apple's green switch for every checkbox. Off grey and on green are a step darker
+/* Design: default, Apple's green switch for every checkbox. Off grey and on green are a step darker
    than Apple's so the track keeps 3:1 on every group, panel and sheet, and the white knob 3:1 on the track, in both modes. */
-:root[data-theme="ipad"] .check input[type="checkbox"], :root[data-theme="control"] .check input[type="checkbox"] {
+:root[data-theme="default"] .check input[type="checkbox"] {
   -webkit-appearance: none;
   appearance: none;
   width: 51px;
@@ -948,7 +868,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   cursor: pointer;
   transition: background-color var(--dur) ease-out, background-position var(--dur) ease-out;
 }
-:root[data-theme="ipad"] .check input[type="checkbox"]:checked, :root[data-theme="control"] .check input[type="checkbox"]:checked { background-color: #248a3d; background-position: 20px 0, 0 0; }
+:root[data-theme="default"] .check input[type="checkbox"]:checked { background-color: #248a3d; background-position: 20px 0, 0 0; }
 
 /* Light mode. Written once for data-mode="light"; the @media copy after it (the same rules for System
    mode, data-mode absent, when Windows is light) must stay equal: consistency.test.js checks it. Values as in
@@ -1008,7 +928,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --err-text: #b01e26;
   --offline: #965a00;
 }
-:root[data-mode="light"][data-theme="ipad"] {
+:root[data-mode="light"][data-theme="default"] {
   --bg: #f2f2f7;
   --face: #fff;
   --face-sel: #fff;
@@ -1035,54 +955,22 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --err-text: #d70015;
   --offline: #b25000;
 }
-:root[data-mode="light"][data-theme="control"] {
-  --bg: #eef0f5;
-  --ground: radial-gradient(ellipse at top, #fafafc, #e6e7ec 70%);
-  --face: rgba(255, 255, 255, .5);
-  --face-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1);
-  --face-sel: rgba(28, 28, 30, .88);
-  --sel-ink: #fff;
-  --raise: rgba(0, 0, 0, .06);
-  --well: rgba(255, 255, 255, .4);
-  --panel: rgba(255, 255, 255, .55);
-  --panel-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
-  --sheet: #f4f4f6;
-  --ask: #f4f4f6;
-  --scrim: rgba(238, 240, 245, .8);
-  --line: rgba(0, 0, 0, .14);
-  --line-hover: rgba(0, 0, 0, .5);
-  --text: #111;
-  --muted: rgba(0, 0, 0, .66);
-  --label: rgba(0, 0, 0, .78);
-  --placeholder: rgba(0, 0, 0, .6);
-  --accent-default: #111;
-  --btn-bg: rgba(0, 0, 0, .06);
-  --primary-bg: rgba(17, 17, 17, .88);
-  --primary-ink: #fff;
-  --primary-hover: #000;
-  --cur-bg: rgba(17, 17, 17, .88);
-  --cur-ink: #fff;
-  --field: rgba(255, 255, 255, .6);
-  --field-line: rgba(0, 0, 0, .45); /* 3:1 on the glass panel and on the field fill */
-  --edge-rest: 0;
-  --ok: #0f7a3a;
-  --err: #c4161c;
-  --err-text: #a8121a;          /* 4.5:1 on a glass button over the glass panel */
-  --offline: #9a5800;
-}
+:root[data-mode="light"][data-theme="default"] .key > .icon:not(.icon-img),
+:root[data-mode="light"][data-theme="default"] .key.own-dim > .icon:not(.icon-img) { color: var(--own-light, var(--own, var(--text))); }
+
 :root[data-mode="light"] .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
-:root[data-mode="light"][data-theme="control"] .key.own-dim-light:not(.is-sel) > .icon:not(.icon-img) { color: var(--text); }
+
 @media (prefers-contrast: more) {
   :root[data-mode="light"], :root[data-mode="light"][data-theme] { --muted: var(--text); --label: var(--text); }
   :root[data-mode="light"] { --line: #868c94; --field-line: #5c626a; }
   :root[data-mode="light"][data-theme="neon"] { --line: #7d90a4; --field-line: #4f6276; --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .5); }
-  :root[data-mode="light"][data-theme="ipad"] { --line: #8e8e93; --field-line: #6c6c70; }
-  :root[data-mode="light"][data-theme="control"] { --line: rgba(0, 0, 0, .45); --field-line: rgba(0, 0, 0, .6); --face-shadow: inset 0 0 0 1px rgba(0, 0, 0, .5); }
+  :root[data-mode="light"][data-theme="default"] { --line: #8e8e93; --field-line: #6c6c70; }
+
 }
 @media (prefers-reduced-transparency: reduce) {
   :root[data-mode="light"][data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #e2e7ec 0%, #fcfdfe 60%); --panel: #f6f9fc; --field: #fff; }
-  :root[data-mode="light"][data-theme="ipad"] { --btn-bg: #e5e5ea; }
-  :root[data-mode="light"][data-theme="control"] { --face: #f6f5fa; --btn-bg: #e6e5ec; --panel: #f6f5fa; --field: #fff; --ground: #e9eaf0; }
+  :root[data-mode="light"][data-theme="default"] { --btn-bg: #e5e5ea; }
+
 }
 /* light rules end */
 @media (prefers-color-scheme: light) {
@@ -1140,7 +1028,7 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --err-text: #b01e26;
   --offline: #965a00;
 }
-:root:not([data-mode="dark"])[data-theme="ipad"] {
+:root:not([data-mode="dark"])[data-theme="default"] {
   --bg: #f2f2f7;
   --face: #fff;
   --face-sel: #fff;
@@ -1167,54 +1055,22 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --err-text: #d70015;
   --offline: #b25000;
 }
-:root:not([data-mode="dark"])[data-theme="control"] {
-  --bg: #eef0f5;
-  --ground: radial-gradient(ellipse at top, #fafafc, #e6e7ec 70%);
-  --face: rgba(255, 255, 255, .5);
-  --face-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .1);
-  --face-sel: rgba(28, 28, 30, .88);
-  --sel-ink: #fff;
-  --raise: rgba(0, 0, 0, .06);
-  --well: rgba(255, 255, 255, .4);
-  --panel: rgba(255, 255, 255, .55);
-  --panel-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
-  --sheet: #f4f4f6;
-  --ask: #f4f4f6;
-  --scrim: rgba(238, 240, 245, .8);
-  --line: rgba(0, 0, 0, .14);
-  --line-hover: rgba(0, 0, 0, .5);
-  --text: #111;
-  --muted: rgba(0, 0, 0, .66);
-  --label: rgba(0, 0, 0, .78);
-  --placeholder: rgba(0, 0, 0, .6);
-  --accent-default: #111;
-  --btn-bg: rgba(0, 0, 0, .06);
-  --primary-bg: rgba(17, 17, 17, .88);
-  --primary-ink: #fff;
-  --primary-hover: #000;
-  --cur-bg: rgba(17, 17, 17, .88);
-  --cur-ink: #fff;
-  --field: rgba(255, 255, 255, .6);
-  --field-line: rgba(0, 0, 0, .45); /* 3:1 on the glass panel and on the field fill */
-  --edge-rest: 0;
-  --ok: #0f7a3a;
-  --err: #c4161c;
-  --err-text: #a8121a;          /* 4.5:1 on a glass button over the glass panel */
-  --offline: #9a5800;
-}
+:root:not([data-mode="dark"])[data-theme="default"] .key > .icon:not(.icon-img),
+:root:not([data-mode="dark"])[data-theme="default"] .key.own-dim > .icon:not(.icon-img) { color: var(--own-light, var(--own, var(--text))); }
+
 :root:not([data-mode="dark"]) .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
-:root:not([data-mode="dark"])[data-theme="control"] .key.own-dim-light:not(.is-sel) > .icon:not(.icon-img) { color: var(--text); }
+
 @media (prefers-contrast: more) {
   :root:not([data-mode="dark"]), :root:not([data-mode="dark"])[data-theme] { --muted: var(--text); --label: var(--text); }
   :root:not([data-mode="dark"]) { --line: #868c94; --field-line: #5c626a; }
   :root:not([data-mode="dark"])[data-theme="neon"] { --line: #7d90a4; --field-line: #4f6276; --face-shadow: inset 0 0 0 1px rgba(16, 40, 64, .5); }
-  :root:not([data-mode="dark"])[data-theme="ipad"] { --line: #8e8e93; --field-line: #6c6c70; }
-  :root:not([data-mode="dark"])[data-theme="control"] { --line: rgba(0, 0, 0, .45); --field-line: rgba(0, 0, 0, .6); --face-shadow: inset 0 0 0 1px rgba(0, 0, 0, .5); }
+  :root:not([data-mode="dark"])[data-theme="default"] { --line: #8e8e93; --field-line: #6c6c70; }
+
 }
 @media (prefers-reduced-transparency: reduce) {
   :root:not([data-mode="dark"])[data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #e2e7ec 0%, #fcfdfe 60%); --panel: #f6f9fc; --field: #fff; }
-  :root:not([data-mode="dark"])[data-theme="ipad"] { --btn-bg: #e5e5ea; }
-  :root:not([data-mode="dark"])[data-theme="control"] { --face: #f6f5fa; --btn-bg: #e6e5ec; --panel: #f6f5fa; --field: #fff; --ground: #e9eaf0; }
+  :root:not([data-mode="dark"])[data-theme="default"] { --btn-bg: #e5e5ea; }
+
 }
 } /* light copy end */
 
@@ -1257,15 +1113,15 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   :root, :root[data-theme] { --muted: var(--text); --label: var(--text); --edge-rest: 1; }
   :root { --line: #5a606a; --field-line: #8e959f; }
   :root[data-theme="neon"] { --line: #4a6580; --field-line: #8aa2bb; --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45); }
-  :root[data-theme="ipad"] { --line: #8e8e93; --field-line: #aeaeb2; --face-shadow: inset 0 0 0 1px #8e8e93; --edge-rest: 0; }
-  :root[data-theme="control"] { --line: rgba(255, 255, 255, .6); --field-line: rgba(255, 255, 255, .7); --face-shadow: inset 0 0 0 1px rgba(255, 255, 255, .6); --edge-rest: 0; }
+  :root[data-theme="default"] { --line: #8e8e93; --field-line: #aeaeb2; --face-shadow: inset 0 0 0 1px #8e8e93; --edge-rest: 0; }
+
 }
 
 /* Glass turns solid. */
 @media (prefers-reduced-transparency: reduce) {
   :root[data-theme="neon"] { --face: radial-gradient(ellipse at bottom, #2b333b 0%, #0b151e 60%); --panel: #0b1119; --field: #05070b; }
-  :root[data-theme="ipad"] { --btn-bg: #2c2c2e; }
-  :root[data-theme="control"] { --face: #2a2a2f; --btn-bg: #2a2a2f; --panel: #161619; --field: #2a2a2f; --ground: #0d0d10; }
+  :root[data-theme="default"] { --btn-bg: #2c2c2e; }
+
 }
 
 @media (prefers-reduced-motion: reduce) {

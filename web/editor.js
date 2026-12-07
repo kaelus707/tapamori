@@ -38,7 +38,7 @@ const STEP_NAMES = {
 };
 const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute",
   "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
-// ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
+// Each key's category, derived from the action as on the deck (data-cat).
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
   discord_mute: "media", discord_deafen: "media", discord_sound: "media", mic_mute: "media", app_volume: "media",
@@ -95,7 +95,14 @@ let savedJson = ""; // the draft as the file holds it (last load or save), so un
 // Pages and keys keep an id across undo copies, so the upload target and the shown page survive a restore.
 let uid = new WeakMap(), nextUid = 0;
 const idOf = (o) => { if (!uid.has(o)) uid.set(o, ++nextUid); return uid.get(o); };
-let clip = null; // { k, link }: a key copied with Ctrl+C and the page its page key opens, pasted with Ctrl+V on any page
+// [{ k, link, row, col }]: the keys copied with Ctrl+C, the page each page key opens and their place in the copied layout
+// (1/1 = its top left), pasted with Ctrl+V on any page.
+let clip = null;
+// Several chosen keys: { of, keys }. It holds only while `of` is the chosen key, so any other choice of key drops it.
+let group = null;
+let band = null, cancelBand = null; // pointer drag from a free cell that draws the selection rectangle, see wireDrag
+let swallowClick = false; // the click that ends a drag or rectangle must not also select or add
+let heldId = null; // the pointer of a drag cancelled with Esc while still pressed: its release click is swallowed too
 let rec = null; // { b, input }: the Record button that waits for a key press
 let recEat = false; // the recorded key is still held: its repeats must not run as editor commands
 const thumbs = new Map(); // lowercased image name -> Promise<blob URL | null>
@@ -103,6 +110,13 @@ const thumbs = new Map(); // lowercased image name -> Promise<blob URL | null>
 const $ = (id) => document.getElementById(id);
 const page = () => cfg && cfg.pages[sel.p];
 const button = () => (page() && sel.b >= 0 ? page().buttons[sel.b] || null : null);
+/** Indices of the chosen keys on this page, ascending: the group, else the chosen key alone, else none. */
+function chosen() {
+  const k = button();
+  if (!k) return [];
+  if (!group || group.of !== k) return [sel.b];
+  return page().buttons.flatMap((b, i) => (group.keys.has(b) ? [i] : []));
+}
 const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 /** Typing into a field must never have its own value written back under the caret. */
 function setVal(el, v) {
@@ -354,6 +368,7 @@ async function save() {
     if (found.dialog) return openIntegrations(found.msg);
     showView("buttons", true);
     sel = { p: found.p, b: found.b };
+    group = null; // the form must show for the button to fix
     render();
     if (found.step !== undefined) focusStep(found.step);
     return;
@@ -462,7 +477,7 @@ function forgetImage(name) {
   const lower = name.toLowerCase();
   const drop = (k) => { if (k.image && k.image.toLowerCase() === lower) k.image = null; };
   for (const c of [...undos, ...redos, undoBase]) if (c) c.cfg.pages.forEach((pg) => pg.buttons.forEach(drop));
-  if (clip) drop(clip.k);
+  if (clip) clip.forEach((c) => drop(c.k));
 }
 
 function changed() {
@@ -935,7 +950,7 @@ function renderTop() {
   if (cfg) {
     // The page shows the draft's design and mode, so a change previews before saving and Discard (a reload) undoes it.
     const html = document.documentElement;
-    const t = cfg.theme || "matte";
+    const t = cfg.theme || "default";
     const m = cfg.mode === "dark" || cfg.mode === "light" ? cfg.mode : "system"; // system: no data-mode, the CSS follows Windows
     $("theme").value = $("theme-b").value = t; // Settings and Buttons both offer them
     $("mode").value = $("mode-b").value = m;
@@ -1036,32 +1051,26 @@ function renderGrid() {
       grid.append(d);
     }
   }
+  const ch = chosen();
   pg.buttons.forEach((k, i) => {
     const el = document.createElement("button");
     el.type = "button";
     const player = k.action === "player";
-    el.className = "key" + (k.action === "volume" ? " slider" : "") + (player ? " player pl-" + (k.layout === "cover" ? "cover" : "compact") : "") + (i === sel.b ? " is-sel" : "");
-    el.setAttribute("aria-pressed", String(i === sel.b));
+    el.className = "key" + (k.action === "volume" ? " slider" : "") + (player ? " player pl-" + (k.layout === "cover" ? "cover" : "compact") : "") + (ch.includes(i) ? " is-sel" : "");
+    el.setAttribute("aria-pressed", String(ch.includes(i)));
     placeKey(el, cells[i]);
     el.dataset.cat = catOf(k.action);
     if (k.color) {
       el.style.setProperty("--own", k.color);
       ownInk(el, k.color);
     }
-    // As on the deck: image before symbol before icon; a stat tile shows none of them.
+    // As on the deck: image before symbol; a stat tile shows neither.
     let icon = null;
     const tile = k.action === "stat";
     if (tile || player) {
       // a tile's reading (as in makeTile) or the player's face takes the icon's place
-    } else if (k.symbol) {
-      icon = symEl(k.symbol, "icon sym");
-      el.append(icon);
-    } else if (k.icon) {
-      icon = document.createElement("span");
-      // Short text ("OBS", "F1") reads heavier than an emoji at the same size, as on the iPad.
-      icon.className = /\p{Extended_Pictographic}/u.test(k.icon) ? "icon" : "icon is-text";
-      icon.textContent = k.icon;
-      icon.setAttribute("aria-hidden", "true");
+    } else if (k.symbol || k.action === "play_pause") {
+      icon = symEl(k.symbol || "play", "icon sym"); // the deck always gives Play/Pause a symbol
       el.append(icon);
     }
     const label = document.createElement("span");
@@ -1079,7 +1088,7 @@ function renderGrid() {
     if (player) playerFace(el, k, label);
     else el.append(label);
     if (k.image && !tile && !player) showImage(el, k.image, icon);
-    if (i === sel.b) el.append(resizeHandle());
+    if (i === sel.b && ch.length === 1) el.append(resizeHandle());
     grid.append(el);
   });
   fitPreviewPlayers();
@@ -1151,14 +1160,22 @@ function relayout(pg, i, row, col, size) {
   return true;
 }
 
-/** false when the key cannot sit there: off the page or on another key. Nothing changes then. */
-function moveKey(pg, i, row, col) {
+/** Moves the keys at idxs by dr rows and dc columns, all or none: false when one would leave the page or land on another key. */
+function moveKeys(pg, idxs, dr, dc) {
   const cells = exactCells(pg);
   if (!cells) { showBar(DRAFT_MSG, "error"); return false; }
-  const c = cells[i];
-  if (row === c.row && col === c.col) return true;
-  if (!TapamoriGrid.fits(cells, i, row, col, c.w, c.h, colsOf(pg))) return false;
-  return relayout(pg, i, row, col);
+  if (!dr && !dc) return true;
+  if (!TapamoriGrid.groupFits(cells, idxs, dr, dc, colsOf(pg))) return false;
+  // Pinning reaches every key: one that flows past row 100 would be pinned there, which the server refuses.
+  const next = pg.buttons.map(specOf);
+  TapamoriGrid.pin(next, cells);
+  idxs.forEach((i) => { next[i].row += dr; next[i].col += dc; });
+  if (!TapamoriGrid.place(colsOf(pg), next)) { showBar(ROWS_MSG, "error"); return false; }
+  TapamoriGrid.pin(pg.buttons, cells); // the other keys stay where they are shown
+  idxs.forEach((i) => { pg.buttons[i].row += dr; pg.buttons[i].col += dc; });
+  if ($("bar-msg").textContent === FIT_MSG || $("bar-msg").textContent === ROWS_MSG) showBar("");
+  changed();
+  return true;
 }
 
 function resizeKey(pg, i, w, h, full) {
@@ -1225,16 +1242,36 @@ function fitPreviewPlayers() {
   });
 }
 
-/** Selects a preview key without rebuilding the grid, so focus and a starting drag keep their element. */
-function selectKey(i) {
+/** Selects a preview key, or with `keys` (key objects, i's among them) several, without rebuilding the grid,
+ *  so focus and a starting drag keep their element. */
+function selectKey(i, keys) {
   sel.b = i;
+  group = keys && keys.length > 1 ? { of: page().buttons[i], keys: new Set(keys) } : null;
+  const ch = chosen();
   $("grid").querySelectorAll(".handle").forEach((h) => h.remove());
   [...$("grid").querySelectorAll(".key")].forEach((el, j) => {
-    el.classList.toggle("is-sel", j === i);
-    el.setAttribute("aria-pressed", String(j === i));
-    if (j === i) el.append(resizeHandle());
+    el.classList.toggle("is-sel", ch.includes(j));
+    el.setAttribute("aria-pressed", String(ch.includes(j)));
+    if (j === i && ch.length === 1) el.append(resizeHandle()); // a group is not resized
   });
   renderForm();
+}
+
+/** Ctrl- or Shift-click: key i joins the chosen keys, or leaves them. */
+function toggleKey(i) {
+  const pg = page(), k = pg.buttons[i], keys = chosen().map((j) => pg.buttons[j]);
+  const next = keys.includes(k) ? keys.filter((x) => x !== k) : keys.concat(k);
+  const of = next.includes(button()) ? button() : next[next.length - 1];
+  selectKey(of ? pg.buttons.indexOf(of) : -1, next);
+}
+
+/** The chosen keys as Ctrl+C and Ctrl+D take them: copies, with their place in the group's layout. */
+function chosenItems() {
+  const pg = page(), cells = cellsOf(pg), ch = chosen(), b = TapamoriGrid.box(ch.map((i) => cells[i]));
+  return ch.map((i) => {
+    const link = linkOf.get(pg.buttons[i]);
+    return { k: structuredClone(pg.buttons[i]), link: link ? idOf(link) : 0, row: cells[i].row - b.row + 1, col: cells[i].col - b.col + 1 };
+  });
 }
 
 /** A new key at the end of the page: in the free cell at row/col when given (then the action menu opens), else the first free one. */
@@ -1259,29 +1296,60 @@ function addKey(row, col) {
   if (row) openActionMenu();
 }
 
-/** Ctrl+V: a copy of the copied key at the end of this page, in its first free cell. */
-function pasteKey() {
-  const pg = page(), k = structuredClone(clip.k);
-  delete k.row; delete k.col; delete k.cell; // the copied page's cell means nothing here
-  // The page it opens, by id, so a rename since the copy (and an undo in between) is followed; a page key copied
-  // before its link was known falls back to the name.
-  const target = (clip.link && cfg.pages.find((t) => idOf(t) === clip.link)) || (k.action === "page" && k.target && !clip.link ? cfg.pages.find((t) => sameName(t.name, k.target)) : null);
-  if (target) { linkOf.set(k, target); k.target = target.name.trim(); }
-  pg.buttons.push(k);
-  settle(pg, k);
+/** Adds ks at the end of the page, laid out as `shapes` (cells whose box starts at 1/1), in the first free spot that holds
+ *  them; the other keys are pinned where they are shown. false, and nothing changes, when there is no such spot or the
+ *  pinned page would not place (a key flowing past row 100). */
+function putFirstFree(pg, ks, shapes) {
+  const cols = colsOf(pg), cells = exactCells(pg), spot = cells && shapes && TapamoriGrid.groupSpot(cells, shapes, cols);
+  if (!spot) return false;
+  const at = (n) => ({ row: shapes[n].row + spot.row - 1, col: shapes[n].col + spot.col - 1 });
+  const next = pg.buttons.map(specOf);
+  TapamoriGrid.pin(next, cells);
+  ks.forEach((k, n) => next.push(Object.assign(specOf(k), at(n))));
+  if (!TapamoriGrid.place(cols, next)) return false;
+  TapamoriGrid.pin(pg.buttons, cells);
+  ks.forEach((k, n) => { Object.assign(k, at(n)); pg.buttons.push(k); });
+  return true;
+}
+
+/** Ctrl+V and a group's Ctrl+D: copies of items (see clip) at the end of this page. Several keep their layout in the first
+ *  free spot that holds it; when none does (wider than this page), each takes its own first free cell. */
+function pasteKeys(items) {
+  const pg = page(), cols = colsOf(pg);
+  const ks = items.map((it) => {
+    const k = structuredClone(it.k);
+    delete k.row; delete k.col; delete k.cell; // the copied page's cell means nothing here
+    // The page it opens, by id, so a rename since the copy (and an undo in between) is followed; a page key copied
+    // before its link was known falls back to the name.
+    const target = (it.link && cfg.pages.find((t) => idOf(t) === it.link)) || (k.action === "page" && k.target && !it.link ? cfg.pages.find((t) => sameName(t.name, k.target)) : null);
+    if (target) { linkOf.set(k, target); k.target = target.name.trim(); }
+    return k;
+  });
+  const layout = (list, pos) => TapamoriGrid.place(cols, list.map((k, n) => Object.assign(specOf(k), pos(n))));
+  if (ks.length === 1) {
+    pg.buttons.push(ks[0]);
+    settle(pg, ks[0]);
+  } else if (!putFirstFree(pg, ks, layout(ks, (n) => ({ row: items[n].row, col: items[n].col })))) {
+    // One by one; a key whose size does not fit this page settles as a single paste does.
+    ks.forEach((k) => { if (!putFirstFree(pg, [k], layout([k], () => ({ row: 1, col: 1 })))) { pg.buttons.push(k); settle(pg, k); } });
+  }
   sel.b = pg.buttons.length - 1;
+  group = ks.length > 1 ? { of: ks[ks.length - 1], keys: new Set(ks) } : null;
   changed();
 }
 
-/** Moves a key to the end of another page, into its first free cell. */
-function moveToPage(fromP, fromB, toP) {
+/** Moves the keys at idxs to the end of another page, each into its first free cell. */
+function moveToPage(fromP, idxs, toP) {
   if (fromP === toP) return;
-  const [k] = cfg.pages[fromP].buttons.splice(fromB, 1);
-  delete k.row; delete k.col; delete k.cell; // the old page's cell means nothing on the new one
-  const dst = cfg.pages[toP];
-  dst.buttons.push(k);
-  settle(dst, k);
+  const src = cfg.pages[fromP].buttons, dst = cfg.pages[toP], ks = idxs.map((i) => src[i]);
+  ks.forEach((k) => {
+    src.splice(src.indexOf(k), 1);
+    delete k.row; delete k.col; delete k.cell; // the old page's cell means nothing on the new one
+    dst.buttons.push(k);
+    settle(dst, k);
+  });
   sel = { p: toP, b: dst.buttons.length - 1 };
+  group = ks.length > 1 ? { of: ks[ks.length - 1], keys: new Set(ks) } : null;
   changed();
 }
 
@@ -1291,7 +1359,7 @@ function fullHex(c) {
 }
 
 // Copied verbatim from ownInk in web/app.js: editor preview and deck must agree.
-// ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
+// default: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
 // Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key (own-dim-light: on #ccdbe9, darker than
 // any light key face); on a key, --own-square when a mid tone has to move until an ink reads 4.5:1. On the slider own-dim
 // means its line and knob fall under 3:1 on the key at rest or pressed. Self-contained, so the editor can port it as is.
@@ -1300,7 +1368,7 @@ function ownInk(el, color) {
   if (!m) return;
   var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
   var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
-  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255]; // ipad --face, --face-down
+  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255]; // default --face, --face-down
   var lum = function (x) {
     var l = x.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
@@ -1310,9 +1378,9 @@ function ownInk(el, color) {
   var onWhite = function (bg) { return ratio(WHITE, bg); };
   var onDark = function (bg) { return ratio(lay([0, 0, 0], 0.85, bg), bg); };
   var slider = el.classList.contains('slider'), dark = onDark(c) > onWhite(c);
+  var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
   if (!slider && Math.max(onDark(c), onWhite(c)) < 4.5) {
     // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
-    var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
     var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
     var d = 0, u = 0;
     while (onWhite(down(d / 50)) < 4.5) d++;
@@ -1322,6 +1390,10 @@ function ownInk(el, color) {
   }
   if (slider ? Math.min(ratio(c, KEY), ratio(c, DOWN)) < 3 : ratio(c, KEY) < 4.5) el.classList.add('own-dim');
   if (ratio(c, [204, 219, 233]) < 4.5) el.classList.add('own-dim-light');
+  // Light default: a color too pale for the white key darkens, keeping its hue, until the icon reads 3:1 pressed (#e5e5ea).
+  var n = 0;
+  while (ratio(down(n / 50), [229, 229, 234]) < 3) n++;
+  if (n) el.style.setProperty('--own-light', 'rgb(' + down(n / 50).join(',') + ')');
   el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 
@@ -1337,13 +1409,15 @@ function symEl(name, cls) {
 }
 
 function renderForm() {
-  const k = button();
-  $("form").hidden = !k;
+  const k = button(), n = chosen().length;
+  $("form").hidden = !k || n > 1;
   $("form-empty").hidden = !!k || !cfg;
+  $("form-many").hidden = n < 2;
+  $("form-many").textContent = n + " buttons selected. Drag to move them, Delete to remove them.";
+  if (n > 1) return;
   if (k !== formOf) { formOf = k; formPreset = k && TapamoriPresets.match(k); formOwn = false; }
   if (!k) return;
   setVal($("f-label"), k.label);
-  setVal($("f-icon"), k.icon || "");
   const symBtn = $("f-symbol");
   if (symBtn.dataset.sym !== (k.symbol || "")) {
     symBtn.dataset.sym = k.symbol || "";
@@ -1421,8 +1495,8 @@ function renderForm() {
   $("b-earlier").disabled = sel.b === 0;
   $("b-later").disabled = sel.b === page().buttons.length - 1;
   $("f-repeat-row").hidden = NO_REPEAT.includes(k.action);
-  // A player takes no icon or image; its two layouts are its two presets.
-  $("f-icon-row").hidden = $("f-image-row").hidden = k.action === "player";
+  // A player takes no image; its two layouts are its two presets.
+  $("f-image-row").hidden = k.action === "player";
   $("f-layout-row").hidden = k.action !== "player";
   // From the layout, not the matched preset: an own label or an unknown layout would leave the select blank.
   if (k.action === "player") $("f-layout").value = k.layout === "cover" ? "player-cover" : "player-compact";
@@ -1610,10 +1684,10 @@ function renderSteps() {
 }
 
 async function deleteButton() {
-  const k = button();
-  if (!k || !(await ask('Delete the button "' + k.label + '"?', "Delete"))) return;
+  const ks = chosen().map((i) => page().buttons[i]);
+  if (!ks.length || !(await ask(ks.length > 1 ? "Delete the " + ks.length + " selected buttons?" : 'Delete the button "' + ks[0].label + '"?', "Delete"))) return;
   const list = page().buttons;
-  list.splice(list.indexOf(k), 1);
+  ks.forEach((k) => { if (list.includes(k)) list.splice(list.indexOf(k), 1); });
   sel.b = -1;
   changed();
 }
@@ -1891,25 +1965,38 @@ function wireDrag() {
     next.focus();
   });
   grid.addEventListener("click", (e) => {
+    if (swallowClick) { swallowClick = false; return; }
     const free = e.target.closest(".cell.is-free");
     if (free) return addKey(+free.dataset.row, +free.dataset.col);
     const el = e.target.closest(".key");
     const i = keys().indexOf(el);
-    if (i >= 0) selectKey(i); // a click that ended a drag lands on a detached key: -1
+    if (i < 0) return; // a click that ended a drag lands on a detached key
+    if (e.ctrlKey || e.metaKey || e.shiftKey) toggleKey(i); else selectKey(i);
   });
   grid.addEventListener("pointerdown", (e) => {
+    heldId = null; // a release that never came (outside the window) must not cost this press its click
+    if (e.button !== 0 || (drag && drag.on) || band) return; // a press that never became a drag is replaced
+    const multi = e.ctrlKey || e.metaKey || e.shiftKey;
+    if (e.target.closest(".cell.is-free")) {
+      band = { id: e.pointerId, x: e.clientX, y: e.clientY, on: false, add: multi, el: null };
+      return;
+    }
     const el = e.target.closest(".key");
-    if (!el || e.button !== 0 || (drag && drag.on)) return; // a press that never became a drag is replaced
-    const i = keys().indexOf(el);
+    if (!el || multi) return; // Ctrl- or Shift-click toggles the key, on click
+    const i = keys().indexOf(el), ch = chosen();
     const resize = !!e.target.closest(".handle") && i === sel.b;
-    selectKey(i);
+    // A press on one of several chosen keys keeps them all, to drag them; a click without a drag then chooses just it.
+    if (!(ch.length > 1 && ch.includes(i))) selectKey(i);
     if (!exactCells(page())) return showBar(DRAFT_MSG, "error"); // a draft that does not fit is never dragged: that would pin the fallback preview
-    drag = { i, el, p: sel.p, key: page().buttons[i], id: e.pointerId, x: e.clientX, y: e.clientY, on: false, resize, ghost: null, at: null, toPage: -1 };
+    drag = { i, el, p: sel.p, key: page().buttons[i], group: chosen(), id: e.pointerId, x: e.clientX, y: e.clientY, on: false, resize, ghost: null, at: null, toPage: -1 };
     if (resize) startDrag(e); // no threshold: the handle only does this
   });
   // On the document: a fast move can leave the grid before the drag starts and captures the pointer.
   document.addEventListener("pointermove", (e) => {
+    // No button held: the release was lost (let go over another window), so the gesture is over.
+    if (band && e.pointerId === band.id) return e.buttons ? trackBand(e) : endBand(false);
     if (!drag || e.pointerId !== drag.id) return;
+    if (!e.buttons) return endDrag(false);
     if (!drag.on) {
       if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < DRAG_PX) return;
       startDrag(e);
@@ -1917,11 +2004,69 @@ function wireDrag() {
     trackDrag(e.clientX, e.clientY);
   });
   document.addEventListener("pointerup", (e) => {
+    if (e.pointerId === heldId) {
+      heldId = null;
+      swallowClick = true;
+      setTimeout(() => { swallowClick = false; }, 0); // the click comes in the same task
+      return;
+    }
+    if (band && e.pointerId === band.id) return endBand(true);
     if (!drag || e.pointerId !== drag.id) return;
     endDrag(drag.on);
   });
-  document.addEventListener("pointercancel", () => endDrag(false));
-  grid.addEventListener("lostpointercapture", () => { if (drag && drag.on) endDrag(false); });
+  document.addEventListener("pointercancel", () => { heldId = null; endBand(false); endDrag(false); });
+  grid.addEventListener("lostpointercapture", () => { if (drag && drag.on) endDrag(false); if (band && band.on) endBand(false); });
+  window.addEventListener("blur", () => { endBand(false); endDrag(false); }); // a release in another window never arrives
+
+  function trackBand(e) {
+    if (band.dead) return;
+    if (!band.on) {
+      if (Math.hypot(e.clientX - band.x, e.clientY - band.y) < DRAG_PX) return;
+      band.on = true;
+      grid.setPointerCapture(band.id); // the release still arrives outside the window
+      band.el = document.createElement("div");
+      band.el.className = "band";
+      band.el.setAttribute("aria-hidden", "true");
+      document.body.append(band.el);
+      document.body.classList.add("is-banding");
+      // The band stays inside what the scroll panes show, so keys scrolled out of sight are never chosen.
+      band.clip = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+      for (let p = grid.parentElement; p; p = p.parentElement) {
+        if (!/auto|scroll|hidden/.test(getComputedStyle(p).overflowY)) continue;
+        const r = p.getBoundingClientRect(), c = band.clip;
+        band.clip = { left: Math.max(c.left, r.left), top: Math.max(c.top, r.top), right: Math.min(c.right, r.right), bottom: Math.min(c.bottom, r.bottom) };
+      }
+    }
+    band.cx = Math.min(Math.max(e.clientX, band.clip.left), band.clip.right);
+    band.cy = Math.min(Math.max(e.clientY, band.clip.top), band.clip.bottom);
+    Object.assign(band.el.style, { left: Math.min(band.x, band.cx) + "px", top: Math.min(band.y, band.cy) + "px", width: Math.abs(band.cx - band.x) + "px", height: Math.abs(band.cy - band.y) + "px" });
+  }
+
+  /** drop: choose the keys the rectangle touches (with Ctrl or Shift, besides those chosen); otherwise nothing changes. */
+  function endBand(drop) {
+    const b = band;
+    band = null;
+    if (!b || !b.on) return;
+    if (!b.dead) { b.el.remove(); document.body.classList.remove("is-banding"); }
+    if (grid.hasPointerCapture(b.id)) grid.releasePointerCapture(b.id);
+    swallowClick = true;
+    setTimeout(() => { swallowClick = false; }, 0); // the click comes in the same task
+    if (!drop || b.dead || !cfg) return;
+    const pg = page(), els = keys();
+    // Against the keys as drawn: a corner in the gap between cells must not reach the key beside it.
+    const l = Math.min(b.x, b.cx), r = Math.max(b.x, b.cx), t = Math.min(b.y, b.cy), btm = Math.max(b.y, b.cy);
+    const hit = pg.buttons.filter((k, i) => { const e = els[i].getBoundingClientRect(); return e.left < r && e.right > l && e.top < btm && e.bottom > t; });
+    const ks = b.add ? [...new Set(chosen().map((i) => pg.buttons[i]).concat(hit))] : hit;
+    const of = ks.includes(button()) ? button() : ks[ks.length - 1];
+    selectKey(of ? pg.buttons.indexOf(of) : -1, ks);
+  }
+  // Esc: the band goes, but the gesture is tracked until release, so its click cannot add a key.
+  cancelBand = () => {
+    if (!band || !band.on || band.dead) return;
+    band.dead = true;
+    band.el.remove();
+    document.body.classList.remove("is-banding");
+  };
 
   function startDrag(e) {
     drag.on = true;
@@ -1952,7 +2097,7 @@ function wireDrag() {
     ghost.style.height = r.height + "px";
     drag.ghost = ghost;
     document.body.append(ghost);
-    drag.el.classList.add("is-lifted");
+    drag.group.forEach((j) => keys()[j].classList.add("is-lifted"));
   }
 
   function trackDrag(x, y) {
@@ -1977,16 +2122,17 @@ function wireDrag() {
     drag.toPage = pageBtn ? pages.indexOf(pageBtn) : -1;
     drag.at = null;
     const t = pageBtn ? null : cellAt(x, y, false);
-    const row = t ? t.row - drag.offR : 0, col = t ? t.col - drag.offC : 0;
-    const ok = !!t && TapamoriGrid.fits(drag.cells, drag.i, row, col, c.w, c.h, drag.cols);
-    // The cells the key would cover turn accent when it fits there, red when it does not.
+    // The offset of the grabbed key; the chosen keys move with it.
+    const dr = t ? t.row - drag.offR - c.row : 0, dc = t ? t.col - drag.offC - c.col : 0;
+    const ok = !!t && TapamoriGrid.groupFits(drag.cells, drag.group, dr, dc, drag.cols);
+    // The cells the keys would cover turn accent when they all fit there, red when they do not.
     drag.cellEls.forEach((el, n) => {
-      const r = Math.floor(n / drag.cols) + 1, k = (n % drag.cols) + 1;
-      const inside = !!t && r >= row && r < row + c.h && k >= col && k < col + c.w;
+      const r = Math.floor(n / drag.cols) + 1 - dr, k = (n % drag.cols) + 1 - dc;
+      const inside = !!t && drag.group.some((j) => { const g = drag.cells[j]; return r >= g.row && r < g.row + g.h && k >= g.col && k < g.col + g.w; });
       el.classList.toggle("is-target", inside && ok);
       el.classList.toggle("is-bad", inside && !ok);
     });
-    if (ok) drag.at = { row, col };
+    if (ok) drag.at = { dr, dc };
   }
 }
 
@@ -1997,7 +2143,9 @@ function endDrag(drop) {
   if (d && d.redraw) renderGrid();
   if (!d || !d.on) return;
   if (d.ghost) d.ghost.remove();
-  d.el.classList.remove("is-lifted");
+  $("grid").querySelectorAll(".key.is-lifted").forEach((el) => el.classList.remove("is-lifted"));
+  swallowClick = true;
+  setTimeout(() => { swallowClick = false; }, 0); // the click comes in the same task; it must not choose one key of the group
   document.body.classList.remove("is-dragging");
   document.querySelectorAll("#page-list .is-drop").forEach((b) => b.classList.remove("is-drop"));
   d.cellEls.forEach((el) => el.classList.remove("is-target", "is-bad"));
@@ -2007,9 +2155,9 @@ function endDrag(drop) {
   if (d.resize) {
     if (d.size) resizeKey(page(), d.i, d.size.w, d.size.h);
   } else if (d.toPage >= 0) {
-    moveToPage(sel.p, d.i, d.toPage);
+    moveToPage(sel.p, d.group, d.toPage);
   } else if (d.at) {
-    moveKey(page(), d.i, d.at.row, d.at.col);
+    moveKeys(page(), d.group, d.at.dr, d.at.dc);
   }
 }
 
@@ -2120,8 +2268,9 @@ function recordKey(e) {
 
 /** Shortcuts. Only Ctrl+S works while typing in a field. */
 function shortcut(e) {
-  if (e.key === "Escape" && drag && drag.on) { e.preventDefault(); endDrag(false); return; }
+  if (e.key === "Escape" && drag && drag.on) { e.preventDefault(); heldId = drag.id; endDrag(false); return; }
   if (e.key === "Escape" && pageDrag && pageDrag.on) { e.preventDefault(); endPageDrag(false); return; }
+  if (e.key === "Escape" && band && band.on) { e.preventDefault(); cancelBand(); return; }
   if (!cfg) return;
   const modal = document.querySelector("dialog[open]");
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
@@ -2130,7 +2279,7 @@ function shortcut(e) {
     return;
   }
   // A held key keeps its index until release, so no shortcut may move or delete keys meanwhile. Fields keep their own undo and copy.
-  if (modal || drag || (pageDrag && pageDrag.on) || loading) return;
+  if (modal || drag || band || (pageDrag && pageDrag.on) || loading) return;
   const mod = (e.ctrlKey || e.metaKey) && !e.altKey, letter = e.key.toLowerCase();
   // Text fields keep the browser's own undo; a checkbox or menu has none, so there Ctrl+Z undoes the last change.
   if (mod && (letter === "z" || letter === "y") && !e.target.closest("textarea, input:not([type=checkbox]):not([type=radio]):not([type=color])")) {
@@ -2142,16 +2291,17 @@ function shortcut(e) {
   // Only Buttons shows the chosen key.
   if (view !== "buttons") return;
   if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); $("shortcuts").showModal(); return; }
-  if (mod && !e.shiftKey && letter === "v" && clip) { e.preventDefault(); pasteKey(); return; }
+  if (mod && !e.shiftKey && letter === "v" && clip) { e.preventDefault(); pasteKeys(clip); return; }
   if (!button()) return;
+  const ch = chosen();
+  if (e.key === "Escape" && ch.length > 1 && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); selectKey(sel.b); return; } // back to one key
   if (mod && !e.shiftKey && letter === "c" && !String(getSelection())) { // selected text copies as usual
     e.preventDefault();
-    const link = linkOf.get(button());
-    clip = { k: structuredClone(button()), link: link ? idOf(link) : 0 };
-    showBar('Copied "' + button().label + '". Press Ctrl+V on any page to paste it.', "info");
+    clip = chosenItems();
+    showBar(ch.length > 1 ? "Copied " + ch.length + " buttons. Press Ctrl+V on any page to paste them." : 'Copied "' + button().label + '". Press Ctrl+V on any page to paste it.', "info");
     return;
   }
-  if (mod && !e.shiftKey && letter === "d") { e.preventDefault(); $("b-dup").click(); return; }
+  if (mod && !e.shiftKey && letter === "d") { e.preventDefault(); if (ch.length > 1) pasteKeys(chosenItems()); else $("b-dup").click(); return; }
   if (e.key === "Delete" && !e.ctrlKey && !e.altKey && !e.metaKey) {
     e.preventDefault();
     deleteButton();
@@ -2161,14 +2311,13 @@ function shortcut(e) {
   if (e.key === "PageUp" || e.key === "PageDown") {
     e.preventDefault();
     const to = sel.p + (e.key === "PageUp" ? -1 : 1);
-    if (cfg.pages[to]) moveToPage(sel.p, sel.b, to);
+    if (cfg.pages[to]) moveToPage(sel.p, ch, to);
     return;
   }
   const step = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
   if (!step) return;
   e.preventDefault(); // Alt+Left would otherwise go back in history
-  const c = cellsOf(page())[sel.b];
-  moveKey(page(), sel.b, c.row + step[0], c.col + step[1]); // refused (edge, another key): nothing changes
+  moveKeys(page(), ch, step[0], step[1]); // refused (edge, another key): nothing changes
 }
 
 function wire() {
@@ -2191,7 +2340,7 @@ function wire() {
   });
   $("columns").addEventListener("change", (e) => { e.target.value = String(cfg.columns); });
   for (const id of ["theme", "theme-b"]) $(id).addEventListener("change", (e) => {
-    cfg.theme = e.target.value === "matte" ? null : e.target.value; // matte is the default, never written
+    cfg.theme = e.target.value === "default" ? null : e.target.value; // default is never written
     changed();
   });
   for (const id of ["mode", "mode-b"]) $(id).addEventListener("change", (e) => {
@@ -2262,7 +2411,6 @@ function wire() {
     changed();
   });
   text("f-label", "label");
-  text("f-icon", "icon");
   text("f-target", "target");
   text("f-args", "args");
   text("f-keys", "keys");
