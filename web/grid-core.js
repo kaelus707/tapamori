@@ -150,7 +150,43 @@ var TapamoriGrid = (function () {
     return out;
   }
 
-  return { place: place, fits: fits, flow: flow, rows: rows, bounds: bounds, allowed: allowed, sizeString: sizeString, sizeOptions: sizeOptions, fitSize: fitSize, pin: pin, isPinned: isPinned };
+  // Several keys at once (the editor's multi-selection).
+  // The box around the cells: { row, col, w, h }.
+  function box(cells) {
+    var top = Infinity, left = Infinity, bottom = 0, right = 0;
+    cells.forEach(function (c) {
+      top = Math.min(top, c.row); left = Math.min(left, c.col);
+      bottom = Math.max(bottom, c.row + c.h - 1); right = Math.max(right, c.col + c.w - 1);
+    });
+    return { row: top, col: left, w: right - left + 1, h: bottom - top + 1 };
+  }
+
+  // Indices of the cells that touch the rectangle between cells r1/c1 and r2/c2 (any two opposite corners).
+  function within(cells, r1, c1, r2, c2) {
+    var rect = { row: Math.min(r1, r2), col: Math.min(c1, c2), h: Math.abs(r2 - r1) + 1, w: Math.abs(c2 - c1) + 1 }, out = [];
+    for (var i = 0; i < cells.length; i++) if (overlaps(rect, cells[i])) out.push(i);
+    return out;
+  }
+
+  // Can every cell in idxs move by dr rows and dc columns: on the page and clear of the cells outside the group?
+  function groupFits(cells, idxs, dr, dc, columns) {
+    var rest = cells.filter(function (c, i) { return idxs.indexOf(i) < 0; });
+    return idxs.every(function (i) { var c = cells[i]; return fits(rest, -1, c.row + dr, c.col + dc, c.w, c.h, columns); });
+  }
+
+  // The first row/col, in reading order, where `shapes` (a layout whose box starts at 1/1) fits beside `cells`, or null.
+  function groupSpot(cells, shapes, columns) {
+    var w = box(shapes).w;
+    for (var row = 1; row <= MAX_ROW; row++) {
+      for (var col = 1; col + w - 1 <= columns; col++) {
+        var all = shapes.every(function (s) { return fits(cells, -1, s.row + row - 1, s.col + col - 1, s.w, s.h, columns); });
+        if (all) return { row: row, col: col };
+      }
+    }
+    return null;
+  }
+
+  return { place: place, fits: fits, flow: flow, box: box, within: within, groupFits: groupFits, groupSpot: groupSpot, rows: rows, bounds: bounds, allowed: allowed, sizeString: sizeString, sizeOptions: sizeOptions, fitSize: fitSize, pin: pin, isPinned: isPinned };
 }());
 
 if (typeof module !== 'undefined') module.exports = TapamoriGrid;

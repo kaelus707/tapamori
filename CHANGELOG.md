@@ -15,6 +15,10 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 Release candidate: v0.21.0-rc.1.
 
+### Added
+
+- Edit several buttons at once in the editor's Buttons grid: Ctrl-click (or Shift-click) buttons, or drag a rectangle from a free cell, to select them. Drag one of them or press Alt+Arrow keys to move them all by the same offset (only when every button has a free cell to land in), drop them on a page in the list to move them there, and use Delete, Ctrl+C / Ctrl+V and Ctrl+D on all of them. Pasted and duplicated buttons keep their layout. Each of these is one undo step.
+
 ### Changed
 
 - The iPad and Control Center designs are one design, **Default**: the iPad look, with each symbol drawn in the button's own color instead of on a colored square. It is the new default, so a `tapamori.toml` without `theme` (Matte until now) shows Default; add `theme = "matte"` to keep Matte. `theme = "ipad"` and `theme = "control"` still load, as Default. Matte and Neon stay.

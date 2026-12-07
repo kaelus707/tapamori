@@ -111,6 +111,31 @@ test('kind_change_that_breaks_a_pinned_page_is_detected_by_place', () => {
   assert.ok(G.place(5, [{ kind: 'volume' }]));
 });
 
+test('group_box_and_rectangle', () => {
+  const cells = [{ row: 1, col: 1, w: 2, h: 1 }, { row: 2, col: 4, w: 1, h: 2 }, { row: 5, col: 1, w: 1, h: 1 }];
+  assert.deepStrictEqual(G.box(cells.slice(0, 2)), { row: 1, col: 1, w: 4, h: 3 });
+  assert.deepStrictEqual(G.within(cells, 1, 2, 3, 4), [0, 1], 'a key touched by one cell counts');
+  assert.deepStrictEqual(G.within(cells, 3, 4, 1, 2), [0, 1], 'any two corners');
+  assert.deepStrictEqual(G.within(cells, 4, 2, 4, 5), [], 'free cells only');
+});
+
+test('group_moves_all_or_nothing', () => {
+  const cells = [{ row: 1, col: 1, w: 1, h: 1 }, { row: 1, col: 2, w: 1, h: 1 }, { row: 1, col: 4, w: 1, h: 1 }];
+  assert.ok(G.groupFits(cells, [0, 1], 0, 1, 5), 'the group\'s own cells are free for it');
+  assert.ok(!G.groupFits(cells, [0, 1], 0, 2, 5), 'one key would land on another');
+  assert.ok(!G.groupFits(cells, [0, 1], -1, 0, 5), 'above the page');
+  assert.ok(!G.groupFits(cells, [1, 2], 0, 2, 5), 'past the right edge');
+  assert.ok(G.groupFits(cells, [0, 1, 2], 1, 1, 5));
+});
+
+test('group_spot_keeps_the_layout', () => {
+  const shapes = [{ row: 1, col: 1, w: 1, h: 1 }, { row: 2, col: 2, w: 1, h: 1 }];
+  assert.deepStrictEqual(G.groupSpot([], shapes, 5), { row: 1, col: 1 });
+  assert.deepStrictEqual(G.groupSpot([{ row: 1, col: 1, w: 1, h: 1 }, { row: 2, col: 3, w: 1, h: 1 }], shapes, 5), { row: 1, col: 3 });
+  assert.deepStrictEqual(G.groupSpot([{ row: 1, col: 1, w: 3, h: 1 }], shapes, 3), { row: 2, col: 1 });
+  assert.strictEqual(G.groupSpot([], [{ row: 1, col: 1, w: 1, h: 1 }, { row: 1, col: 4, w: 1, h: 1 }], 3), null, 'wider than the page');
+});
+
 test('rows_stop_at_100_as_in_rust', () => {
   // The preview's spare row below a key at row 100 is no drop target: row 101 would be refused on save.
   const cells = [{ row: 100, col: 1, w: 1, h: 1 }];

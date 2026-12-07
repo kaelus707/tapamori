@@ -581,6 +581,9 @@ kbd {
   pointer-events: none;
 }
 body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
+/* The selection rectangle drawn from a free cell; the keys it touches are chosen on release. */
+.band { position: fixed; z-index: 29; border: 1.5px solid var(--accent-default); border-radius: 4px; background: var(--accent-wash); pointer-events: none; }
+body.is-banding, body.is-banding * { cursor: crosshair !important; user-select: none; }
 /* A page being dragged fades; a line shows the gap it will land in. */
 .page-list li { position: relative; }
 .page-list button.is-lifted { opacity: .35; }

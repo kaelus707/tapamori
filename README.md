@@ -90,7 +90,9 @@ Pages are on the left, the buttons of the chosen page in the middle, and the for
 - **Alt+Arrow keys**: move the chosen button one cell.
 - **Alt+PageUp / Alt+PageDown**: move the chosen button to the previous or next page.
 - **Earlier / Later** (in the form): change the button's place in the file.
-- **Esc**: cancel a drag.
+- **Esc**: cancel a drag, or go back from several chosen buttons to one.
+
+To work on several buttons at once, Ctrl-click (or Shift-click) them, or press on a free cell and drag a rectangle across them; with Ctrl or Shift held, the rectangle adds to what is chosen. Drag any of the chosen buttons, or press Alt+Arrow keys, to move them all by the same number of cells. They move only if every one of them lands on a free cell of the page; otherwise nothing moves. Drop them on a page in the list to move them all there. Delete, Ctrl+C / Ctrl+V and Ctrl+D work on all of them, and each is one undo step. Pasted or duplicated buttons keep their layout in the first free spot that holds it; if the layout does not fit the page (it is wider than the page), each button takes the first free cell, as a single paste does. A plain click chooses just one button again.
 
 The browser's Back and Forward buttons move between the app's sections; unsaved changes stay.
 
