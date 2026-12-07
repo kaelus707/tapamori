@@ -61,6 +61,7 @@ pub const SYMBOLS: &[&str] = &[
     "floppy-disk",
     "view-columns-2",
     "fast-arrow-right",
+    "eye",
 ];
 
 pub fn is_symbol(name: &str) -> bool {

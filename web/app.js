@@ -87,7 +87,7 @@ var livePending = null; // a live page this deck does not have yet (another clie
 var livePage;         // last live `page` of this socket; undefined until its first message
 var swipe = null;     // the one swipe candidate: { pointerId, x0, y0 }
 var imageWait = {};  // key image path -> { ms, until }: backoff after a failed fetch, cleared by a success
-var INTEGRATION_KINDS = ['obs_scene', 'obs_record', 'obs_stream', 'obs_mute', 'obs_replay', 'obs_virtualcam', 'obs_studio', 'obs_record_pause'];
+var INTEGRATION_KINDS = ['obs_scene', 'obs_record', 'obs_stream', 'obs_mute', 'obs_source', 'obs_filter', 'obs_replay', 'obs_virtualcam', 'obs_studio', 'obs_record_pause'];
 // The newer OBS toggles and their live flag; a flag may be null while OBS has not said, or missing from an older PC.
 var OBS_FLAGS = { obs_replay: 'replay', obs_virtualcam: 'virtualcam', obs_studio: 'studio', obs_record_pause: 'record_paused' };
 var images = {};      // key image path (name?v=version) -> { src: blob URL | null, p: Promise }
@@ -269,13 +269,23 @@ function liveObs(o) {
   var muted = Object.create(null); // no prototype: an input may be named __proto__ or constructor
   Object.keys(o.inputs_muted).forEach(function (k) { if (typeof o.inputs_muted[k] === 'boolean') muted[k] = o.inputs_muted[k]; });
   var flag = function (v) { return typeof v === 'boolean' ? v : null; };
+  // Entries of an older PC may be missing; a malformed one is dropped.
+  var list = function (a, f1, f2) {
+    return Array.isArray(a) ? a.filter(function (e) { return e !== null && typeof e === 'object' && typeof e[f1] === 'string' && typeof e[f2] === 'string' && typeof e.on === 'boolean'; }) : [];
+  };
   return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted,
+    items: list(o.items, 'scene', 'source'), filters: list(o.filters, 'source', 'filter'),
     replay: flag(o.replay), virtualcam: flag(o.virtualcam), studio: flag(o.studio), record_paused: flag(o.record_paused) };
 }
 
 // true / false = lit or not, null = integration offline (absent, unreachable, or unknown), undefined = neutral.
-function integrationOn(kind, target, s) {
+function integrationOn(kind, target, s, other) {
   if (!s.obs) return null;
+  if (kind === 'obs_source' || kind === 'obs_filter') { // other: the scene or the filter name
+    var found = null, list = kind === 'obs_source' ? s.obs.items : s.obs.filters;
+    list.forEach(function (e) { if (kind === 'obs_source' ? e.scene === other && e.source === target : e.source === target && e.filter === other) found = e; });
+    return found ? found.on : undefined; // not read yet (or the item is gone): neutral
+  }
   if (OBS_FLAGS[kind]) return s.obs[OBS_FLAGS[kind]] === null ? undefined : s.obs[OBS_FLAGS[kind]];
   if (kind === 'obs_scene') return s.obs.scene === target;
   if (kind === 'obs_record') return s.obs.recording;
@@ -303,7 +313,7 @@ function paintKey(el) {
   } else if (k === 'stat') {
     paintTile(el, s.stats);
   } else if (INTEGRATION_KINDS.indexOf(k) >= 0) {
-    var st = liveState ? integrationOn(k, el.target, liveState) : undefined; // undefined: no socket, neutral
+    var st = liveState ? integrationOn(k, el.target, liveState, k === 'obs_source' ? el.scene : el.filter) : undefined; // undefined: no socket, neutral
     el.classList.toggle('is-offline', st === null);
     el.classList.toggle('is-on', st === true);
     if (typeof st === 'boolean') { el.setAttribute('aria-pressed', String(st)); el.removeAttribute('aria-label'); }
@@ -463,7 +473,8 @@ function validDeck(d) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) &&
             typeof b.repeat === 'boolean' && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
-            (b.kind === 'obs_scene' || b.kind === 'obs_mute' ? str(b.target) : b.target === undefined) &&
+            (b.kind === 'obs_scene' || b.kind === 'obs_mute' || b.kind === 'obs_source' || b.kind === 'obs_filter' ? str(b.target) : b.target === undefined) &&
+            (b.kind === 'obs_source' ? str(b.scene) : b.scene === undefined) && (b.kind === 'obs_filter' ? str(b.filter) : b.filter === undefined) &&
             (b.kind === 'stat' ? ['cpu', 'ram', 'clock'].indexOf(b.stat) >= 0 : b.stat === undefined) &&
             (b.kind === 'player' ? ['compact', 'cover'].indexOf(b.layout) >= 0 : b.layout === undefined) &&
             (b.kind !== 'page' || (Number.isInteger(b.page) && b.page >= 0 && b.page < d.pages.length));
@@ -757,6 +768,8 @@ function makeKey(b) {
   btn.type = 'button';
   btn.className = 'key';
   btn.target = b.target;
+  btn.scene = b.scene;
+  btn.filter = b.filter;
   btn.keyId = b.id;
   btn.runKey = rev + ' ' + b.id;
   face(btn, b);

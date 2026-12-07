@@ -11,6 +11,14 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 - Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
+## [0.22.0] - Unreleased
+
+### Added
+
+- OBS `obs_source`: show or hide a source in a scene (`target` is the source, `scene` the scene), lit while it is shown. A source inside a group is not found.
+- OBS `obs_filter`: turn a filter of a source or scene on or off (`target` and `filter`), lit while it is on.
+- While OBS is connected, the editor lists the sources of the chosen scene, every source and scene, and the filters of the chosen source.
+
 ## [0.21.0] - 2026-12-07
 
 Release candidate: v0.21.0-rc.1.

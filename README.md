@@ -242,6 +242,8 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
 | `obs_record`, `obs_stream` | Toggle recording or streaming in OBS. | | no |
 | `obs_mute` | Mute or unmute an OBS audio source. | `target` (source name, required) | no |
+| `obs_source` | Show or hide a source in a scene. Lit while it is shown. A source inside a group is not found. | `target` (source name) and `scene` (scene name), both required | no |
+| `obs_filter` | Turn a filter of a source or scene on or off. Lit while it is on. | `target` (source or scene name) and `filter` (filter name), both required | no |
 | `obs_record_pause` | Pause or resume the recording. Fails while OBS is not recording. | | no |
 | `obs_replay` | Start or stop the replay buffer. | | no |
 | `obs_replay_save` | Save the replay buffer. Fails while the buffer is off. | | no |
@@ -409,15 +411,27 @@ target = "Game"
 label = "Mic"
 action = "obs_mute"
 target = "Mic/Aux"
+
+[[page.button]]
+label = "Camera"
+action = "obs_source"
+target = "Camera"
+scene = "Game"
+
+[[page.button]]
+label = "Blur"
+action = "obs_filter"
+target = "Camera"
+filter = "Blur"
 ```
 
 **OBS** (version 28 or newer): start OBS once, then open the app's Settings and choose **Set up OBS** under Integrations. Tapamori turns on OBS's WebSocket server with a password if needed and fills in `[obs]` for you. It changes OBS's settings only when you choose that button. If the server had to be turned on, restart OBS once. If OBS's server already runs without a password, Tapamori leaves OBS as it is and asks you to turn on authentication in OBS.
 
 To set it up by hand instead: in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
 
-While OBS is connected, the editor offers its scenes and audio sources as a list for `obs_scene` and `obs_mute`. You can still type any name.
+While OBS is connected, the editor offers its scenes, audio sources, the sources of a scene and the filters of a source as lists for `obs_scene`, `obs_mute`, `obs_source` and `obs_filter`. You can still type any name.
 
-Buttons light up for the active scene and while recording, streaming, paused, the replay buffer, the virtual camera, studio mode or a mute is on. When OBS cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
+Buttons light up for the active scene and while recording, streaming, paused, the replay buffer, the virtual camera, studio mode, a mute, a shown source or an enabled filter is on. When OBS cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
 
 OBS behaviours to know:
 

@@ -82,6 +82,16 @@ pub enum Action {
     ObsMute {
         input: String,
     },
+    /// Shows or hides `source` in `scene`.
+    ObsSource {
+        scene: String,
+        source: String,
+    },
+    /// Turns the `filter` of a source or scene on or off.
+    ObsFilter {
+        source: String,
+        filter: String,
+    },
     ObsReplay,
     ObsReplaySave,
     ObsVirtualCam,
@@ -129,6 +139,8 @@ impl Action {
             Self::ObsRecord => "obs_record",
             Self::ObsStream => "obs_stream",
             Self::ObsMute { .. } => "obs_mute",
+            Self::ObsSource { .. } => "obs_source",
+            Self::ObsFilter { .. } => "obs_filter",
             Self::ObsReplay => "obs_replay",
             Self::ObsReplaySave => "obs_replay_save",
             Self::ObsVirtualCam => "obs_virtualcam",
@@ -330,6 +342,29 @@ impl Deck {
         })
     }
 
+    /// The (scene, source) of every `obs_source` button, sorted and without duplicates.
+    pub fn obs_items(&self) -> Vec<(String, String)> {
+        self.pairs(|action| match action {
+            Action::ObsSource { scene, source } => Some((scene, source)),
+            _ => None,
+        })
+    }
+
+    /// The (source, filter) of every `obs_filter` button, sorted and without duplicates.
+    pub fn obs_filters(&self) -> Vec<(String, String)> {
+        self.pairs(|action| match action {
+            Action::ObsFilter { source, filter } => Some((source, filter)),
+            _ => None,
+        })
+    }
+
+    fn pairs<'a>(&'a self, pair: impl Fn(&'a Action) -> Option<(&'a String, &'a String)>) -> Vec<(String, String)> {
+        let mut pairs: Vec<_> = self.buttons().filter_map(|b| pair(&b.action)).map(|(a, b)| (a.clone(), b.clone())).collect();
+        pairs.sort();
+        pairs.dedup();
+        pairs
+    }
+
     /// True if any button (not a macro step) is `mic_mute`.
     pub fn shows_mic_mute(&self) -> bool {
         self.buttons().any(|b| b.action == Action::MicMute)
@@ -498,6 +533,11 @@ pub struct EditButton {
     pub stat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
+    /// An empty name from the editor means none.
+    #[serde(default, deserialize_with = "none_if_empty", skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    #[serde(default, deserialize_with = "none_if_empty", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -536,6 +576,10 @@ pub struct EditStep {
     pub keys: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, deserialize_with = "none_if_empty", skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    #[serde(default, deserialize_with = "none_if_empty", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -617,6 +661,8 @@ struct RawButton {
     // Untyped, so an invalid stat or layout gets the same error regardless of type.
     stat: RawField,
     layout: RawField,
+    scene: RawField,
+    filter: RawField,
     row: RawField,
     col: RawField,
     size: RawField,
@@ -970,7 +1016,7 @@ fn parse_action(
                 .ok_or_else(|| err(span.clone(), format!("unknown page `{target}`")))?;
             Action::Page { page }
         }
-        name @ ("obs_scene" | "obs_mute" | "obs_record" | "obs_stream" | "obs_replay"
+        name @ ("obs_scene" | "obs_mute" | "obs_source" | "obs_filter" | "obs_record" | "obs_stream" | "obs_replay"
         | "obs_replay_save" | "obs_virtualcam" | "obs_studio" | "obs_transition"
         | "obs_record_pause" | "obs_screenshot") => {
             if !ctx.obs {
@@ -984,9 +1030,22 @@ fn parse_action(
                     .filter(|target| !target.is_empty())
                     .ok_or_else(|| err(span.clone(), format!("`{name}` needs `target`")))
             };
+            let named = |field: &str, raw: &RawField| {
+                raw_string(src, &span, raw, field, prefix)?
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| err(span.clone(), format!("`{name}` needs `{field}`")))
+            };
             match name {
                 "obs_scene" => Action::ObsScene { scene: target()? },
                 "obs_mute" => Action::ObsMute { input: target()? },
+                "obs_source" => Action::ObsSource {
+                    scene: named("scene", &b.scene)?,
+                    source: target()?,
+                },
+                "obs_filter" => Action::ObsFilter {
+                    source: target()?,
+                    filter: named("filter", &b.filter)?,
+                },
                 "obs_record" => Action::ObsRecord,
                 "obs_stream" => Action::ObsStream,
                 "obs_replay" => Action::ObsReplay,
@@ -1068,6 +1127,8 @@ fn parse_step(
         // A stat or player step says `cannot be a step` below instead.
         ("stat", s.stat.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "stat")),
         ("layout", s.layout.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "player")),
+        ("scene", s.scene.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "obs_source")),
+        ("filter", s.filter.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "obs_filter")),
     ];
     if let Some((name, _)) = forbidden.iter().find(|(_, present)| *present) {
         return Err(err(format!("steps do not take `{name}`")));
@@ -1080,6 +1141,8 @@ fn parse_step(
             args: raw_string(src, &span, &s.args, "args", &prefix)?,
             keys: s.keys.as_ref().map(|k| k.get_ref().clone()),
             text: raw_string(src, &span, &s.text, "text", &prefix)?,
+            scene: raw_string(src, &span, &s.scene, "scene", &prefix)?,
+            filter: raw_string(src, &span, &s.filter, "filter", &prefix)?,
         })
     };
     match (&s.action, &s.wait) {
@@ -1091,7 +1154,7 @@ fn parse_step(
                 .as_integer()
                 .filter(|ms| (1..=MAX_WAIT_MS).contains(ms))
                 .ok_or_else(|| err("`wait` must be 1 to 10000 ms".into()))?;
-            if s.target.is_some() || s.args.is_some() || s.keys.is_some() || s.text.is_some() {
+            if s.target.is_some() || s.args.is_some() || s.keys.is_some() || s.text.is_some() || s.scene.is_some() || s.filter.is_some() {
                 return Err(err("`wait` takes no other fields".into()));
             }
             let step = Step::Wait(std::time::Duration::from_millis(ms as u64));
@@ -1144,6 +1207,12 @@ fn parse_button(
     }
     if b.layout.is_some() && act.get_ref() != "player" {
         return Err(err(span, "only `player` takes `layout`".into()));
+    }
+    if b.scene.is_some() && act.get_ref() != "obs_source" {
+        return Err(err(span, "only `obs_source` takes `scene`".into()));
+    }
+    if b.filter.is_some() && act.get_ref() != "obs_filter" {
+        return Err(err(span, "only `obs_filter` takes `filter`".into()));
     }
     if multi && b.repeat.is_some() {
         return Err(err(span, "`multi` does not take `repeat`".into()));
@@ -1259,6 +1328,8 @@ fn parse_button(
         text: raw_string(src, &span, &b.text, "text", "")?,
         stat: raw_string(src, &span, &b.stat, "stat", "")?,
         layout: raw_string(src, &span, &b.layout, "layout", "")?,
+        scene: raw_string(src, &span, &b.scene, "scene", "")?,
+        filter: raw_string(src, &span, &b.filter, "filter", "")?,
         row,
         col,
         size: raw_size,
@@ -2688,6 +2759,38 @@ action = \"adguard_protection\"
     }
 
     #[test]
+    fn obs_source_and_filter_parse_and_round_trip() {
+        let src = "[obs]\n[[button]]\nlabel='Cam'\naction='obs_source'\ntarget='Cam'\nscene='Game'\n\
+                   [[button]]\nlabel='Blur'\naction='obs_filter'\ntarget='Cam'\nfilter='Blur'\n";
+        let deck = parse(src).unwrap();
+        assert_eq!(deck.button(0).unwrap().action, Action::ObsSource { scene: "Game".into(), source: "Cam".into() });
+        assert_eq!(deck.button(1).unwrap().action, Action::ObsFilter { source: "Cam".into(), filter: "Blur".into() });
+        let edit = parse_edit(src).unwrap();
+        let toml = to_toml(&edit).unwrap();
+        assert!(toml.contains("scene = \"Game\"") && toml.contains("filter = \"Blur\""), "{toml}");
+        assert_eq!(parse_edit(&toml).unwrap(), edit);
+        assert_eq!(parse(&toml).unwrap().pages, deck.pages);
+        assert_eq!(deck.obs_items(), [("Game".to_owned(), "Cam".to_owned())]);
+        assert_eq!(deck.obs_filters(), [("Cam".to_owned(), "Blur".to_owned())]);
+    }
+
+    #[test]
+    fn scene_and_filter_fields_only_on_their_action() {
+        let e = one_button("action='obs_scene'\ntarget='A'\nfilter='x'\n").unwrap_err();
+        assert!(e.contains("`filter`"), "{e}");
+        let e = one_button("action='obs_filter'\ntarget='A'\nfilter='x'\nscene='y'\n").unwrap_err();
+        assert!(e.contains("`scene`"), "{e}");
+        let e = one_button("action='obs_source'\ntarget='Cam'\n").unwrap_err();
+        assert!(e.contains("`scene`"), "{e}");
+        let e = one_button("action='obs_filter'\ntarget='Cam'\n").unwrap_err();
+        assert!(e.contains("`filter`"), "{e}");
+        let e = one_button("action='obs_source'\nscene='Game'\n").unwrap_err();
+        assert!(e.contains("`obs_source` needs `target`"), "{e}");
+        let e = steps_deck("{action='obs_scene', target='A', scene='x'}").unwrap_err();
+        assert!(e.contains("step 1: steps do not take `scene`"), "{e}");
+    }
+
+    #[test]
     fn discord_actions_parse_with_default_or_own_keys() {
         let d = parse(
             "[[button]]\nlabel='m'\naction='discord_mute'\n\
@@ -2779,6 +2882,8 @@ repeat=false
             ("obs_record", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
             ("obs_stream", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
             ("obs_mute", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
+            ("obs_source", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
+            ("obs_filter", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
         ] {
             let e = parse(&format!(
                 "columns = 4\n\n[[button]]\nlabel='x'\naction='{action}'\ntarget='T'\n\n{other}"
@@ -2790,18 +2895,22 @@ repeat=false
 
     #[test]
     fn new_obs_actions_round_trip_as_buttons_and_macro_steps() {
-        for (name, action) in [
-            ("obs_replay", Action::ObsReplay),
-            ("obs_replay_save", Action::ObsReplaySave),
-            ("obs_virtualcam", Action::ObsVirtualCam),
-            ("obs_studio", Action::ObsStudio),
-            ("obs_transition", Action::ObsTransition),
-            ("obs_record_pause", Action::ObsRecordPause),
-            ("obs_screenshot", Action::ObsScreenshot),
+        for (name, fields, action) in [
+            ("obs_source", "target='Cam', scene='Game'", Action::ObsSource { scene: "Game".into(), source: "Cam".into() }),
+            ("obs_filter", "target='Cam', filter='Blur'", Action::ObsFilter { source: "Cam".into(), filter: "Blur".into() }),
+            ("obs_replay", "", Action::ObsReplay),
+            ("obs_replay_save", "", Action::ObsReplaySave),
+            ("obs_virtualcam", "", Action::ObsVirtualCam),
+            ("obs_studio", "", Action::ObsStudio),
+            ("obs_transition", "", Action::ObsTransition),
+            ("obs_record_pause", "", Action::ObsRecordPause),
+            ("obs_screenshot", "", Action::ObsScreenshot),
         ] {
+            let lines = fields.replace(", ", "\n");
+            let step = if fields.is_empty() { String::new() } else { format!(", {fields}") };
             let src = format!(
-                "[[button]]\nlabel='OBS'\naction='{name}'\n\
-                 [[button]]\nlabel='Macro'\naction='multi'\nsteps=[{{action='{name}'}}]\n"
+                "[[button]]\nlabel='OBS'\naction='{name}'\n{lines}\n\
+                 [[button]]\nlabel='Macro'\naction='multi'\nsteps=[{{action='{name}'{step}}}]\n"
             );
             assert!(parse(&src)
                 .unwrap_err()
@@ -2817,7 +2926,7 @@ repeat=false
                     steps: vec![Step::Run(action)]
                 }
             );
-            let repeat = format!("[obs]\n[[button]]\nlabel='OBS'\naction='{name}'\nrepeat=true");
+            let repeat = format!("[obs]\n[[button]]\nlabel='OBS'\naction='{name}'\n{lines}\nrepeat=true");
             assert!(parse(&repeat)
                 .unwrap_err()
                 .ends_with(&format!("`{name}` does not take `repeat`")));
@@ -3142,7 +3251,7 @@ action='now_playing'
             serde_json::from_str::<EditStep>(ok).unwrap();
         }
         assert!(serde_json::from_str::<EditStep>(r#"{"action":"mute","evil":1}"#).is_err());
-        let wait = EditStep { action: None, wait: Some(100), target: None, args: None, keys: None, text: None };
+        let wait = EditStep { action: None, wait: Some(100), target: None, args: None, keys: None, text: None, scene: None, filter: None };
         assert_eq!(serde_json::to_string(&wait).unwrap(), r#"{"wait":100}"#);
     }
 }

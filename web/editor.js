@@ -15,7 +15,7 @@ const ACTIONS = {
   page: ["page"],
   text: ["text"], url: ["target"], multi: ["steps"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
-  obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [],
+  obs_scene: ["target"], obs_mute: ["target"], obs_source: ["target", "scene"], obs_filter: ["target", "filter"], obs_record: [], obs_stream: [],
   obs_replay: [], obs_replay_save: [], obs_virtualcam: [], obs_studio: [], obs_transition: [], obs_record_pause: [], obs_screenshot: [],
   now_playing: [], stat: ["stat"], player: [],
   discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [], mic_mute: [],
@@ -23,20 +23,22 @@ const ACTIONS = {
 // Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
 const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+F13", discord_deafen: "Ctrl+Shift+F14" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_source", "obs_filter", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
   url: ["Link", "https://example.com"],
   obs_scene: ["Scene", "Scene name in OBS"],
   obs_mute: ["Audio source", "Audio source name in OBS"],
+  obs_source: ["Source", "Source name in OBS"],
+  obs_filter: ["Source", "Source or scene name in OBS"],
 };
 // Steps have no presets, so "Own …" would read oddly there.
 const STEP_NAMES = {
   launch: "Launch a program, file or URL", hotkey: "Hotkey",
   discord_mute: "Discord: mute", discord_deafen: "Discord: deafen", discord_sound: "Discord: sound", mic_mute: "Mute microphone",
 };
-const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute",
+const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_source", "obs_filter",
   "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
 // Each key's category, derived from the action as on the deck (data-cat).
 const CAT = {
@@ -45,8 +47,15 @@ const CAT = {
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
 const catOf = (a) => CAT[a] || (a.startsWith("obs_") ? "plugin" : "system");
-// obs_scene and obs_mute offer OBS's names: the endpoint and the datalist for each.
-const OBS_LIST = { obs_scene: ["scenes", "obs-scenes"], obs_mute: ["inputs", "obs-inputs"] };
+// The OBS actions offer OBS's names: per field, its endpoint and datalist, and the field a list depends on, if any.
+const OBS_LISTS = {
+  obs_scene: [["target", "scenes", "obs-scenes"]],
+  obs_mute: [["target", "inputs", "obs-inputs"]],
+  obs_source: [["scene", "scenes", "obs-scenes"], ["target", "items", "obs-items", "scene"]],
+  obs_filter: [["target", "sources", "obs-sources"], ["filter", "filters", "obs-filters", "target"]],
+};
+// The query parameter of a dependent list.
+const OBS_QUERY = { items: "scene", filters: "source" };
 const OBS_NO_LIST = "OBS is not connected, so there is no list. Type the name as OBS shows it.";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
@@ -295,6 +304,10 @@ function actionProblem(k, c, names) {
   if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first.";
   if (a === "obs_scene" && !k.target) return "Enter a scene name.";
   if (a === "obs_mute" && !k.target) return "Enter an audio source name.";
+  if (a === "obs_source" && !k.scene) return "Enter a scene name.";
+  if (a === "obs_source" && !k.target) return "Enter a source name.";
+  if (a === "obs_filter" && !k.target) return "Enter a source name.";
+  if (a === "obs_filter" && !k.filter) return "Enter a filter name.";
   if (a === "text") {
     const t = (k.text || "").replace(/\r\n/g, "\n");
     if (!t) return "Enter the text to type.";
@@ -1451,13 +1464,15 @@ function renderForm() {
   $("f-target-name").textContent = targetName;
   $("f-target").placeholder = targetHint;
   setVal($("f-target"), k.target || "");
-  if (!OBS_LIST[k.action]) {
+  setVal($("f-scene"), k.scene || "");
+  setVal($("f-filter"), k.filter || "");
+  if (!OBS_LISTS[k.action]) {
     obsFor = null;
-    $("f-target").removeAttribute("list");
+    for (const id of ["f-target", "f-scene", "f-filter"]) $(id).removeAttribute("list");
     $("f-target-hint").hidden = true;
   } else if (!obsFor || obsFor[0] !== k || obsFor[1] !== k.action) {
     obsFor = [k, k.action];
-    obsNames(k.action, $("f-target"), $("f-target-hint"));
+    obsNames(k.action, k, formInputs(), $("f-target-hint"));
   }
   setVal($("f-args"), k.args || "");
   $("f-keys").placeholder = DISCORD_KEYS[k.action] || "ctrl+shift+m";
@@ -1503,16 +1518,29 @@ function renderForm() {
   $("f-repeat").checked = k.repeat ?? REPEAT_DEFAULT.includes(k.action);
 }
 
-/** Fills the datalist of an obs_scene or obs_mute field from OBS; free text still works. The hint says why a list is missing. */
-async function obsNames(action, input, hint) {
-  const [path, id] = OBS_LIST[action];
-  input.setAttribute("list", id);
-  const { status, data } = await api("GET", "/api/editor/obs/" + path);
-  if (input.getAttribute("list") !== id) return; // the field has moved on to another action
-  const names = status === 200 && data && Array.isArray(data.names) ? data.names.filter((n) => typeof n === "string") : null;
-  if (names) $(id).replaceChildren(...names.map((n) => new Option(n)));
-  hint.textContent = names ? "" : OBS_NO_LIST;
-  hint.hidden = !!names;
+const formInputs = () => ({ target: $("f-target"), scene: $("f-scene"), filter: $("f-filter") });
+
+/**
+ * Fills the datalists of an OBS action's fields from OBS; free text still works. `o` is the key or step that holds the values,
+ * `inputs` maps its fields to their inputs. `only` reloads just the lists that depend on that field.
+ * The hint says why the first list is missing; a dependent list that fails stays empty.
+ */
+async function obsNames(a, o, inputs, hint, only) {
+  for (const [field, path, id, from] of OBS_LISTS[a]) {
+    if (only && from !== only) continue;
+    const input = inputs[field];
+    input.setAttribute("list", id);
+    if (from && !o[from]) { $(id).replaceChildren(); continue; } // nothing to ask about yet
+    const query = from ? "?" + OBS_QUERY[path] + "=" + encodeURIComponent(o[from]) : "";
+    const { status, data } = await api("GET", "/api/editor/obs/" + path + query);
+    if (input.getAttribute("list") !== id) return; // the field has moved on to another action
+    const names = status === 200 && data && Array.isArray(data.names) ? data.names.filter((n) => typeof n === "string") : null;
+    $(id).replaceChildren(...(names || []).map((n) => new Option(n)));
+    if (!from) {
+      hint.textContent = names ? "" : OBS_NO_LIST;
+      hint.hidden = !!names;
+    }
+  }
 }
 
 const waitTotal = (steps) => steps.reduce((t, s) => t + (Number.isInteger(s.wait) ? s.wait : 0), 0);
@@ -1618,17 +1646,20 @@ function stepRow(k, s, i) {
     return li;
   }
   const fields = ACTIONS[a] || [];
+  const inputs = {};
+  if (fields.includes("scene")) field("Scene", (inputs.scene = textInput("scene", "Scene name in OBS")));
   if (fields.includes("target")) {
     const [name, hint] = TARGET_FIELD[a] || TARGET_FIELD.launch;
-    const inp = textInput("target", hint);
-    field(name, inp);
-    if (OBS_LIST[a]) {
-      const p = document.createElement("p");
-      p.className = "hint";
-      p.hidden = true;
-      li.append(p);
-      obsNames(a, inp, p);
-    }
+    field(name, (inputs.target = textInput("target", hint)));
+  }
+  if (fields.includes("filter")) field("Filter", (inputs.filter = textInput("filter", "Filter name in OBS")));
+  if (OBS_LISTS[a]) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.hidden = true;
+    li.append(p);
+    obsNames(a, s, inputs, p);
+    for (const [name, inp] of Object.entries(inputs)) inp.addEventListener("change", () => obsNames(a, s, inputs, p, name));
   }
   if (fields.includes("args")) field("Arguments", textInput("args"));
   if (fields.includes("keys")) {
@@ -1797,7 +1828,7 @@ async function chooseAction(tile) {
   }
   if (!guarded(page(), k, () => {
     linkOf.delete(k);
-    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
+    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, scene: null, filter: null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
   })) return;
   formPreset = null;
   formOwn = false;
@@ -2412,6 +2443,15 @@ function wire() {
   });
   text("f-label", "label");
   text("f-target", "target");
+  text("f-scene", "scene");
+  text("f-filter", "filter");
+  // A list that depends on another field is asked again once that field is committed.
+  for (const field of ["scene", "target"]) {
+    $("f-" + field).addEventListener("change", () => {
+      const k = button();
+      if (k && OBS_LISTS[k.action]) obsNames(k.action, k, formInputs(), $("f-target-hint"), field);
+    });
+  }
   text("f-args", "args");
   text("f-keys", "keys");
   $("f-text").addEventListener("input", (e) => {

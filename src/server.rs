@@ -11,7 +11,7 @@ use axum::{
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         rejection::{BytesRejection, JsonRejection},
-        ConnectInfo, DefaultBodyLimit, FromRequest, Path as UrlPath, Request, State,
+        ConnectInfo, DefaultBodyLimit, FromRequest, Path as UrlPath, Query, Request, State,
     },
     http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
@@ -65,6 +65,9 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
         url: o.url.clone(),
         password: o.password.clone(),
         inputs: deck.obs_inputs(),
+        items: deck.obs_items(),
+        filters: deck.obs_filters(),
+        volumes: Vec::new(),
     }));
     let kinds = deck.stat_kinds();
     st.wants.set(
@@ -246,6 +249,8 @@ fn category(a: &Action) -> &'static str {
         | Action::ObsRecord
         | Action::ObsStream
         | Action::ObsMute { .. }
+        | Action::ObsSource { .. }
+        | Action::ObsFilter { .. }
         | Action::ObsReplay
         | Action::ObsReplaySave
         | Action::ObsVirtualCam
@@ -324,6 +329,14 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Stat { stat } => button["stat"] = json!(stat.as_str()),
                         // The UI lights these by name from the live state.
                         Action::ObsScene { scene: target } | Action::ObsMute { input: target } => button["target"] = json!(target),
+                        Action::ObsSource { scene, source } => {
+                            button["target"] = json!(source);
+                            button["scene"] = json!(scene);
+                        }
+                        Action::ObsFilter { source, filter } => {
+                            button["target"] = json!(source);
+                            button["filter"] = json!(filter);
+                        }
                         _ => {}
                     }
                     id += 1;
@@ -633,6 +646,8 @@ async fn run_integration(st: &AppState, action: Action, approved: Option<&Integr
         Action::ObsRecord => ObsCommand::ToggleRecord,
         Action::ObsStream => ObsCommand::ToggleStream,
         Action::ObsMute { input } => ObsCommand::ToggleMute(input),
+        Action::ObsSource { scene, source } => ObsCommand::ToggleSource { scene, source },
+        Action::ObsFilter { source, filter } => ObsCommand::ToggleFilter { source, filter },
         Action::ObsReplay => ObsCommand::ToggleReplay,
         Action::ObsReplaySave => ObsCommand::SaveReplay,
         Action::ObsVirtualCam => ObsCommand::ToggleVirtualCam,
@@ -909,6 +924,9 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
         let (scenes, inputs) = (deck.obs_scenes(), deck.obs_inputs());
         let muted: serde_json::Map<_, _> =
             o.inputs_muted.into_iter().filter(|(name, _)| inputs.contains(name)).map(|(name, m)| (name, json!(m))).collect();
+        let (item_pairs, filter_pairs) = (deck.obs_items(), deck.obs_filters());
+        let items: Vec<_> = o.items.into_iter().filter(|(pair, _)| item_pairs.contains(pair)).map(|((scene, source), on)| json!({ "scene": scene, "source": source, "on": on })).collect();
+        let filters: Vec<_> = o.filters.into_iter().filter(|(pair, _)| filter_pairs.contains(pair)).map(|((source, filter), on)| json!({ "source": source, "filter": filter, "on": on })).collect();
         json!({
             "scene": o.scene.filter(|scene| scenes.contains(scene)),
             "recording": o.recording,
@@ -918,6 +936,8 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "studio": o.studio,
             "record_paused": o.record_paused,
             "inputs_muted": muted,
+            "items": items,
+            "filters": filters,
         })
     });
     let kinds = deck.stat_kinds();
@@ -1247,6 +1267,14 @@ async fn editor_obs_names(st: Shared, command: ObsCommand) -> Response {
             let failure = obs_failure(error);
             err(failure.status, &failure.reply)
         }
+    }
+}
+
+/// A list that depends on one query parameter; a missing or empty one is a 400.
+async fn editor_obs_param(st: Shared, mut query: std::collections::HashMap<String, String>, name: &str, command: fn(String) -> ObsCommand) -> Response {
+    match query.remove(name).filter(|value| !value.is_empty()) {
+        Some(value) => editor_obs_names(st, command(value)).await,
+        None => err(StatusCode::BAD_REQUEST, &format!("Needs the `{name}` parameter")),
     }
 }
 
@@ -1655,6 +1683,9 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
         .route("/obs/scenes", get(|State(st)| editor_obs_names(st, ObsCommand::ListScenes)))
         .route("/obs/inputs", get(|State(st)| editor_obs_names(st, ObsCommand::ListInputs)))
+        .route("/obs/sources", get(|State(st)| editor_obs_names(st, ObsCommand::ListSources)))
+        .route("/obs/items", get(|State(st), Query(q)| editor_obs_param(st, q, "scene", |scene| ObsCommand::ListItems { scene })))
+        .route("/obs/filters", get(|State(st), Query(q)| editor_obs_param(st, q, "source", |source| ObsCommand::ListFilters { source })))
         .route("/obs/setup", post(editor_obs_setup).layer(Extension(obs_appdata)))
         .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND })
         .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
@@ -4116,6 +4147,9 @@ mod tests {
             url: fake.url.clone(),
             password: None,
             inputs: vec![],
+            items: vec![],
+            filters: vec![],
+            volumes: vec![],
         }));
         let _ = tokio::time::timeout(Duration::from_secs(2), state_rx.wait_for(|s| s.is_some()))
             .await
@@ -4571,6 +4605,7 @@ mod tests {
             studio: None,
             record_paused: Some(true),
             inputs_muted: [("Mic".to_owned(), true), ("Other".to_owned(), false)].into(),
+            ..obs::ObsState::default()
         })
     }
 
@@ -4593,7 +4628,8 @@ mod tests {
             v["obs"],
             json!({
                 "scene": "Spiel", "recording": true, "streaming": false, "inputs_muted": { "Mic": true },
-                "replay": true, "virtualcam": false, "studio": null, "record_paused": true
+                "replay": true, "virtualcam": false, "studio": null, "record_paused": true,
+                "items": [], "filters": []
             })
         );
 
@@ -4608,6 +4644,108 @@ mod tests {
         let v: Value = serde_json::from_str(&texts[2]).unwrap();
         assert_eq!(v["obs"], Value::Null);
         assert!(texts.iter().all(|t| !t.contains("Geheim") && !t.contains("Other")), "{texts:?}");
+    }
+
+    const ITEM_TOML: &str = "port = 0\n[obs]\n\
+        [[button]]\nlabel='Cam'\naction='obs_source'\ntarget='Cam'\nscene='Game'\n\
+        [[button]]\nlabel='Blur'\naction='obs_filter'\ntarget='Cam'\nfilter='Blur'\n";
+
+    #[tokio::test]
+    async fn deck_json_carries_scene_and_filter() {
+        let f = fx_with(ITEM_TOML, config::parse(ITEM_TOML).unwrap());
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let buttons = all_buttons(&v);
+        assert_eq!((buttons[0]["kind"].clone(), buttons[1]["kind"].clone()), (json!("obs_source"), json!("obs_filter")));
+        assert_eq!((buttons[0]["target"].clone(), buttons[0]["scene"].clone()), (json!("Cam"), json!("Game")));
+        assert_eq!((buttons[1]["target"].clone(), buttons[1]["filter"].clone()), (json!("Cam"), json!("Blur")));
+        assert!(buttons[0].get("filter").is_none() && buttons[1].get("scene").is_none());
+        assert_eq!(buttons[0]["cat"], "plugin");
+    }
+
+    #[tokio::test]
+    async fn live_message_lists_only_deck_items_and_filters() {
+        let f = fx_with(ITEM_TOML, config::parse(ITEM_TOML).unwrap());
+        let t = pair(&f).await;
+        let pair_of = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        f.obs.state.send(Some(obs::ObsState {
+            items: [(pair_of("Game", "Cam"), true), (pair_of("Game", "Geheim"), true)].into(),
+            filters: [(pair_of("Cam", "Blur"), false), (pair_of("Cam", "Geheim"), true)].into(),
+            ..obs::ObsState::default()
+        })).unwrap();
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let text = live_text(next_msg(&mut ws).await);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["obs"]["items"], json!([{ "scene": "Game", "source": "Cam", "on": true }]));
+        assert_eq!(v["obs"]["filters"], json!([{ "source": "Cam", "filter": "Blur", "on": false }]));
+        assert!(!text.contains("Geheim"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn press_obs_source_and_filter_map_to_commands() {
+        let mut f = fx_with(ITEM_TOML, config::parse(ITEM_TOML).unwrap());
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        for (id, want) in [
+            ObsCommand::ToggleSource { scene: "Game".into(), source: "Cam".into() },
+            ObsCommand::ToggleFilter { source: "Cam".into(), filter: "Blur".into() },
+        ].into_iter().enumerate() {
+            let (s, v, cmd) = press_obs(&f, &mut commands, &t, &rev, id, Ok(())).await;
+            assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+            assert_eq!(cmd, want);
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_hands_items_and_filters_to_obs() {
+        let f = fx_with(ITEM_TOML, config::parse(ITEM_TOML).unwrap());
+        let settings = f.obs.settings.borrow().clone().expect("OBS settings");
+        assert_eq!(settings.items, [("Game".to_owned(), "Cam".to_owned())]);
+        assert_eq!(settings.filters, [("Cam".to_owned(), "Blur".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn editor_obs_items_needs_scene_param() {
+        let f = obs_editor_fixture();
+        for path in ["/api/editor/obs/items", "/api/editor/obs/items?scene=", "/api/editor/obs/filters", "/api/editor/obs/filters?other=x"] {
+            let (status, data, _) = obs_editor_call(&f, "GET", path, true).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {data}");
+            assert!(data["error"].is_string(), "{data}");
+        }
+        assert_eq!(obs_editor_call(&f, "GET", "/api/editor/obs/items", false).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn editor_obs_lists_items_sources_and_filters_from_fake() {
+        let fake = obs::fake::start("127.0.0.1:0", None).await;
+        fake.set_item("Game", "Cam", Some(true));
+        fake.set_filter("Cam", "Blur", Some(true));
+        let mut f = obs_editor_fixture();
+        let state = Arc::get_mut({
+            f.app = Router::new();
+            &mut f.state
+        })
+        .expect("fixture owns the state");
+        state.obs = obs::spawn_with(obs::Timing::FAST);
+        let mut state_rx = f.state.obs.subscribe();
+        f.state.obs.configure(Some(obs::ObsSettings {
+            url: fake.url.clone(),
+            password: None,
+            inputs: vec![],
+            items: vec![],
+            filters: vec![],
+            volumes: vec![],
+        }));
+        let _ = tokio::time::timeout(Duration::from_secs(2), state_rx.wait_for(|s| s.is_some())).await.unwrap().unwrap();
+        for (path, names) in [
+            ("/api/editor/obs/items?scene=Game", json!(["Cam"])),
+            ("/api/editor/obs/filters?source=Cam", json!(["Blur"])),
+            ("/api/editor/obs/sources", json!(["Camera", "Mic", "Szene A", "Szene B"])),
+        ] {
+            let (status, data, _) = obs_editor_call(&f, "GET", path, true).await;
+            assert_eq!((status, data), (StatusCode::OK, json!({ "names": names })), "{path}");
+        }
     }
 
     #[tokio::test]
@@ -5446,7 +5584,7 @@ mod tests {
         let rev = deck_rev(&f, &t).await;
         let rec = spawn_press(&f, &t, &rev, 0);
         until(|| f.state.macro_lock.try_lock().is_err()).await;
-        f.state.obs.configure(Some(obs::ObsSettings { url: "ws://127.0.0.1:2".into(), password: None, inputs: vec![] }));
+        f.state.obs.configure(Some(obs::ObsSettings { url: "ws://127.0.0.1:2".into(), password: None, inputs: vec![], items: vec![], filters: vec![], volumes: vec![] }));
         let stopped = (StatusCode::CONFLICT, json!({ "error": "Step 2 of 2 failed: The configuration changed; the macro stopped" }));
         assert_eq!(rec.await.unwrap(), stopped);
         assert!(commands.try_recv().is_err(), "obs_record never reached OBS");

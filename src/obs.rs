@@ -25,9 +25,15 @@ pub struct ObsSettings {
     pub url: String,
     pub password: Option<String>,
     pub inputs: Vec<String>,
+    /// The (scene, source) pairs of the deck's `obs_source` buttons.
+    pub items: Vec<(String, String)>,
+    /// The (source, filter) pairs of the deck's `obs_filter` buttons.
+    pub filters: Vec<(String, String)>,
+    /// The inputs of the deck's volume sliders.
+    pub volumes: Vec<String>,
 }
 
-/// Same server and login. `inputs` only drives the mute queries, so a button edit keeps the connection.
+/// Same server and login. The lists only drive the state queries, so a button edit keeps the connection.
 pub fn same_connection(a: Option<&ObsSettings>, b: Option<&ObsSettings>) -> bool {
     a.map(|s| (&s.url, &s.password)) == b.map(|s| (&s.url, &s.password))
 }
@@ -38,6 +44,9 @@ impl fmt::Debug for ObsSettings {
             .field("url", &self.url)
             .field("password", &"***")
             .field("inputs", &self.inputs)
+            .field("items", &self.items)
+            .field("filters", &self.filters)
+            .field("volumes", &self.volumes)
             .finish()
     }
 }
@@ -52,6 +61,10 @@ pub struct ObsState {
     pub studio: Option<bool>,
     pub record_paused: Option<bool>,
     pub inputs_muted: BTreeMap<String, bool>,
+    /// (scene, source) to whether the scene item is shown.
+    pub items: BTreeMap<(String, String), bool>,
+    /// (source, filter) to whether the filter is on.
+    pub filters: BTreeMap<(String, String), bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +82,11 @@ pub enum ObsCommand {
     Screenshot,
     ListScenes,
     ListInputs,
+    ToggleSource { scene: String, source: String },
+    ToggleFilter { source: String, filter: String },
+    ListItems { scene: String },
+    ListSources,
+    ListFilters { source: String },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -235,9 +253,9 @@ pub fn auth_string(password: &str, salt: &str, challenge: &str) -> String {
 }
 
 fn identify(hello: &Value, password: Option<&str>) -> Result<String, &'static str> {
-    // General, Scenes, Inputs, Outputs and Ui (studio mode).
+    // General, Scenes, Inputs, Outputs, Filters, SceneItems and Ui (studio mode).
     let mut message =
-        json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 77 | (1 << 10)}});
+        json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 77 | 32 | 128 | (1 << 10)}});
     if let Some(auth) = hello["d"].get("authentication") {
         let password = password.ok_or("OBS requires a password; set it in [obs]")?;
         let salt = auth["salt"]
@@ -298,6 +316,27 @@ fn command_request(cmd: &ObsCommand) -> (&'static str, Option<Value>, FollowUp) 
         ObsCommand::Screenshot => ("GetRecordDirectory", None, FollowUp::ScreenshotDirectory),
         ObsCommand::ListScenes => ("GetSceneList", None, FollowUp::ListScenes),
         ObsCommand::ListInputs => ("GetInputList", None, FollowUp::ListInputs),
+        ObsCommand::ToggleSource { scene, source } => (
+            "GetSceneItemId",
+            Some(json!({"sceneName": scene, "sourceName": source})),
+            FollowUp::SourceItemId(scene.clone()),
+        ),
+        ObsCommand::ToggleFilter { source, filter } => (
+            "GetSourceFilter",
+            Some(json!({"sourceName": source, "filterName": filter})),
+            FollowUp::FilterGet(source.clone(), filter.clone()),
+        ),
+        ObsCommand::ListItems { scene } => (
+            "GetSceneItemList",
+            Some(json!({"sceneName": scene})),
+            FollowUp::ListItems,
+        ),
+        ObsCommand::ListSources => ("GetInputList", None, FollowUp::ListSourceInputs),
+        ObsCommand::ListFilters { source } => (
+            "GetSourceFilterList",
+            Some(json!({"sourceName": source})),
+            FollowUp::ListFilters,
+        ),
     }
 }
 
@@ -309,6 +348,11 @@ enum Query {
     VirtualCam,
     Studio,
     InputMute(String),
+    /// (scene, source): reads the item id, then asks ItemEnabled.
+    ItemId(String, String),
+    ItemEnabled(String, String, i64),
+    /// (source, filter)
+    Filter(String, String),
 }
 
 impl Query {
@@ -321,6 +365,27 @@ impl Query {
             Self::VirtualCam => ("GetVirtualCamStatus", None),
             Self::Studio => ("GetStudioModeEnabled", None),
             Self::InputMute(name) => ("GetInputMute", Some(json!({"inputName": name}))),
+            Self::ItemId(scene, source) => (
+                "GetSceneItemId",
+                Some(json!({"sceneName": scene, "sourceName": source})),
+            ),
+            Self::ItemEnabled(scene, _, id) => (
+                "GetSceneItemEnabled",
+                Some(json!({"sceneName": scene, "sceneItemId": id})),
+            ),
+            Self::Filter(source, filter) => (
+                "GetSourceFilter",
+                Some(json!({"sourceName": source, "filterName": filter})),
+            ),
+        }
+    }
+
+    /// Which map and key a scene item or filter query fills: `(is_item, (scene or source, source or filter))`.
+    fn pair(&self) -> Option<(bool, (&str, &str))> {
+        match self {
+            Self::ItemId(a, b) | Self::ItemEnabled(a, b, _) => Some((true, (a, b))),
+            Self::Filter(a, b) => Some((false, (a, b))),
+            _ => None,
         }
     }
 
@@ -372,6 +437,17 @@ fn apply_query(state: &mut ObsState, q: &Query, response_data: &Value) {
         Query::InputMute(name) => {
             if let Some(muted) = response_data["inputMuted"].as_bool() {
                 state.inputs_muted.insert(name.clone(), muted);
+            }
+        }
+        Query::ItemId(..) => {}
+        Query::ItemEnabled(scene, source, _) => {
+            if let Some(on) = response_data["sceneItemEnabled"].as_bool() {
+                state.items.insert((scene.clone(), source.clone()), on);
+            }
+        }
+        Query::Filter(source, filter) => {
+            if let Some(on) = response_data["filterEnabled"].as_bool() {
+                state.filters.insert((source.clone(), filter.clone()), on);
             }
         }
     }
@@ -700,6 +776,14 @@ enum FollowUp {
     ListScenes,
     ListInputs,
     AudioProbes(Vec<String>),
+    /// Holds the scene while the item id is read.
+    SourceItemId(String),
+    SourceEnabled(String, i64),
+    FilterGet(String, String),
+    ListItems,
+    ListSourceInputs,
+    ListSourceScenes(Vec<String>),
+    ListFilters,
 }
 
 impl FollowUp {
@@ -790,6 +874,42 @@ impl FollowUp {
                     ReplyStep::ProbeAudio(names)
                 }
             }
+            Self::SourceItemId(scene) => {
+                let id = data["sceneItemId"].as_i64().ok_or_else(invalid)?;
+                ReplyStep::Request(
+                    "GetSceneItemEnabled",
+                    Some(json!({"sceneName": scene, "sceneItemId": id})),
+                    Self::SourceEnabled(scene, id),
+                )
+            }
+            Self::SourceEnabled(scene, id) => {
+                let on = data["sceneItemEnabled"].as_bool().ok_or_else(invalid)?;
+                ReplyStep::Request(
+                    "SetSceneItemEnabled",
+                    Some(json!({"sceneName": scene, "sceneItemId": id, "sceneItemEnabled": !on})),
+                    Self::Done,
+                )
+            }
+            Self::FilterGet(source, filter) => {
+                let on = data["filterEnabled"].as_bool().ok_or_else(invalid)?;
+                ReplyStep::Request(
+                    "SetSourceFilterEnabled",
+                    Some(json!({"sourceName": source, "filterName": filter, "filterEnabled": !on})),
+                    Self::Done,
+                )
+            }
+            Self::ListItems => ReplyStep::Reply(ObsReply::Names(names_of(&data["sceneItems"], "sourceName").ok_or_else(invalid)?)),
+            Self::ListFilters => ReplyStep::Reply(ObsReply::Names(names_of(&data["filters"], "filterName").ok_or_else(invalid)?)),
+            Self::ListSourceInputs => {
+                let names = names_of(&data["inputs"], "inputName").ok_or_else(invalid)?;
+                ReplyStep::Request("GetSceneList", None, Self::ListSourceScenes(names))
+            }
+            Self::ListSourceScenes(mut names) => {
+                names.extend(names_of(&data["scenes"], "sceneName").ok_or_else(invalid)?);
+                names.sort();
+                names.dedup();
+                ReplyStep::Reply(ObsReply::Names(names))
+            }
             Self::AudioProbes(names) => {
                 let results = d["results"]
                     .as_array()
@@ -805,6 +925,11 @@ impl FollowUp {
             }
         })
     }
+}
+
+/// The string ield of every entry of a JSON array, in order; None if it is not an array of such objects.
+fn names_of(list: &Value, field: &str) -> Option<Vec<String>> {
+    list.as_array()?.iter().map(|entry| entry[field].as_str().map(str::to_owned)).collect()
 }
 
 enum ReplyStep {
@@ -826,6 +951,8 @@ fn screenshot_filename() -> String {
 struct Requests {
     next_id: u64,
     pending: HashMap<String, Pending>,
+    /// (scene, sceneItemId) to the configured source, so an item event can be mapped back.
+    ids: HashMap<(String, i64), String>,
 }
 
 impl Requests {
@@ -899,11 +1026,30 @@ impl Requests {
             }
             Pending::Query(query) => {
                 if let Some(comment) = request_error(d) {
-                    if let Query::InputMute(name) = query {
+                    if let Query::InputMute(name) = &query {
                         let detail = format!("`{name}`: {comment}");
                         logln!("[obs] input {}", redact(&detail, secrets));
                     }
+                    // The scene item or filter is gone (code 600): it must stop lighting its button.
+                    if let Some((is_item, (a, b))) = query.pair() {
+                        if is_item {
+                            self.ids.retain(|(scene, _), source| !(scene == a && source == b));
+                        }
+                        state.send_if_modified(|current| {
+                            current.as_mut().is_some_and(|current| {
+                                let map = if is_item { &mut current.items } else { &mut current.filters };
+                                map.remove(&(a.to_owned(), b.to_owned())).is_some()
+                            })
+                        });
+                    }
                     return None;
+                }
+                if let Query::ItemId(scene, source) = &query {
+                    let id = d["responseData"]["sceneItemId"].as_i64()?;
+                    self.ids.insert((scene.clone(), id), source.clone());
+                    let next = Query::ItemEnabled(scene.clone(), source.clone(), id);
+                    let (kind, data) = next.request();
+                    return Some(self.message(kind, data, Pending::Query(next)));
                 }
                 state.send_if_modified(|current| {
                     let Some(current) = current.as_mut() else {
@@ -938,13 +1084,15 @@ async fn serve(
         .iter()
         .filter(|name| inputs.insert(name.as_str()))
         .map(|name| Query::InputMute(name.clone()));
+    let item_queries = session.items.iter().map(|(scene, source)| Query::ItemId(scene.clone(), source.clone()));
+    let filter_queries = session.filters.iter().map(|(source, filter)| Query::Filter(source.clone(), filter.clone()));
     for query in [Query::Scene, Query::Record, Query::Stream, Query::Replay, Query::VirtualCam, Query::Studio]
         .into_iter()
         .chain(input_queries)
+        .chain(item_queries)
+        .chain(filter_queries)
     {
-        let (kind, data) = query.request();
-        let message = requests.message(kind, data, Pending::Query(query));
-        before_deadline(deadline, socket.send(message)).await?;
+        send_query(socket, &mut requests, deadline, query).await?;
     }
 
     loop {
@@ -974,6 +1122,38 @@ async fn serve(
                                     requests.pending.retain(|_, pending| {
                                         !matches!(pending, Pending::Query(query) if query.superseded_by(d))
                                     });
+                                }
+                                let data = &d["eventData"];
+                                if let Some((is_item, key, on)) = watched_change(d, &requests.ids, &session.filters) {
+                                    // A reply OBS read before this event is stale.
+                                    requests.pending.retain(|_, pending| !matches!(pending,
+                                        Pending::Query(q @ (Query::ItemEnabled(..) | Query::Filter(..))) if q.pair() == Some((is_item, (key.0.as_str(), key.1.as_str())))));
+                                    state.send_if_modified(|current| {
+                                        current.as_mut().is_some_and(|current| {
+                                            let map = if is_item { &mut current.items } else { &mut current.filters };
+                                            map.insert(key, on) != Some(on)
+                                        })
+                                    });
+                                    continue;
+                                }
+                                // A created, removed or renamed item or filter: read the configured pairs it may concern again.
+                                let touched: Vec<Query> = match kind {
+                                    Some("SceneItemCreated" | "SceneItemRemoved") => session.items.iter()
+                                        .filter(|(scene, _)| data["sceneName"].as_str() == Some(scene.as_str()))
+                                        .map(|(scene, source)| Query::ItemId(scene.clone(), source.clone()))
+                                        .collect(),
+                                    Some("SourceFilterCreated" | "SourceFilterRemoved" | "SourceFilterNameChanged") => session.filters.iter()
+                                        .filter(|(source, filter)| {
+                                            data["sourceName"].as_str() == Some(source.as_str())
+                                                && [&data["filterName"], &data["oldFilterName"]].iter().any(|name| name.as_str() == Some(filter.as_str()))
+                                        })
+                                        .map(|(source, filter)| Query::Filter(source.clone(), filter.clone()))
+                                        .collect(),
+                                    _ => Vec::new(),
+                                };
+                                for query in touched {
+                                    requests.pending.retain(|_, pending| !matches!(pending, Pending::Query(q) if q.pair() == query.pair()));
+                                    send_query(socket, &mut requests, deadline, query).await?;
                                 }
                                 let configured = d["eventData"]["inputName"].as_str().filter(|name| inputs.contains(name));
                                 match (kind, configured) {
@@ -1019,6 +1199,38 @@ async fn serve(
             }
             _ = time::sleep_until(deadline) => return Err(missing_frame()),
         }
+    }
+}
+
+async fn send_query(
+    socket: &mut Socket,
+    requests: &mut Requests,
+    deadline: Instant,
+    query: Query,
+) -> Result<(), SessionEnd> {
+    let (kind, data) = query.request();
+    let message = requests.message(kind, data, Pending::Query(query));
+    before_deadline(deadline, socket.send(message)).await
+}
+
+/// The new state a scene item or filter event reports for a configured pair: `(is_item, key, on)`.
+fn watched_change(
+    d: &Value,
+    ids: &HashMap<(String, i64), String>,
+    filters: &[(String, String)],
+) -> Option<(bool, (String, String), bool)> {
+    let data = &d["eventData"];
+    match d["eventType"].as_str()? {
+        "SceneItemEnableStateChanged" => {
+            let scene = data["sceneName"].as_str()?;
+            let source = ids.get(&(scene.to_owned(), data["sceneItemId"].as_i64()?))?;
+            Some((true, (scene.to_owned(), source.clone()), data["sceneItemEnabled"].as_bool()?))
+        }
+        "SourceFilterEnableStateChanged" => {
+            let key = (data["sourceName"].as_str()?.to_owned(), data["filterName"].as_str()?.to_owned());
+            filters.contains(&key).then_some((false, key, data["filterEnabled"].as_bool()?))
+        }
+        _ => None,
     }
 }
 
@@ -1196,6 +1408,26 @@ pub mod fake {
             match muted {
                 Some(muted) => inputs.insert(name.into(), muted),
                 None => inputs.remove(name),
+            };
+        }
+
+        /// Adds (`Some(shown)`) or removes (`None`) a scene item. Its id is 7 plus its place in (scene, source) order.
+        pub fn set_item(&self, scene: &str, source: &str, shown: Option<bool>) {
+            let items = &mut self.shared.lock().unwrap().state.items;
+            let key = (scene.to_owned(), source.to_owned());
+            match shown {
+                Some(shown) => items.insert(key, shown),
+                None => items.remove(&key),
+            };
+        }
+
+        /// Adds (`Some(on)`) or removes (`None`) a filter.
+        pub fn set_filter(&self, source: &str, filter: &str, on: Option<bool>) {
+            let filters = &mut self.shared.lock().unwrap().state.filters;
+            let key = (source.to_owned(), filter.to_owned());
+            match on {
+                Some(on) => filters.insert(key, on),
+                None => filters.remove(&key),
             };
         }
 
@@ -1432,6 +1664,53 @@ pub mod fake {
                     )),
                 ))
             }
+            "GetSceneItemId" | "GetSceneItemEnabled" | "SetSceneItemEnabled" => {
+                let scene = data["sceneName"].as_str().unwrap_or_default();
+                let place = |source: Option<&str>, id: Option<i64>| {
+                    state.items.keys().enumerate().find(|(index, (s, name))| {
+                        s.as_str() == scene && (source.is_some_and(|source| source == name.as_str()) || id == Some(7 + *index as i64))
+                    }).map(|(index, key)| (7 + index as i64, key.clone()))
+                };
+                let found = place(data["sourceName"].as_str(), data["sceneItemId"].as_i64());
+                let Some((id, key)) = found else { return Err(scene) };
+                match kind {
+                    "GetSceneItemId" => Ok((json!({"sceneItemId": id}), None)),
+                    "GetSceneItemEnabled" => Ok((json!({"sceneItemEnabled": state.items[&key]}), None)),
+                    _ => {
+                        let on = data["sceneItemEnabled"].as_bool().unwrap_or_default();
+                        state.items.insert(key, on);
+                        Ok((
+                            json!({}),
+                            Some(event(
+                                128,
+                                "SceneItemEnableStateChanged",
+                                json!({"sceneName": scene, "sceneItemId": id, "sceneItemEnabled": on}),
+                            )),
+                        ))
+                    }
+                }
+            }
+            "GetSceneItemList" => {
+                let scene = data["sceneName"].as_str().unwrap_or_default();
+                let items: Vec<_> = state.items.keys().filter(|(s, _)| s.as_str() == scene).map(|(_, source)| json!({"sourceName": source})).collect();
+                Ok((json!({"sceneItems": items}), None))
+            }
+            "GetSourceFilter" | "SetSourceFilterEnabled" => {
+                let source = data["sourceName"].as_str().unwrap_or_default();
+                let key = (source.to_owned(), data["filterName"].as_str().unwrap_or_default().to_owned());
+                let on = state.filters.get_mut(&key).ok_or(source)?;
+                if kind == "GetSourceFilter" {
+                    return Ok((json!({"filterEnabled": on}), None));
+                }
+                *on = data["filterEnabled"].as_bool().unwrap_or_default();
+                let change = json!({"sourceName": key.0, "filterName": key.1, "filterEnabled": on});
+                Ok((json!({}), Some(event(32, "SourceFilterEnableStateChanged", change))))
+            }
+            "GetSourceFilterList" => {
+                let source = data["sourceName"].as_str().unwrap_or_default();
+                let filters: Vec<_> = state.filters.keys().filter(|(s, _)| s.as_str() == source).map(|(_, filter)| json!({"filterName": filter})).collect();
+                Ok((json!({"filters": filters}), None))
+            }
             "SetCurrentProgramScene" => {
                 let name = data["sceneName"].as_str().unwrap_or_default();
                 if !matches!(name, "Szene A" | "Szene B") {
@@ -1540,7 +1819,7 @@ mod tests {
         let hello = json!({"op": 0, "d": {"rpcVersion": 1}});
         assert_eq!(
             parse(identify(&hello, Some("x")).unwrap()),
-            json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 1101}})
+            json!({"op": 1, "d": {"rpcVersion": 1, "eventSubscriptions": 1261}})
         );
         let hello = json!({"op": 0, "d": {"authentication": {"challenge": "c", "salt": "s"}}});
         assert_eq!(
@@ -1548,6 +1827,14 @@ mod tests {
             auth_string("pw", "s", "c")
         );
         assert!(identify(&hello, None).unwrap_err().contains("password"));
+    }
+
+    #[test]
+    fn identify_subscribes_filters_and_scene_items() {
+        let hello = json!({"op": 0, "d": {"rpcVersion": 1}});
+        let message: Value = serde_json::from_str(&identify(&hello, None).unwrap()).unwrap();
+        let subscriptions = message["d"]["eventSubscriptions"].as_u64().unwrap();
+        assert_eq!(subscriptions & (32 | 128), 32 | 128);
     }
 
     #[test]
@@ -1711,6 +1998,9 @@ mod tests {
             url: "ws://127.0.0.1:4455".into(),
             password: Some("hunter2".into()),
             inputs: Vec::new(),
+            items: Vec::new(),
+            filters: Vec::new(),
+            volumes: Vec::new(),
         };
         let debug = format!("{settings:?}");
         assert!(debug.contains(r#"password: "***""#));
@@ -1743,6 +2033,9 @@ mod tests {
                 url: fake.url.clone(),
                 password: password.map(str::to_owned),
                 inputs: inputs.iter().map(|name| (*name).to_owned()).collect(),
+                items: Vec::new(),
+                filters: Vec::new(),
+                volumes: Vec::new(),
             }
         }
 
@@ -1923,6 +2216,7 @@ mod tests {
                 studio: Some(false),
                 record_paused: Some(false),
                 inputs_muted: BTreeMap::from([("Mic".into(), true)]),
+                ..ObsState::default()
             };
             wait_state(&obs, |state| state == Some(&expected)).await;
             // A response to a later request confirms the fake processed all initial queries.
@@ -1935,7 +2229,7 @@ mod tests {
             let identifies = fake.identifies();
             assert_eq!(identifies.len(), 1);
             assert_eq!(identifies[0]["d"]["rpcVersion"], 1);
-            assert_eq!(identifies[0]["d"]["eventSubscriptions"], 1101);
+            assert_eq!(identifies[0]["d"]["eventSubscriptions"], 1261);
             assert_eq!(
                 identifies[0]["d"]["authentication"],
                 auth_string("secret", "salt", "challenge")
@@ -2074,6 +2368,138 @@ mod tests {
                 Ok(ObsReply::Done)
             );
             assert_eq!(obs.current().unwrap().inputs_muted.get("Mic"), None);
+        }
+
+        /// Requests of these types, as `(type, data)`, in the order the fake received them.
+        fn requests_of(fake: &fake::FakeObs, kinds: &[&str]) -> Vec<(String, Value)> {
+            fake.requests()
+                .iter()
+                .filter(|r| kinds.contains(&r["requestType"].as_str().unwrap_or_default()))
+                .map(|r| (r["requestType"].as_str().unwrap().to_owned(), r["requestData"].clone()))
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn toggle_source_sends_get_id_get_enabled_then_set_opposite() {
+            let (fake, obs) = connected().await;
+            fake.set_item("Game", "Cam", Some(true));
+            let command = ObsCommand::ToggleSource { scene: "Game".into(), source: "Cam".into() };
+            assert_eq!(obs.request(command, None).await, Ok(ObsReply::Done));
+            assert_eq!(
+                requests_of(&fake, &["GetSceneItemId", "GetSceneItemEnabled", "SetSceneItemEnabled"]),
+                [
+                    ("GetSceneItemId".to_owned(), json!({"sceneName": "Game", "sourceName": "Cam"})),
+                    ("GetSceneItemEnabled".to_owned(), json!({"sceneName": "Game", "sceneItemId": 7})),
+                    ("SetSceneItemEnabled".to_owned(), json!({"sceneName": "Game", "sceneItemId": 7, "sceneItemEnabled": false})),
+                ]
+            );
+            let missing = ObsCommand::ToggleSource { scene: "Game".into(), source: "Nope".into() };
+            assert_eq!(
+                obs.request(missing, None).await,
+                Err(ObsError::Unavailable("OBS has no scene or source with that name"))
+            );
+        }
+
+        #[tokio::test]
+        async fn toggle_filter_sends_get_then_set_opposite() {
+            let (fake, obs) = connected().await;
+            fake.set_filter("Cam", "Blur", Some(false));
+            let command = ObsCommand::ToggleFilter { source: "Cam".into(), filter: "Blur".into() };
+            assert_eq!(obs.request(command, None).await, Ok(ObsReply::Done));
+            assert_eq!(
+                requests_of(&fake, &["GetSourceFilter", "SetSourceFilterEnabled"]),
+                [
+                    ("GetSourceFilter".to_owned(), json!({"sourceName": "Cam", "filterName": "Blur"})),
+                    ("SetSourceFilterEnabled".to_owned(), json!({"sourceName": "Cam", "filterName": "Blur", "filterEnabled": true})),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn lists_items_sources_and_filters() {
+            let (fake, obs) = connected().await;
+            fake.set_item("Game", "Cam", Some(true));
+            fake.set_item("Game", "Logo", Some(false));
+            fake.set_item("Other", "Hidden", Some(true));
+            fake.set_filter("Cam", "Blur", Some(true));
+            let names = |reply: Result<ObsReply, ObsError>| match reply {
+                Ok(ObsReply::Names(names)) => names,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(names(obs.request(ObsCommand::ListItems { scene: "Game".into() }, None).await), ["Cam", "Logo"]);
+            assert_eq!(names(obs.request(ObsCommand::ListFilters { source: "Cam".into() }, None).await), ["Blur"]);
+            // Every input (audio or not) and every scene, sorted.
+            assert_eq!(names(obs.request(ObsCommand::ListSources, None).await), ["Camera", "Mic", "Szene A", "Szene B"]);
+        }
+
+        #[tokio::test]
+        async fn item_and_filter_state_from_query_and_events() {
+            let fake = fake::start("127.0.0.1:0", None).await;
+            fake.set_item("Game", "Cam", Some(true));
+            fake.set_filter("Cam", "Blur", Some(false));
+            let obs = spawn_with(Timing::FAST);
+            let mut configured = settings(&fake, None, &[]);
+            configured.items = vec![("Game".into(), "Cam".into())];
+            configured.filters = vec![("Cam".into(), "Blur".into())];
+            obs.configure(Some(configured));
+            let item = || ("Game".to_owned(), "Cam".to_owned());
+            let filter = || ("Cam".to_owned(), "Blur".to_owned());
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| s.items.get(&item()) == Some(&true) && s.filters.get(&filter()) == Some(&false))
+            })
+            .await;
+            fake.event("SceneItemEnableStateChanged", json!({"sceneName": "Game", "sceneItemId": 7, "sceneItemEnabled": false}));
+            fake.event("SourceFilterEnableStateChanged", json!({"sourceName": "Cam", "filterName": "Blur", "filterEnabled": true}));
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| s.items.get(&item()) == Some(&false) && s.filters.get(&filter()) == Some(&true))
+            })
+            .await;
+            // Another scene's item with the same id, or an unconfigured filter, is not kept.
+            fake.event("SceneItemEnableStateChanged", json!({"sceneName": "Other", "sceneItemId": 7, "sceneItemEnabled": true}));
+            fake.event("SourceFilterEnableStateChanged", json!({"sourceName": "Cam", "filterName": "Other", "filterEnabled": true}));
+            // A later event proves the earlier ones were handled.
+            fake.event("SceneItemEnableStateChanged", json!({"sceneName": "Game", "sceneItemId": 7, "sceneItemEnabled": true}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.items.get(&item()) == Some(&true))).await;
+            let state = obs.current().unwrap();
+            assert_eq!((state.items.len(), state.filters.len()), (1, 1));
+        }
+
+        #[tokio::test]
+        async fn item_removed_event_requeries_and_clears_state() {
+            let fake = fake::start("127.0.0.1:0", None).await;
+            fake.set_item("Game", "Cam", Some(true));
+            let obs = spawn_with(Timing::FAST);
+            let mut configured = settings(&fake, None, &[]);
+            configured.items = vec![("Game".into(), "Cam".into())];
+            obs.configure(Some(configured));
+            let item = || ("Game".to_owned(), "Cam".to_owned());
+            wait_state(&obs, |s| s.is_some_and(|s| s.items.get(&item()) == Some(&true))).await;
+            let id_queries = || requests_of(&fake, &["GetSceneItemId"]).len();
+            assert_eq!(id_queries(), 1);
+            fake.set_item("Game", "Cam", None);
+            fake.event("SceneItemRemoved", json!({"sceneName": "Game", "sceneItemId": 7, "sourceName": "Cam"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.items.is_empty())).await;
+            assert_eq!(id_queries(), 2);
+            // Another scene is no concern of the configured pair.
+            fake.event("SceneItemRemoved", json!({"sceneName": "Other", "sceneItemId": 1, "sourceName": "X"}));
+            fake.set_item("Game", "Cam", Some(false));
+            fake.event("SceneItemCreated", json!({"sceneName": "Game", "sceneItemId": 7, "sourceName": "Cam"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.items.get(&item()) == Some(&false))).await;
+            assert_eq!(id_queries(), 3);
+        }
+
+        #[tokio::test]
+        async fn filter_removed_event_requeries_and_clears_state() {
+            let fake = fake::start("127.0.0.1:0", None).await;
+            fake.set_filter("Cam", "Blur", Some(true));
+            let obs = spawn_with(Timing::FAST);
+            let mut configured = settings(&fake, None, &[]);
+            configured.filters = vec![("Cam".into(), "Blur".into())];
+            obs.configure(Some(configured));
+            wait_state(&obs, |s| s.is_some_and(|s| s.filters.len() == 1)).await;
+            fake.set_filter("Cam", "Blur", None);
+            fake.event("SourceFilterRemoved", json!({"sourceName": "Cam", "filterName": "Blur"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.filters.is_empty())).await;
         }
 
         #[tokio::test]

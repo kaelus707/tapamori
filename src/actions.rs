@@ -77,6 +77,8 @@ pub fn run(action: &Action) -> Result<(), String> {
         | Action::ObsRecord
         | Action::ObsStream
         | Action::ObsMute { .. }
+        | Action::ObsSource { .. }
+        | Action::ObsFilter { .. }
         | Action::ObsReplay
         | Action::ObsReplaySave
         | Action::ObsVirtualCam

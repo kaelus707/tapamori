@@ -99,8 +99,10 @@
         <h3 id="blk-action">Action</h3>
         <button class="btn sym-btn" id="f-action" type="button" aria-haspopup="dialog" aria-describedby="f-does"><span class="sr-only">Action: </span><span id="f-action-name"></span><span class="sym-act">Choose…</span></button>
       <p class="hint" id="f-does" aria-live="polite"></p>
+      <label class="field" data-field="scene">Scene <input id="f-scene" type="text" autocomplete="off" spellcheck="false" placeholder="Scene name in OBS"></label>
       <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
       <p class="hint" id="f-target-hint" hidden></p>
+      <label class="field" data-field="filter">Filter <input id="f-filter" type="text" autocomplete="off" spellcheck="false" placeholder="Filter name in OBS"></label>
       <label class="field" data-field="args">Arguments <input id="f-args" type="text" autocomplete="off" spellcheck="false"></label>
       <div class="field" data-field="keys">
         <label for="f-keys">Keys</label>
@@ -336,6 +338,9 @@
 
 <datalist id="obs-scenes"></datalist>
 <datalist id="obs-inputs"></datalist>
+<datalist id="obs-sources"></datalist>
+<datalist id="obs-items"></datalist>
+<datalist id="obs-filters"></datalist>
 
 <script src="/presets.js"></script>
 <script src="/grid-core.js"></script>
