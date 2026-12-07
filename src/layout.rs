@@ -74,7 +74,7 @@ pub fn kind_mins(action: &Action, columns: u32) -> Vec<(u32, u32)> {
         Action::Volume { .. } => &[(2, 1)],
         Action::Player {
             layout: PlayerLayout::Compact,
-        } => &[(4, 2)],
+        } => &[(3, 2)],
         Action::Player {
             layout: PlayerLayout::Cover,
         } => &[(3, 2), (2, 3)],
@@ -256,6 +256,17 @@ mod tests {
         // 1 column: the narrowest shape at the page's width, 1x3.
         assert!(cover_on(1, "1x3").is_ok());
         assert!(cover_on(1, "1x2").unwrap_err().contains("minimum of 1x3"));
+    }
+
+    #[test]
+    fn compact_may_shrink_to_3x2() {
+        let toml = |size: &str| format!("columns = 5\n[[button]]\nlabel = 'P'\naction = 'player'\nsize = '{size}'\n");
+        let deck = crate::config::parse(&toml("3x2")).unwrap();
+        assert_eq!(place(5, &deck.pages[0].buttons).unwrap()[0], Cell { row: 1, col: 1, w: 3, h: 2 });
+        for small in ["2x2", "3x1"] {
+            let e = crate::config::parse(&toml(small)).unwrap_err();
+            assert!(e.contains("`size` is below the minimum of 3x2"), "{small}: {e}");
+        }
     }
 
     #[test]

@@ -328,6 +328,9 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
 .form-col { border-left: 1px solid var(--col-line); }
 .preview-col { padding: 20px 28px; }
 .preview-col h2 { color: var(--text); font-size: 15px; overflow-wrap: anywhere; }
+/* The deck's design and mode, as in Settings: the preview (the whole editor) shows them at once. */
+.look-row { display: flex; gap: 12px; margin-bottom: 16px; }
+.look-row > .field { flex: 1 1 0; min-width: 0; }
 /* Centered like the deck on the iPad; keys stop growing at about 130px. */
 .preview-col > * { max-width: calc(var(--cols, 5) * 140px); margin-left: auto; margin-right: auto; }
 
@@ -557,7 +560,17 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 }
 .img-view .icon-img { width: 36px; height: 36px; }
 .img-name { min-width: 0; color: var(--text); font-size: 13px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.keys-hint { margin-top: 10px; line-height: 1.7; }
+.keys-hint { margin-top: 10px; }
+.sc-open { gap: 8px; }
+/* Keyboard shortcuts: what on the left, the keys on the right, in three short groups. */
+.pick.shortcuts { width: min(560px, calc(100% - 32px)); }
+.sc-body { padding: 4px 20px 20px; overflow-y: auto; }
+.sc-body h3 { margin: 16px 0 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.sc-list { margin: 0; }
+.sc-list > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; border-bottom: 1px solid var(--line); }
+.sc-list > div:last-child { border-bottom: 0; }
+.sc-list dt { color: var(--text); font-size: 14px; }
+.sc-list dd { margin: 0; color: var(--muted); font-size: 13px; text-align: right; }
 kbd {
   display: inline-block;
   min-width: 20px;

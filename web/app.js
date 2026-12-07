@@ -1052,14 +1052,14 @@ function plClock() {
 }
 
 // The sizes come from TapamoriPlayer.shape (player-core.js); this applies them.
-function plShape(el, stack, w, h) {
-  var s = TapamoriPlayer.shape(el.pl.cover, stack, w, h);
+function plShape(el, stack, w, h, part) {
+  var s = TapamoriPlayer.shape(el.pl.cover, stack, w, h, part);
   if (el.pl.cover) {
     el.classList.toggle('pl-top', s.top);
     el.style.setProperty('--pl-side', s.side + 'px');
     el.style.setProperty('--pl-body', s.body + 'px');
-    el.classList.toggle('pl-narrow', !!s.narrow);
   }
+  el.classList.toggle('pl-narrow', !!s.narrow);
   el.classList.toggle('pl-stack', stack);
   el.classList.toggle('pl-col', s.col);
   el.classList.toggle('pl-roomy', s.roomy);
@@ -1445,9 +1445,9 @@ function layout() {
   // Rows grow until every player's content fits (a phone-width deck stacks it); the page scrolls if it must.
   players.forEach(function (i) {
     var c = cells[i], pw = spanW(c);
-    rowH = Math.max(rowH, Math.ceil((TapamoriPlayer.need(grid.children[i].pl.cover, pw < 500, pw) - gap * (c.h - 1)) / c.h));
+    rowH = Math.max(rowH, Math.ceil((TapamoriPlayer.need(grid.children[i].pl.cover, pw < 500, pw, c.w < cols) - gap * (c.h - 1)) / c.h));
   });
-  players.forEach(function (i) { var c = cells[i], pw = spanW(c); plShape(grid.children[i], pw < 500, pw, spanH(c)); });
+  players.forEach(function (i) { var c = cells[i], pw = spanW(c); plShape(grid.children[i], pw < 500, pw, spanH(c), c.w < cols); });
   var icon = function (w, h) { return Math.round(Math.max(22, Math.min(72, Math.min(h * 0.34, w * 0.42)))); };
   Array.prototype.forEach.call(grid.children, function (el, i) {
     var c = cells[i];

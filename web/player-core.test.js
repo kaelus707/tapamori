@@ -103,6 +103,16 @@ test('small cover cards: 2x3 keeps the cover on top, a short 3x2 puts it beside 
   // A phone-wide card still stacks the cover on top.
   assert.equal(need(true, true, 366), 24 + 205 + 12 + 220);
   assert.equal(shape(true, true, 366, need(true, true, 366)).narrow, undefined);
+  // A 3x2 Compact on a 5-column phone (about 190 px): play above previous and next as well.
+  assert.equal(need(false, true, 190), 24 + 220 + 48);
+  assert.equal(shape(false, true, 190, 292).narrow, true);
+  assert.equal(shape(false, true, 366, 244).narrow, undefined);
+  // 3x2 on a 6-column portrait iPad (392 px, narrower than the page): three controls beside the cover, rows stay.
+  assert.equal(need(true, true, 392, true), 24 + 220);
+  assert.deepEqual(shape(true, true, 392, 244, true), { col: true, roomy: false, top: false, side: 160, body: 184 });
+  // 2x3 on a 6-column 320 px phone (96 px): previous and next each on a row of their own.
+  assert.equal(need(true, true, 96, true), 24 + 43 + 12 + 220 + 96);
+  assert.equal(shape(true, true, 96, need(true, true, 96, true), true).narrow, true);
   // 2x3 on a 5-column phone (145 px): play above previous and next, one row more.
   assert.equal(need(true, true, 145), 24 + 73 + 12 + 220 + 48);
   const slim = shape(true, true, 145, need(true, true, 145));

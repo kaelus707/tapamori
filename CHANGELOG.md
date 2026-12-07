@@ -17,7 +17,10 @@ Pre-release: v0.18.0-rc.1.
 
 ### Changed
 
-- The Cover player can be as small as 3x2 or 2x3 (before: 4x4). The editor's Size menu lists both, and the resize handle skips 2x2. On the deck a small Cover puts the cover above the title when the card is tall enough, else beside it, so its rows do not grow tall. On a page of 2 columns the Cover is at least 2x3 (1 column: 1x3). A Cover too narrow for three controls in a row (a 2x3 on a phone) puts play above previous and next and keeps the volume bar without its step buttons.
+- The Compact player can be as small as 3x2 (before: 4x2).
+- Buttons offers Design and Mode above the buttons, as Settings does.
+- The editor's keyboard shortcuts moved from a paragraph under the form into a Keyboard shortcuts window, grouped and with the keys on the right; **?** opens it.
+- The Cover player can be as small as 3x2 or 2x3 (before: 4x4). The editor's Size menu lists both, and the resize handle skips 2x2. On the deck a small Cover puts the cover above the title when the card is tall enough, else beside it, so its rows do not grow tall. On a page of 2 columns the Cover is at least 2x3 (1 column: 1x3). A Cover narrower than the page that is too short for five controls beside the cover takes three there rather than growing the rows. A player too narrow for three controls in a row (a 2x3 Cover or 3x2 Compact on a phone) puts play above previous and next and keeps the volume bar without its step buttons.
 
 ## [0.17.0] - 2026-12-06
 
