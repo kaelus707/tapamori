@@ -20,6 +20,7 @@ mod pairing;
 mod server;
 mod symbols;
 mod system;
+mod tls;
 mod tray;
 mod update;
 
@@ -43,7 +44,7 @@ use tray::Command;
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 /// Files that can hold the pairing code, tokens or credentials, including temp, backup and rotated copies.
-const DATA_FILES: [&str; 12] = [
+const DATA_FILES: [&str; 14] = [
     "tapamori.toml",
     "tapamori.toml.tmp",
     "tapamori.toml.bak",
@@ -56,6 +57,8 @@ const DATA_FILES: [&str; 12] = [
     "tapamori.log.old",
     "tapamori-discord.json",
     "tapamori-discord.json.tmp",
+    "tapamori-ca.crt",
+    "tapamori-ca.key",
 ];
 
 fn main() -> ExitCode {
