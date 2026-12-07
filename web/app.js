@@ -298,7 +298,7 @@ function paintKey(el) {
     el.classList.toggle('st-live', fill && on === false);
     // Play/Pause names what a press does instead, so it is not also a pressed toggle.
     if (on == null || k === 'play_pause') el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
-    if (k === 'play_pause') paintPlayPause(el, on);
+    if (k === 'play_pause') paintPlayPause(el, liveState ? on === true : null); // connected but no media: Play
     if (k === 'now_playing') paintMedia(el, s);
   } else if (k === 'stat') {
     paintTile(el, s.stats);
@@ -644,8 +644,8 @@ function ownInk(el, color) {
 function face(el, b) {
   var f = faceOf(el, b);
   var ic = null;
-  // Play/Pause swaps its symbol with the state (paintPlayPause), so without an image it always draws one.
-  var pp = b.kind === 'play_pause' && !b.image, name = b.symbol || (pp ? 'play' : '');
+  // Play/Pause swaps its symbol with the state (paintPlayPause), so it always draws one; an image that loads replaces it.
+  var pp = b.kind === 'play_pause', name = b.symbol || (pp ? 'play' : '');
   if (name) {
     ic = f.appendChild(sym(name, 'icon sym'));
     if (pp) { el.sym = ic; el.baseSym = name; }
