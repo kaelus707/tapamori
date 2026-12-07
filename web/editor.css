@@ -329,8 +329,8 @@ h2 { margin-bottom: 12px; font-size: 13px; color: var(--muted); }
 .preview-col { padding: 20px 28px; }
 .preview-col h2 { color: var(--text); font-size: 15px; overflow-wrap: anywhere; }
 /* The deck's design and mode, as in Settings: the preview (the whole editor) shows them at once. */
-.preview-col > .look-row { display: flex; gap: 12px; max-width: max(calc(var(--cols, 5) * 140px), 400px); margin-bottom: 16px; }
-.look-row > .field { flex: 1 1 0; min-width: 0; }
+.preview-col > .look-row { display: flex; flex-wrap: wrap; gap: 12px; max-width: max(calc(var(--cols, 5) * 140px), 400px); margin-bottom: 16px; }
+.look-row > .field { flex: 1 1 140px; min-width: 0; } /* side by side while both fit, else stacked */
 /* Centered like the deck on the iPad; keys stop growing at about 130px. */
 .preview-col > * { max-width: calc(var(--cols, 5) * 140px); margin-left: auto; margin-right: auto; }
 
@@ -546,6 +546,10 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   .pl-cover > .pl-art { width: 45%; height: auto; max-height: none; margin: 0 auto 10px; }
   .pl-cover > .pl-body { flex: 0 0 100%; }
   .pl-cover .pl-play { margin: 0 8px; }
+}
+/* A tiny tile (2x3 on many columns in a small window): the cover, title and bar; no room for the controls. */
+@container (max-width: 120px) {
+  .pl-cover .pl-ctrls, .pl-cover .ph { display: none; }
 }
 /* Control Center: the chosen key turns white, where its white accent would vanish. */
 :root[data-theme="control"] .key.player.is-sel .pl-prog > .pl-fill { background: currentColor; }
