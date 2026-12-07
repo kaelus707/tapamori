@@ -1,5 +1,9 @@
 use crate::{autostart, log, tray, update};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 pub trait System: Send + Sync {
     fn autostart(&self) -> bool;
@@ -18,6 +22,18 @@ pub trait System: Send + Sync {
 pub struct WinSystem {
     pub exe: PathBuf,
     pub dir: PathBuf,
+    /// Saves pairing as the tray's Quit does, for an exit that cannot go through the tray.
+    pub flush: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Under the new process's 15 s lock wait.
+const QUIT_FALLBACK: Duration = Duration::from_secs(5);
+
+/// The last resort when the tray never quits (a modal loop left open): flush, then exit.
+fn quit_fallback(wait: Duration, flush: &dyn Fn(), exit: &dyn Fn()) {
+    std::thread::sleep(wait);
+    flush();
+    exit();
 }
 
 impl System for WinSystem {
@@ -59,7 +75,28 @@ impl System for WinSystem {
         })?;
         // The tray's Quit flushes pairing; exiting then frees the lock and the port for the new process.
         tray::request_quit();
+        let flush = self.flush.clone();
+        std::thread::spawn(move || quit_fallback(QUIT_FALLBACK, &*flush, &|| std::process::exit(0)));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::Mutex, time::Instant};
+
+    #[test]
+    fn quit_fallback_waits_then_flushes_then_exits() {
+        let calls = Mutex::new(Vec::new());
+        let start = Instant::now();
+        quit_fallback(
+            Duration::from_millis(50),
+            &|| calls.lock().unwrap().push("flush"),
+            &|| calls.lock().unwrap().push("exit"),
+        );
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        assert_eq!(*calls.lock().unwrap(), ["flush", "exit"]);
     }
 }
 

@@ -205,7 +205,8 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         let _rt = runtime.enter();
         discord_rpc::spawn(dir.join("tapamori-discord.json"))
     };
-    let state = Arc::new(AppState {
+    // Cyclic: the system's quit fallback flushes the pairing that lives in the same state.
+    let state = Arc::new_cyclic(|weak: &std::sync::Weak<AppState>| AppState {
         config_path,
         deck: Mutex::new(deck),
         pairing: Mutex::new(pairing),
@@ -228,6 +229,14 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         system: Arc::new(WinSystem {
             exe: exe.to_owned(),
             dir: dir.to_owned(),
+            flush: {
+                let weak = weak.clone();
+                Arc::new(move || {
+                    if let Some(state) = weak.upgrade() {
+                        flush_pairing(&state);
+                    }
+                })
+            },
         }),
         https: https_tx,
         certs,
@@ -340,16 +349,18 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
                     });
                 }
             }
-            Command::Quit => {
-                if let Err(error) = state.pairing.lock().unwrap().flush() {
-                    logln!("[pairing] could not save last seen: {error}");
-                }
-            }
+            Command::Quit => flush_pairing(&state),
         }
     });
     // Exit without waiting for in-flight connections or key presses.
     runtime.shutdown_background();
     result.map_err(|error| format!("Could not start the Tapamori tray icon: {error}"))
+}
+
+fn flush_pairing(state: &AppState) {
+    if let Err(error) = state.pairing.lock().unwrap().flush() {
+        logln!("[pairing] could not save last seen: {error}");
+    }
 }
 
 /// Debug builds take `TAPAMORI_EDITOR_SECRET` so browser tests can open the editor; release builds ignore it.

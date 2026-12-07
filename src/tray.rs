@@ -50,13 +50,10 @@ const ICON_RETRY_INTERVAL_MS: u32 = 2_000;
 static WINDOW: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Quits through the tray's own Quit path (icon removed, pairing flushed), now or as soon as the tray runs.
+/// Quits through the tray's own Quit path (icon removed, pairing flushed), now or as soon as the tray
+/// loop is free again: a modal loop (menu, message box) swallows the wake-up but not the flag.
 pub fn request_quit() {
     QUIT_REQUESTED.store(true, Ordering::SeqCst);
-    post_quit();
-}
-
-fn post_quit() {
     let hwnd = WINDOW.load(Ordering::SeqCst);
     if !hwnd.is_null() {
         let _ = unsafe { PostMessageW(Some(HWND(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -193,10 +190,6 @@ pub fn run(
     }
     state.try_add_icon(false);
     WINDOW.store(hwnd.0, Ordering::SeqCst);
-    // A quit requested before the window existed; a second WM_CLOSE is ignored once the icon is gone.
-    if QUIT_REQUESTED.load(Ordering::SeqCst) {
-        post_quit();
-    }
     state.message_loop()
 }
 
@@ -273,6 +266,12 @@ impl TrayState<'_> {
     fn message_loop(&self) -> Result<(), String> {
         let mut message = MSG::default();
         loop {
+            // Checked before every wait, so a request made before the loop or during a modal loop still quits.
+            if QUIT_REQUESTED.load(Ordering::SeqCst) {
+                self.remove_icon();
+                (self.on_command.borrow_mut())(Command::Quit);
+                return Ok(());
+            }
             match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
                 -1 => return Err(last_error("read a tray window message")),
                 0 => return Ok(()),
