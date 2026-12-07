@@ -83,11 +83,6 @@ test('apply', () => {
     stat: null, steps: null, repeat: null, layout: null, symbol: 'calculator', label: 'Calculator',
   });
 
-  const withIcon = { icon: '🧮' };
-  apply(withIcon, 'calculator');
-  assert.equal(withIcon.icon, '🧮');
-  assert.equal(withIcon.symbol, undefined);
-
   const withImage = { image: 'image.png', symbol: null };
   apply(withImage, 'calculator');
   assert.equal(withImage.image, 'image.png');
@@ -182,10 +177,10 @@ test('apply clears layout when leaving player', () => {
 
 test('player presets round-trip and drop the fields a player rejects', () => {
   for (const [id, layout] of [['player-compact', null], ['player-cover', 'cover']]) {
-    const button = { label: 'Music', icon: 'M', image: 'cover.png', repeat: true, steps: [{ action: 'mute' }] };
+    const button = { label: 'Music', image: 'cover.png', repeat: true, steps: [{ action: 'mute' }] };
     apply(button, id);
     assert.deepEqual(button, {
-      label: 'Music', icon: null, image: null, repeat: null, steps: null, action: 'player', target: null, args: null,
+      label: 'Music', image: null, repeat: null, steps: null, action: 'player', target: null, args: null,
       keys: null, text: null, stat: null, layout, symbol: 'music-double-note',
     });
     assert.equal(match(button), id);

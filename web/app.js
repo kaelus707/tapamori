@@ -20,7 +20,7 @@ var OPTIMISTIC_MS = 1000; // slider: a set value nobody confirmed gives way to t
 var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
 var PAGE_KEY = 'tapamori.page'; // the page shown last on this device, by name
 var THEME_KEY = 'tapamori.theme'; // the deck's last design, so pairing shows in it too
-var THEMES = ['matte', 'neon', 'ipad', 'control'];
+var THEMES = ['default', 'matte', 'neon'];
 var MODE_KEY = 'tapamori.mode'; // the deck's last mode, likewise
 var SVG_NS = 'http://www.w3.org/2000/svg';
 var SWIPE_PX = 60;   // horizontal travel that flips the page
@@ -38,7 +38,7 @@ function remember(fn) {
 
 // Unknown or missing (an older PC) is matte; returns the value set.
 function setTheme(t) {
-  t = THEMES.indexOf(t) >= 0 ? t : 'matte';
+  t = THEMES.indexOf(t) >= 0 ? t : 'default';
   document.documentElement.dataset.theme = t;
   paintBar();
   return t;
@@ -334,11 +334,7 @@ function paintVolume(sl) {
 // Pause while playing, Play otherwise; with no state the button's own label and symbol.
 function paintPlayPause(el, playing) {
   el.lbl.textContent = playing == null ? el.label : playing ? 'Pause' : 'Play';
-  if (!el.sym) return;
-  setSym(el.sym, playing == null ? el.baseSym : playing ? 'pause' : 'play');
-  // A key with its own text icon shows it while the state is unknown and the symbol once it is known.
-  var own = el.ownIc, show = playing == null ? own : el.sym, hide = show === own ? el.sym : own;
-  if (own && hide.parentNode === el.face) el.face.replaceChild(show, hide);
+  if (el.sym) setSym(el.sym, playing == null ? el.baseSym : playing ? 'pause' : 'play');
 }
 
 // With a title or artist the key shows them instead of its face; otherwise its normal face and "Nothing playing".
@@ -464,7 +460,7 @@ function validDeck(d) {
     d.pages.every(function (p) {
       return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && (p.free === undefined || typeof p.free === 'boolean') && Array.isArray(p.buttons) &&
         p.buttons.every(function (b) {
-          return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) && str(b.icon) &&
+          return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) &&
             typeof b.repeat === 'boolean' && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
             (b.kind === 'obs_scene' || b.kind === 'obs_mute' ? str(b.target) : b.target === undefined) &&
@@ -610,7 +606,7 @@ function faceOf(el, b) {
   return el.face;
 }
 
-// ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
+// default: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
 // Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key (own-dim-light: on #ccdbe9, darker than
 // any light key face); on a key, --own-square when a mid tone has to move until an ink reads 4.5:1. On the slider own-dim
 // means its line and knob fall under 3:1 on the key at rest or pressed. Self-contained, so the editor can port it as is.
@@ -619,7 +615,7 @@ function ownInk(el, color) {
   if (!m) return;
   var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
   var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
-  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255]; // ipad --face, --face-down
+  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255]; // default --face, --face-down
   var lum = function (x) {
     var l = x.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
@@ -644,20 +640,15 @@ function ownInk(el, color) {
   el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 
-// Accent, icon and label, shared by keys and the slider. Image before symbol before icon.
+// Accent, symbol and label, shared by keys and the slider. Image before symbol.
 function face(el, b) {
   var f = faceOf(el, b);
   var ic = null;
   // Play/Pause swaps its symbol with the state (paintPlayPause), so it always has one; an image that loads replaces it.
-  var pp = b.kind === 'play_pause', name = b.symbol || (pp && !b.icon ? 'play' : '');
+  var pp = b.kind === 'play_pause', name = b.symbol || (pp ? 'play' : '');
   if (name) {
     ic = f.appendChild(sym(name, 'icon sym'));
     if (pp) { el.sym = ic; el.baseSym = name; }
-  } else if (b.icon) {
-    // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
-    ic = span(f, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon);
-    ic.setAttribute('aria-hidden', 'true');
-    if (pp) { el.sym = sym('play', 'icon sym'); el.baseSym = 'play'; el.ownIc = ic; }
   }
   if (b.image) {
     el.imagePath = b.image;
@@ -683,11 +674,10 @@ function sym(name, cls) {
   return ic;
 }
 
-// The symbol or icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
+// The symbol shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
 function attachImage(el, path) {
   loadImage(path).then(function (src) {
     if (!src || !el.isConnected || el.face.querySelector(':scope > .icon-img')) return;
-    // The fallback shown now: Play/Pause may have swapped its icon for its symbol since the key was built.
     var im = imgEl(src), f = el.face, ic = f.querySelector(':scope > .icon');
     if (ic) f.replaceChild(im, ic); else f.insertBefore(im, f.firstChild);
   });

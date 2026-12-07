@@ -183,13 +183,12 @@ var TapamoriPresets = (function () {
     button.repeat = null;
     button.layout = preset.layout || null;
     if (preset.action === 'player') {
-      // The server rejects icon and image on a player.
-      button.icon = null;
+      // The server rejects an image on a player.
       button.image = null;
     }
 
     var previous = byId(previousId);
-    if ((!button.symbol && !button.icon && !button.image) || (previous && button.symbol === previous.symbol)) {
+    if ((!button.symbol && !button.image) || (previous && button.symbol === previous.symbol)) {
       button.symbol = preset.symbol;
     }
     if (!button.label || (previous && button.label === previous.name)) button.label = preset.name;

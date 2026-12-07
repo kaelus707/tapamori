@@ -38,7 +38,7 @@ const STEP_NAMES = {
 };
 const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute",
   "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
-// ipad draws each key's icon on a square in its category color, derived from the action as on the deck.
+// Each key's category, derived from the action as on the deck (data-cat).
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
   discord_mute: "media", discord_deafen: "media", discord_sound: "media", mic_mute: "media", app_volume: "media",
@@ -935,7 +935,7 @@ function renderTop() {
   if (cfg) {
     // The page shows the draft's design and mode, so a change previews before saving and Discard (a reload) undoes it.
     const html = document.documentElement;
-    const t = cfg.theme || "matte";
+    const t = cfg.theme || "default";
     const m = cfg.mode === "dark" || cfg.mode === "light" ? cfg.mode : "system"; // system: no data-mode, the CSS follows Windows
     $("theme").value = $("theme-b").value = t; // Settings and Buttons both offer them
     $("mode").value = $("mode-b").value = m;
@@ -1048,20 +1048,13 @@ function renderGrid() {
       el.style.setProperty("--own", k.color);
       ownInk(el, k.color);
     }
-    // As on the deck: image before symbol before icon; a stat tile shows none of them.
+    // As on the deck: image before symbol; a stat tile shows neither.
     let icon = null;
     const tile = k.action === "stat";
     if (tile || player) {
       // a tile's reading (as in makeTile) or the player's face takes the icon's place
     } else if (k.symbol) {
       icon = symEl(k.symbol, "icon sym");
-      el.append(icon);
-    } else if (k.icon) {
-      icon = document.createElement("span");
-      // Short text ("OBS", "F1") reads heavier than an emoji at the same size, as on the iPad.
-      icon.className = /\p{Extended_Pictographic}/u.test(k.icon) ? "icon" : "icon is-text";
-      icon.textContent = k.icon;
-      icon.setAttribute("aria-hidden", "true");
       el.append(icon);
     }
     const label = document.createElement("span");
@@ -1291,7 +1284,7 @@ function fullHex(c) {
 }
 
 // Copied verbatim from ownInk in web/app.js: editor preview and deck must agree.
-// ipad: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
+// default: how glyphs and text sit on a button's own color (#rgb/#rrggbb, the only form the PC accepts) over the key #1c1c1e.
 // Sets on el: ink-dark or ink-light; own-dim when the color nearly vanishes on the key (own-dim-light: on #ccdbe9, darker than
 // any light key face); on a key, --own-square when a mid tone has to move until an ink reads 4.5:1. On the slider own-dim
 // means its line and knob fall under 3:1 on the key at rest or pressed. Self-contained, so the editor can port it as is.
@@ -1300,7 +1293,7 @@ function ownInk(el, color) {
   if (!m) return;
   var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
   var c = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); });
-  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255]; // ipad --face, --face-down
+  var KEY = [28, 28, 30], DOWN = [44, 44, 46], WHITE = [255, 255, 255]; // default --face, --face-down
   var lum = function (x) {
     var l = x.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
     return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
@@ -1343,7 +1336,6 @@ function renderForm() {
   if (k !== formOf) { formOf = k; formPreset = k && TapamoriPresets.match(k); formOwn = false; }
   if (!k) return;
   setVal($("f-label"), k.label);
-  setVal($("f-icon"), k.icon || "");
   const symBtn = $("f-symbol");
   if (symBtn.dataset.sym !== (k.symbol || "")) {
     symBtn.dataset.sym = k.symbol || "";
@@ -1421,8 +1413,8 @@ function renderForm() {
   $("b-earlier").disabled = sel.b === 0;
   $("b-later").disabled = sel.b === page().buttons.length - 1;
   $("f-repeat-row").hidden = NO_REPEAT.includes(k.action);
-  // A player takes no icon or image; its two layouts are its two presets.
-  $("f-icon-row").hidden = $("f-image-row").hidden = k.action === "player";
+  // A player takes no image; its two layouts are its two presets.
+  $("f-image-row").hidden = k.action === "player";
   $("f-layout-row").hidden = k.action !== "player";
   // From the layout, not the matched preset: an own label or an unknown layout would leave the select blank.
   if (k.action === "player") $("f-layout").value = k.layout === "cover" ? "player-cover" : "player-compact";
@@ -2191,7 +2183,7 @@ function wire() {
   });
   $("columns").addEventListener("change", (e) => { e.target.value = String(cfg.columns); });
   for (const id of ["theme", "theme-b"]) $(id).addEventListener("change", (e) => {
-    cfg.theme = e.target.value === "matte" ? null : e.target.value; // matte is the default, never written
+    cfg.theme = e.target.value === "default" ? null : e.target.value; // default is never written
     changed();
   });
   for (const id of ["mode", "mode-b"]) $(id).addEventListener("change", (e) => {
@@ -2262,7 +2254,6 @@ function wire() {
     changed();
   });
   text("f-label", "label");
-  text("f-icon", "icon");
   text("f-target", "target");
   text("f-args", "args");
   text("f-keys", "keys");
