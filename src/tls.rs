@@ -1,7 +1,5 @@
 //! Opt-in HTTPS: a local CA (created once, so an iPad installs it once) and a short-lived server certificate
 //! signed by it, made in memory and rebuilt when the PC's LAN addresses change.
-// Used from Task 8 (the sniffing listener): until then nothing outside the tests calls this module.
-#![allow(dead_code)]
 use std::{
     fmt,
     io::{self, Write},
@@ -26,7 +24,6 @@ const LEAF_DAYS: i64 = 397;
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
 pub struct Ca {
-    cert_pem: String,
     cert_der: Vec<u8>,
     key: KeyPair,
     /// DNS names the CA's name constraints permit, lower case.
@@ -36,10 +33,6 @@ pub struct Ca {
 impl Ca {
     pub fn cert_der(&self) -> &[u8] {
         &self.cert_der
-    }
-
-    pub fn cert_pem(&self) -> &str {
-        &self.cert_pem
     }
 }
 
@@ -123,21 +116,20 @@ fn create_or_load(
     }
     file.write_all(key.serialize_pem().as_bytes())?;
     drop(file);
-    let cert_pem = cert.pem();
-    std::fs::write(dir.join(CA_CRT), &cert_pem)?;
-    Ca::from_parts(cert_pem, cert.der().to_vec(), key).ok_or_else(|| other("the new CA is not usable"))
+    std::fs::write(dir.join(CA_CRT), cert.pem())?;
+    Ca::from_parts(cert.der().to_vec(), key).ok_or_else(|| other("the new CA is not usable"))
 }
 
 fn load_ca(dir: &Path) -> Option<Ca> {
     let cert_pem = std::fs::read_to_string(dir.join(CA_CRT)).ok()?;
     let key = KeyPair::from_pem(&crate::acl::read_owned(&dir.join(CA_KEY)).ok()?).ok()?;
-    Ca::from_parts(cert_pem.clone(), pem_to_der(&cert_pem)?, key)
+    Ca::from_parts(pem_to_der(&cert_pem)?, key)
 }
 
 impl Ca {
     /// Accepts the pair only if the key belongs to the certificate and the certificate carries the constraints
     /// (a CA of an earlier build without them is replaced).
-    fn from_parts(cert_pem: String, cert_der: Vec<u8>, key: KeyPair) -> Option<Ca> {
+    fn from_parts(cert_der: Vec<u8>, key: KeyPair) -> Option<Ca> {
         // The certificate embeds its public key verbatim, so a key of another pair is not found in it.
         let public = key.public_key_raw();
         if !cert_der.windows(public.len()).any(|w| w == public) {
@@ -158,7 +150,7 @@ impl Ca {
                 _ => None,
             })
             .collect();
-        Some(Ca { cert_pem, cert_der, key, dns })
+        Some(Ca { cert_der, key, dns })
     }
 }
 
@@ -271,6 +263,25 @@ impl CertCache {
     pub fn acceptor(&self) -> tokio_rustls::TlsAcceptor {
         tokio_rustls::TlsAcceptor::from(self.config())
     }
+
+    /// The CA certificate an iPad installs.
+    pub fn ca_der(&self) -> &[u8] {
+        self.ca.cert_der()
+    }
+}
+
+/// The CA in `dir` (made on first use) and a certificate for this PC's current LAN addresses.
+pub fn cert_cache(dir: &Path) -> Result<CertCache, String> {
+    let name = pc_name();
+    let ca = load_or_create_ca(dir, &name).map_err(|e| e.to_string())?;
+    CertCache::new(ca, &name, Box::new(crate::lan::lan_ips))
+}
+
+/// The Windows computer name, cut to what a DNS name may hold.
+fn pc_name() -> String {
+    let name: String =
+        std::env::var("COMPUTERNAME").unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    if name.is_empty() { "localhost".to_owned() } else { name }
 }
 
 fn sorted(ips: Vec<Ipv4Addr>) -> Vec<Ipv4Addr> {

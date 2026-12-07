@@ -3,6 +3,7 @@ use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIM
 use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
+use crate::listener::{Certs, Peer};
 use crate::obs::{self, ObsCommand, ObsError, ObsReply};
 use crate::pairing::{self, same_secret, Change, PairResult, Pairing};
 use crate::{system::System, update};
@@ -61,6 +62,30 @@ pub struct AppState {
     pub mic: Arc<dyn crate::mic::MicAudio>,
     pub output: Arc<dyn crate::output::OutputSwitch>,
     pub system: Arc<dyn System>,
+    /// HTTPS on now; the listener reads it for every TLS connection.
+    pub https: tokio::sync::watch::Sender<bool>,
+    /// The server certificate, made when HTTPS is first turned on (the CA lives next to tapamori.toml).
+    pub certs: Certs,
+}
+
+/// Turns HTTPS on or off at once. On needs the CA and the server certificate first; if they cannot be made
+/// (the key's ACL, a full disk), HTTPS stays off and the error is returned.
+pub fn set_https(st: &AppState, on: bool) -> Result<(), String> {
+    if on {
+        ensure_certs(st)?;
+    }
+    st.https.send_replace(on);
+    Ok(())
+}
+
+fn ensure_certs(st: &AppState) -> Result<(), String> {
+    let mut certs = st.certs.lock().unwrap();
+    if certs.is_none() {
+        let dir = st.config_path.parent().unwrap_or(Path::new("."));
+        let cache = crate::tls::cert_cache(dir).map_err(|e| format!("Could not set up HTTPS: {e}"))?;
+        *certs = Some(Arc::new(cache));
+    }
+    Ok(())
 }
 
 /// Hands the deck's `[obs]` to its handle; equal settings keep the connection,
@@ -164,7 +189,7 @@ struct PairReq {
     standalone: Option<serde_json::Value>,
 }
 
-async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {
+async fn pair(State(st): State<Shared>, ConnectInfo(Peer { addr, .. }): ConnectInfo<Peer>, request: Request) -> Response {
     // A body that trickles in would hold the connection; the limit layer bounds only its size.
     let req = match tokio::time::timeout(PRE_AUTH_TIMEOUT, Json::<PairReq>::from_request(request, &st)).await {
         Ok(Ok(Json(req))) => req,
@@ -866,14 +891,14 @@ impl Drop for PendingSlot {
 async fn live(
     State(st): State<Shared>,
     Extension(pending): Extension<PendingLive>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if !same_origin(&headers) {
+    if !same_origin(&headers, peer.tls) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(slot) = PendingSlot::take(&pending, addr.ip()) else {
+    let Some(slot) = PendingSlot::take(&pending, peer.addr.ip()) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     // The token message is ~80 bytes and nothing larger ever comes in; cap before auth.
@@ -1076,11 +1101,58 @@ async fn send_bounded(socket: &mut WebSocket, msg: Message) -> bool {
     matches!(tokio::time::timeout(LIVE_RECHECK, socket.send(msg)).await, Ok(Ok(())))
 }
 
-/// No `Origin`, or the one this `Host` serves: a page from elsewhere cannot use the browser's access.
-fn same_origin(headers: &HeaderMap) -> bool {
+/// No `Origin`, or the one this `Host` serves over this connection's scheme: a page from elsewhere (the plain
+/// HTTP page included, once on TLS) cannot use the browser's access.
+fn same_origin(headers: &HeaderMap, tls: bool) -> bool {
+    let scheme = if tls { "https" } else { "http" };
     headers.get(header::ORIGIN).is_none_or(|origin| {
-        headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
+        headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("{scheme}://{host}").as_bytes())
     })
+}
+
+const HTTPS_ONLY: &str = "Tapamori uses a secure connection now. Open the address again to set it up.";
+/// What plain HTTP from the LAN may still load while HTTPS is on: the setup page's files and the certificate.
+const SETUP_PATHS: [&str; 8] =
+    ["/secure.js", "/secure-core.js", "/app.css", "/icon.png", "/icon-192.png", "/icon-512.png", "/icons.svg", "/tapamori-ca.crt"];
+
+/// While HTTPS is on, plain HTTP from another device gets the setup page at `/` and 403 for the deck and its API.
+/// This PC (the editor) keeps plain HTTP.
+async fn https_gate(State(st): State<Shared>, ConnectInfo(peer): ConnectInfo<Peer>, request: Request, next: Next) -> Response {
+    if peer.tls || peer.addr.ip().is_loopback() || !*st.https.borrow() {
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    if matches!(*request.method(), Method::GET | Method::HEAD) {
+        if path == "/" {
+            return (
+                [(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'")],
+                asset("text/html; charset=utf-8", include_bytes!("../web/secure.html")),
+            )
+                .into_response();
+        }
+        if SETUP_PATHS.contains(&path) {
+            return next.run(request).await;
+        }
+    }
+    err(StatusCode::FORBIDDEN, HTTPS_ONLY)
+}
+
+/// DER, which iOS offers to install as a profile.
+async fn ca_certificate(State(st): State<Shared>) -> Response {
+    let certs = st.certs.lock().unwrap().clone();
+    match certs {
+        Some(certs) => ([(header::CONTENT_TYPE, "application/x-x509-ca-cert")], certs.ca_der().to_vec()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Answers only over TLS, and to the setup page on the plain address: a success means the iPad trusts the CA.
+async fn tls_check(ConnectInfo(peer): ConnectInfo<Peer>, headers: HeaderMap) -> Response {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    match host.filter(|_| peer.tls) {
+        Some(host) => (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_ORIGIN, format!("http://{host}"))]).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Only this PC: loopback peer and a loopback `Host` with our port (blocks DNS rebinding).
@@ -1096,13 +1168,21 @@ fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
 
 async fn editor_connect(State(st): State<Shared>) -> Response {
     let code = st.pairing.lock().unwrap().code().to_owned();
-    ([(header::CACHE_CONTROL, "no-store")], Json(connect_info(&lan_urls(st.port), &code))).into_response()
+    let https = *st.https.borrow();
+    ([(header::CACHE_CONTROL, "no-store")], Json(connect_info(&lan_urls(st.port, "http"), https, &code))).into_response()
 }
 
-/// Pure so tests do not depend on the machine having a LAN address.
-fn connect_info(urls: &[String], code: &str) -> serde_json::Value {
+fn scheme(st: &AppState) -> &'static str {
+    if *st.https.borrow() { "https" } else { "http" }
+}
+
+/// Pure so tests do not depend on the machine having a LAN address. `urls` are `http://`; with HTTPS the list
+/// shows them as `https://`, while the QR code keeps `http://`, which leads a new iPad to the setup page.
+fn connect_info(urls: &[String], https: bool, code: &str) -> serde_json::Value {
     let qr = urls.first().map(|first| format!("data:image/svg+xml;base64,{}", STANDARD.encode(qr_svg(first))));
-    json!({ "code": code, "urls": urls, "qr": qr, "version": env!("CARGO_PKG_VERSION") })
+    let listed: Vec<String> =
+        urls.iter().map(|u| if https { u.replacen("http://", "https://", 1) } else { u.clone() }).collect();
+    json!({ "code": code, "urls": listed, "qr": qr, "version": env!("CARGO_PKG_VERSION") })
 }
 
 fn discord_status(st: &AppState) -> &'static str {
@@ -1130,7 +1210,7 @@ async fn editor_status(State(st): State<Shared>) -> Response {
     let status = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "port": st.port,
-        "urls": lan_urls(st.port),
+        "urls": lan_urls(st.port, scheme(&st)),
         "devices": { "total": devices.len(), "online": online },
         "obs": obs,
         "discord": discord_status(&st),
@@ -1242,7 +1322,7 @@ async fn editor_check_update(State(st): State<Shared>) -> Response {
 
 /// Editor page: only for this PC, never cached, never framed. It never carries the secret;
 /// loopback means this machine, not this user, so the tray hands it over in the URL fragment.
-async fn edit_page(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+async fn edit_page(State(st): State<Shared>, ConnectInfo(Peer { addr, .. }): ConnectInfo<Peer>, headers: HeaderMap) -> Response {
     if !local_request(st.port, &addr, &headers) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1259,13 +1339,13 @@ async fn edit_page(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Sock
 
 /// All of `/api/editor/*`: local request, the secret, and for writes a same-origin `Origin` if sent.
 /// Runs before any body is read; every failure is a bare 404.
-async fn editor_guard(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
+async fn editor_guard(State(st): State<Shared>, ConnectInfo(peer): ConnectInfo<Peer>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let secret_ok = headers
         .get("x-tapamori-editor")
         .is_some_and(|v| same_secret(v.as_bytes(), st.editor_secret.as_bytes()));
     let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::PATCH | Method::DELETE);
-    if !local_request(st.port, &addr, headers) || !secret_ok || (writes && !same_origin(headers)) {
+    if !local_request(st.port, &peer.addr, headers) || !secret_ok || (writes && !same_origin(headers, peer.tls)) {
         return StatusCode::NOT_FOUND.into_response();
     }
     next.run(request).await
@@ -1341,6 +1421,13 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         Ok(checked) => checked,
         Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
     };
+    // The certificate first: if it cannot be made, nothing is saved and HTTPS stays as it was.
+    if new.https {
+        if let Err(e) = ensure_certs(&st) {
+            logln!("[editor] {e}");
+            return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+        }
+    }
     // Same rev as the read above, so the passwords kept from it are still the file's.
     let warning = match config::save_with_backup(&st.config_path, &toml, |current| rev_hex(current) == req.rev) {
         Ok(config::Saved::Done) => None,
@@ -1357,6 +1444,7 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         }
     };
     let restart = new.port != st.config_port;
+    st.https.send_replace(new.https);
     replace_deck(&st, &mut deck, new);
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
@@ -1836,6 +1924,11 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/api/image/{name}", get(get_image))
         .route("/api/cover/{rev}", get(get_cover))
         .route("/api/live", get(live).layer(Extension(PendingLive::default())))
+        .route("/secure.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/secure.js")) }))
+        .route("/secure-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/secure-core.js")) }))
+        .route("/tapamori-ca.crt", get(ca_certificate))
+        .route("/api/tls-check", get(tls_check))
+        .layer(middleware::from_fn_with_state(state.clone(), https_gate))
         .with_state(state)
 }
 
@@ -2003,10 +2096,12 @@ mod tests {
             mic: mic.clone(),
             output: output.clone(),
             system: system.clone(),
+            https: tokio::sync::watch::channel(false).0,
+            certs: Default::default(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app =
-            router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
+            router(state.clone()).layer(MockConnectInfo(plain(LOCAL)));
         Fx {
             app,
             state,
@@ -2200,8 +2295,10 @@ mod tests {
             mic: f.state.mic.clone(),
             output: f.state.output.clone(),
             system: f.system.clone(),
+            https: tokio::sync::watch::channel(false).0,
+            certs: Default::default(),
         });
-        f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
+        f.app = router(st.clone()).layer(MockConnectInfo(plain(LOCAL)));
         f.state = st;
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
@@ -2529,18 +2626,22 @@ mod tests {
     fn connect_info_has_qr_urls_and_code() {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let urls = ["http://192.168.2.112:7878".to_owned(), "http://10.0.0.5:7878".to_owned()];
-        let info = connect_info(&urls, "482913");
+        let info = connect_info(&urls, false, "482913");
         assert_eq!(info["code"], "482913");
         assert_eq!(info["urls"], json!(urls));
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         let qr = info["qr"].as_str().unwrap();
         let svg = STANDARD.decode(qr.strip_prefix("data:image/svg+xml;base64,").expect(qr)).unwrap();
         assert!(svg.starts_with(b"<svg"));
+        // With HTTPS the list shows the secure addresses; the QR code keeps http, which leads to the setup page.
+        let secure = connect_info(&urls, true, "482913");
+        assert_eq!(secure["urls"], json!(["https://192.168.2.112:7878", "https://10.0.0.5:7878"]));
+        assert_eq!(secure["qr"], info["qr"]);
     }
 
     #[test]
     fn connect_info_without_network() {
-        let info = connect_info(&[], "482913");
+        let info = connect_info(&[], false, "482913");
         assert_eq!(info["urls"], json!([]));
         assert_eq!(info["qr"], Value::Null);
         assert_eq!(info["code"], "482913");
@@ -2712,7 +2813,15 @@ mod tests {
 
     /// Sends from the given peer; returns status, headers and the body bytes.
     async fn send_raw(f: &Fx, peer: [u8; 4], req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let app = router(f.state.clone()).layer(MockConnectInfo(SocketAddr::from((peer, 5555))));
+        send_peer(f, plain(peer), req).await
+    }
+
+    fn plain(ip: [u8; 4]) -> Peer {
+        Peer { addr: SocketAddr::from((ip, 5555)), tls: false }
+    }
+
+    async fn send_peer(f: &Fx, peer: Peer, req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let app = router(f.state.clone()).layer(MockConnectInfo(peer));
         let res = app.oneshot(req).await.unwrap();
         let (parts, body) = res.into_parts();
         (parts.status, parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
@@ -2748,7 +2857,7 @@ mod tests {
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "port": 54321,
-                "urls": lan_urls(54321),
+                "urls": lan_urls(54321, "http"),
                 "devices": { "total": 2, "online": 1 },
                 "obs": "off",
                 "discord": "off",
@@ -3599,7 +3708,7 @@ mod tests {
     async fn serve(app: Router) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = app.into_make_service_with_connect_info::<SocketAddr>();
+        let app = app.into_make_service_with_connect_info::<Peer>();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     }
@@ -4127,6 +4236,152 @@ mod tests {
         live_json(next_msg(&mut ws).await);
     }
 
+    const LAN: [u8; 4] = [192, 168, 1, 9];
+    const HTTPS_ONLY: &str = "Tapamori uses a secure connection now. Open the address again to set it up.";
+
+    fn lan_get(uri: &str) -> Request<Body> {
+        Request::builder().uri(uri).header("host", "192.168.1.2:7995").body(Body::empty()).unwrap()
+    }
+
+    fn ws_get(uri: &str) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .header("host", "192.168.1.2:7995")
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn plain_http_lan_gets_only_setup_routes_when_https_on() {
+        let f = fx();
+        set_https(&f.state, true).unwrap();
+        let (s, _, _, body) = send(&f, LAN, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("data-tapamori-setup"), "{body}");
+        for uri in ["/secure.js", "/secure-core.js", "/app.css", "/icon.png", "/icon-192.png", "/icon-512.png", "/icons.svg"] {
+            let (s, _, _) = send_raw(&f, LAN, lan_get(uri)).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+        }
+        let (s, h, der) = send_raw(&f, LAN, lan_get("/tapamori-ca.crt")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h["content-type"], "application/x-x509-ca-cert");
+        let (_, ca) = x509_parser::parse_x509_certificate(&der).unwrap();
+        assert!(ca.is_ca());
+        for uri in ["/api/deck", "/app.js", "/manifest.webmanifest", "/edit", "/api/editor/status", "/api/tls-check"] {
+            let (s, v, _, _) = send(&f, LAN, lan_get(uri)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{uri}");
+            assert_eq!(v["error"], HTTPS_ONLY, "{uri}");
+        }
+        let pair = Request::builder().method("POST").uri("/api/pair").header("content-type", "application/json").body(Body::from(r#"{"code":"000000"}"#)).unwrap();
+        assert_eq!(send(&f, LAN, pair).await.0, StatusCode::FORBIDDEN);
+        let (s, v, _, _) = send(&f, LAN, ws_get("/api/live")).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(v["error"], HTTPS_ONLY);
+    }
+
+    #[tokio::test]
+    async fn loopback_plain_http_unchanged_when_https_on() {
+        let f = fx();
+        f.state.https.send_replace(true);
+        let port = f.state.port;
+        let page = Request::builder().uri("/edit").header("host", format!("127.0.0.1:{port}")).body(Body::empty()).unwrap();
+        let (s, _, _, body) = send(&f, LOCAL, page).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("/editor.js"));
+        let (s, _, _, body) = send(&f, LOCAL, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("/app.js") && !body.contains("data-tapamori-setup"));
+        assert_eq!(send(&f, LOCAL, lan_get("/api/deck")).await.0, StatusCode::UNAUTHORIZED);
+        let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn tls_peer_gets_everything_and_tls_check_has_cors() {
+        let f = fx();
+        f.state.https.send_replace(true);
+        let tls = Peer { addr: SocketAddr::from(([192, 168, 1, 2], 5555)), tls: true };
+        let (s, h, body) = send_peer(&f, tls, lan_get("/api/tls-check")).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(h["access-control-allow-origin"], "http://192.168.1.2:7995");
+        assert!(body.is_empty());
+        let (s, _, body) = send_peer(&f, tls, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains("/app.js") && body.contains("/secure-core.js") && !body.contains("data-tapamori-setup"));
+        assert_eq!(send_peer(&f, tls, lan_get("/app.js")).await.0, StatusCode::OK);
+        assert_eq!(send_peer(&f, tls, lan_get("/api/deck")).await.0, StatusCode::UNAUTHORIZED);
+        // Plain HTTP never answers the check, so the setup page only sees it through a trusted certificate.
+        assert_eq!(send(&f, LOCAL, lan_get("/api/tls-check")).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn same_origin_uses_connection_scheme() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "192.168.1.2:7995".parse().unwrap());
+        assert!(same_origin(&h, true) && same_origin(&h, false), "no Origin");
+        h.insert(header::ORIGIN, "http://192.168.1.2:7995".parse().unwrap());
+        assert!(!same_origin(&h, true));
+        assert!(same_origin(&h, false));
+        h.insert(header::ORIGIN, "https://192.168.1.2:7995".parse().unwrap());
+        assert!(same_origin(&h, true));
+        assert!(!same_origin(&h, false));
+    }
+
+    #[tokio::test]
+    async fn https_off_behaves_like_before() {
+        let f = fx();
+        assert!(!*f.state.https.borrow());
+        let (s, _, _, body) = send(&f, LAN, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("/app.js") && !body.contains("data-tapamori-setup"));
+        assert_eq!(send(&f, LAN, lan_get("/api/deck")).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(&f, LAN, lan_get("/app.js")).await.0, StatusCode::OK);
+        assert_eq!(send(&f, LAN, lan_get("/api/tls-check")).await.0, StatusCode::NOT_FOUND);
+        // No certificate yet: nothing to download.
+        assert_eq!(send(&f, LAN, lan_get("/tapamori-ca.crt")).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn editor_save_turns_https_on_and_off_live() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["https"] = json!(true);
+        let (s, saved) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{saved}");
+        assert_eq!(saved["restart"], false);
+        assert!(*f.state.https.borrow());
+        assert!(f.state.certs.lock().unwrap().is_some());
+        assert!(f.cfg.with_file_name("tapamori-ca.crt").exists());
+        assert!(std::fs::read_to_string(&f.cfg).unwrap().contains("https = true"));
+        assert_eq!(get_config(&f).await["config"]["https"], true);
+        config["https"] = json!(false);
+        let (s, _) = put_config(&f, &saved["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!*f.state.https.borrow());
+    }
+
+    #[tokio::test]
+    async fn editor_save_keeps_https_off_when_the_certificate_fails() {
+        let f = fx();
+        // A folder where the key file goes: the CA cannot be written.
+        std::fs::create_dir(f.cfg.with_file_name("tapamori-ca.key")).unwrap();
+        let before = std::fs::read(&f.cfg).unwrap();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["https"] = json!(true);
+        let (s, body) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(body["error"].as_str().unwrap().starts_with("Could not set up HTTPS"), "{body}");
+        assert!(!*f.state.https.borrow());
+        assert_eq!(std::fs::read(&f.cfg).unwrap(), before);
+    }
+
     const INTEGRATION_TOML: &str = "[obs]\npassword = 'hunter2-obs'\n\
         [[page]]\nname='Main'\n\
         [[page.button]]\nlabel='Scene'\nicon='S'\naction='obs_scene'\ntarget='Spiel'\n\
@@ -4222,7 +4477,7 @@ mod tests {
             req.headers_mut().remove("x-tapamori-editor");
         }
         let app = router_with_obs_config(f.state.clone(), Some(f.cfg.with_file_name("appdata")))
-            .layer(MockConnectInfo(SocketAddr::from((LOCAL, 5555))));
+            .layer(MockConnectInfo(plain(LOCAL)));
         let response = app.oneshot(req).await.unwrap();
         let (parts, body) = response.into_parts();
         let bytes = body.collect().await.unwrap().to_bytes();

@@ -562,7 +562,25 @@ In Safari on the iPad, tap Share, then **Add to Home Screen**. Tapamori then ope
 
 iPadOS gives the Home Screen app its own storage, so it asks for the pairing code once more and shows up in the Devices list as a separate device, "iPad (Home Screen)".
 
-While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari and as a Home Screen app. Safari does not allow this over plain HTTP in a reliable way, so it may not work on every iPad. If your iPad still goes to sleep, set Auto-Lock to Never in the iPad settings. Either way, keep the iPad on power: a screen that stays on drains the battery.
+While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari and as a Home Screen app. Over plain HTTP Safari does not allow this in a reliable way, so it may not work on every iPad; over the secure connection Safari's Wake Lock keeps the screen on (see Secure connection (HTTPS)). If your iPad still goes to sleep, set Auto-Lock to Never in the iPad settings. Either way, keep the iPad on power: a screen that stays on drains the battery.
+
+## Secure connection (HTTPS)
+
+Turn on **Encrypted connection (HTTPS)** in the app's Settings → Deck and save. It applies at once, without a restart. Tapamori then also speaks HTTPS on the same port, with a certificate from its own local certificate authority, "Tapamori Local CA (<PC name>)". The authority is made once and kept next to the EXE as `tapamori-ca.crt` and `tapamori-ca.key` (limited to your account, like the other data files), so each iPad installs it only once. It can only vouch for private network addresses (10.x, 172.16–31.x, 192.168.x, 100.64–127.x, 127.x), `localhost` and this PC's name. If the key cannot be protected, the save shows an error and HTTPS stays off. In `tapamori.toml` the setting is `https = true` at the top; a hand edit applies at the next start.
+
+On each iPad, once:
+
+1. Open the deck address as before (`http://…`, or scan the QR code). Tapamori shows the setup page.
+2. **Download the certificate** and tap Allow.
+3. **Install it:** Settings → Profile Downloaded → Install.
+4. **Trust it:** Settings → General → About → Certificate Trust Settings → turn on "Tapamori Local CA".
+5. Back on the setup page, **Continue** becomes available once the iPad trusts the certificate. It opens the deck at `https://…` and brings the pairing along, so no new code is needed.
+
+While HTTPS is on, other devices get only the setup page over plain HTTP; the deck and its API answer only over HTTPS. The app on the PC itself keeps working over `http://127.0.0.1`. The app's Overview and Connect list the `https://` addresses; the QR code keeps the `http://` address, which leads a new iPad to the setup page.
+
+**Home Screen app:** it keeps the old `http://` address, which now shows the setup page. Remove it from the Home Screen, open the deck at `https://…` in Safari and add it again. The new app asks for the pairing code once.
+
+**Wake Lock:** on the secure address Safari keeps the screen on while the deck is visible.
 
 ## Updates
 
@@ -572,18 +590,20 @@ The check is one HTTPS request to `api.github.com`. The check looks at the relea
 
 ## Limits
 
-- The connection is plain HTTP and not encrypted. See Security.
+- The connection is plain HTTP and not encrypted unless you turn on HTTPS. See Secure connection (HTTPS) and Security.
 - Hotkeys and typed text do not reach windows that run as administrator, unless Tapamori runs as administrator too.
 - The volume slider does not show the Windows volume overlay.
 - Live values (volume, mute, play/pause) cover only the default output device.
 - The CPU tile counts only the first processor group, that is at most 64 logical CPUs. On a PC with more, the other CPUs are not counted.
 - Each device has at most 4 live connections, for example 4 open tabs. A fifth closes the oldest, and that tab shows no live values until it is reloaded or the deck changes.
-- Safari's Wake Lock needs HTTPS. Tapamori tries another way to keep the screen on while the deck is visible (see Home Screen), but if the iPad still goes to sleep, set Auto-Lock to Never and keep the iPad on power.
+- Safari's Wake Lock needs HTTPS. Without it, Tapamori tries another way to keep the screen on while the deck is visible (see Home Screen), but if the iPad still goes to sleep, set Auto-Lock to Never and keep the iPad on power.
+- HTTPS covers the PC's private network addresses only (see Secure connection (HTTPS)); a public address on the PC is left out of the certificate.
 - Safari on iPadOS is the supported client. Other browsers may work but are not supported.
 
 ## Security
 
-- **Use a trusted network only.** The iPad talks to the PC over plain HTTP on your LAN. Anyone who can watch that traffic can take the pairing code or a device key and control the PC. Use Tapamori only on a network you trust, such as your home network.
+- **Use a trusted network only.** By default the iPad talks to the PC over plain HTTP on your LAN. Anyone who can watch that traffic can take the pairing code or a device key and control the PC. Use Tapamori only on a network you trust, such as your home network. With HTTPS on (see Secure connection (HTTPS)) the deck's traffic is encrypted, but the first pairing and the setup page still go over plain HTTP, so the advice stands.
+- **The certificate authority's key.** `tapamori-ca.key` can sign certificates the iPads trust, but only for private addresses, `localhost` and this PC's name. It is limited to your account like the other data files and never leaves the PC. To retire it, turn HTTPS off, delete `tapamori-ca.crt` and `tapamori-ca.key`, and remove the profile on each iPad (Settings → General → VPN & Device Management).
 - **Keep Tapamori in your own folder.** Put the EXE in a folder that only you can write, for example under your user profile. Anyone who can write the folder can replace the EXE. From v0.9, Tapamori limits its data files (`tapamori.toml` and its backups, `tapamori-state.json`, `tapamori.log` and `tapamori.log.old`) to your account, SYSTEM and Administrators. It sets this when it writes a file and again at each start. The `images\` folder is not restricted. If a text editor saves `tapamori.toml` as a new file, the file takes the folder's permissions until Tapamori next starts. If other Windows users could read your Tapamori folder before v0.9, choose **New pairing code…** once after updating: it replaces device keys someone could have read, and you then pair your iPad again.
 - **Pairing lockout.** Wrong codes lock the device address they come from, and a device that keeps guessing only makes its own lock longer. Wrong codes from two or more addresses together, at most 5 counted per address, pause pairing for everyone and change the pairing code. So one device alone cannot lock you out; several working together can pause new pairings for a while. See Pairing.
 - **Live connections.** The deck's live connection accepts only Tapamori's own page: a request from another web page is refused. Each address may have at most 4 live connections that have not proven their pairing yet, and all addresses together 64.

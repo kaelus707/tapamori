@@ -8,7 +8,6 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 ### Planned after 1.0
 
-- Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
 ## [0.22.0] - Unreleased
@@ -22,6 +21,7 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 - The OBS Record and Stream buttons show the elapsed time (`m:ss`, from one hour `h:mm:ss`) in place of their label while active. A paused recording shows its frozen time.
 - While OBS is connected, the editor lists the sources of the chosen scene, every source and scene, and the filters of the chosen source.
 - `audio_output`: a button that makes a named playback device the Windows default for all three roles (apps, media, calls), for example to switch between headphones and speakers. `target` is the device name; the button is lit while that device is the default. It is a macro step, the editor lists the active devices, and a missing device shows "No audio output named ...".
+- Optional HTTPS: **Encrypted connection (HTTPS)** in Settings → Deck (`https = true`) serves the deck over TLS on the same port, with a certificate from a local certificate authority Tapamori makes once (`tapamori-ca.crt`, `tapamori-ca.key`; limited to private addresses, `localhost` and the PC name). It applies at save, without a restart. Plain HTTP from another device then shows a setup page that walks through installing and trusting the certificate and moves to `https://` with the pairing kept; the deck and its API answer only over HTTPS. The PC's own app stays on `http://127.0.0.1`, the QR code keeps the `http://` address, and Overview and Connect list `https://` addresses. On the secure address Safari's Wake Lock keeps the iPad screen on.
 
 ## [0.21.0] - 2026-12-07
 

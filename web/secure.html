@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0c0e">
+<meta name="color-scheme" content="dark light">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="/icon.png">
+<script>
+// The deck's last design and mode (app.js stores them on this address too), so the setup page looks like the deck.
+(function () {
+  var h = document.documentElement, t = null, m = null;
+  try { t = localStorage.getItem('tapamori.theme'); m = localStorage.getItem('tapamori.mode'); } catch (e) {}
+  if (t) h.setAttribute('data-theme', t);
+  if (m === 'dark' || m === 'light') h.setAttribute('data-mode', m);
+})();
+</script>
+<link rel="stylesheet" href="/app.css">
+<title>Tapamori</title>
+</head>
+<body>
+<main class="pair setup" data-tapamori-setup>
+  <img class="pair-mark" src="/icon.png" width="56" height="56" alt="">
+  <h1 class="pair-title">Secure connection</h1>
+  <p class="pair-hint">Tapamori now encrypts the connection to your PC. Set it up once on this iPad.</p>
+  <ol class="setup-steps">
+    <li>
+      <h2>Download the certificate</h2>
+      <p>Tap Allow when Safari asks.</p>
+      <a class="setup-link" href="/tapamori-ca.crt">Download tapamori-ca.crt</a>
+    </li>
+    <li>
+      <h2>Install it</h2>
+      <p>Settings → Profile Downloaded → Install.</p>
+    </li>
+    <li>
+      <h2>Trust it</h2>
+      <p>Settings → General → About → Certificate Trust Settings → turn on “Tapamori Local CA”.</p>
+    </li>
+  </ol>
+  <p id="secure-status" class="setup-status" role="status" aria-live="polite">Waiting for the trusted certificate…</p>
+  <button id="secure-go" class="pair-go" type="button" disabled>Continue</button>
+</main>
+<script src="/secure-core.js"></script>
+<script src="/secure.js"></script>
+</body>
+</html>

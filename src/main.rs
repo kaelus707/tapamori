@@ -14,6 +14,7 @@ mod images;
 mod keys;
 mod lan;
 mod layout;
+mod listener;
 mod obs;
 mod output;
 mod pairing;
@@ -27,7 +28,6 @@ mod update;
 use std::{
     fs,
     io::{ErrorKind, Write},
-    net::SocketAddr,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -38,8 +38,8 @@ use config::{parse, Deck, DEFAULT_TOML};
 use lan::lan_urls;
 use pairing::Pairing;
 use server::{router, AppState};
+use listener::TapListener;
 use system::WinSystem;
-use tokio::net::TcpListener;
 use tray::Command;
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
@@ -145,17 +145,20 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("Could not start the async runtime: {error}"))?;
     let port = deck.port;
     let config_port = deck.port;
+    let start_https = deck.https;
+    let (https_tx, https_rx) = tokio::sync::watch::channel(false);
+    let certs = listener::Certs::default();
     let listener = runtime
-        .block_on(TcpListener::bind(("0.0.0.0", port)))
+        .block_on(TapListener::bind(("0.0.0.0", port), https_rx, certs.clone()))
         .map_err(|error| match error.kind() {
             ErrorKind::AddrInUse => format!(
                 "Port {port} is already in use. Is Tapamori already running? You can change \"port\" in tapamori.toml."
             ),
             _ => format!("Cannot listen on port {port}: {error}"),
         })?;
-    let port = listener
-        .local_addr()
+    let port = axum::serve::Listener::local_addr(&listener)
         .map_err(|error| format!("Could not read the listening address: {error}"))?
+        .addr
         .port();
 
     let (pairing, warning) = Pairing::load_or_create(&dir.join("tapamori-state.json"))
@@ -204,10 +207,18 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
             exe: exe.to_owned(),
             dir: dir.to_owned(),
         }),
+        https: https_tx,
+        certs,
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
+    // A CA that cannot be made (the key's ACL) leaves HTTPS off; the editor's save reports it again.
+    if start_https {
+        if let Err(error) = server::set_https(&state, true) {
+            logln!("[https] {error}");
+        }
+    }
 
-    let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<SocketAddr>();
+    let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<listener::Peer>();
     runtime.spawn(async move {
         if let Err(error) = axum::serve(listener, app).await {
             let error = format!("Tapamori stopped: {error}");
@@ -237,7 +248,7 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         open_editor(Some("connect"));
     }
 
-    let tooltip = match lan_urls(port).first() {
+    let tooltip = match lan_urls(port, "http").first() {
         Some(url) => format!("Tapamori – {url}"),
         None => "Tapamori".to_owned(),
     };

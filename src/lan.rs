@@ -4,8 +4,18 @@ use std::{
     net::{IpAddr, Ipv4Addr},
 };
 
-pub fn lan_urls(port: u16) -> Vec<String> {
-    let interfaces = if_addrs::get_if_addrs()
+/// `scheme` is `http` or `https`; the QR code and the tray always use `http`, which leads to the setup page.
+pub fn lan_urls(port: u16, scheme: &str) -> Vec<String> {
+    ranked_lan_urls(interfaces(), port, scheme)
+}
+
+/// The addresses the server certificate covers.
+pub fn lan_ips() -> Vec<Ipv4Addr> {
+    interfaces().into_iter().map(|(ip, _)| ip).collect()
+}
+
+fn interfaces() -> Vec<(Ipv4Addr, String)> {
+    if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
         .filter_map(|interface| match interface.ip() {
@@ -14,11 +24,10 @@ pub fn lan_urls(port: u16) -> Vec<String> {
             }
             _ => None,
         })
-        .collect();
-    ranked_lan_urls(interfaces, port)
+        .collect()
 }
 
-fn ranked_lan_urls(mut interfaces: Vec<(Ipv4Addr, String)>, port: u16) -> Vec<String> {
+fn ranked_lan_urls(mut interfaces: Vec<(Ipv4Addr, String)>, port: u16, scheme: &str) -> Vec<String> {
     interfaces.sort_by_cached_key(|(ip, name)| {
         let subnet_rank = match ip.octets() {
             [192, 168, ..] => 0,
@@ -54,7 +63,7 @@ fn ranked_lan_urls(mut interfaces: Vec<(Ipv4Addr, String)>, port: u16) -> Vec<St
     interfaces
         .into_iter()
         .filter(|(ip, _)| seen.insert(*ip))
-        .map(|(ip, _)| format!("http://{ip}:{port}"))
+        .map(|(ip, _)| format!("{scheme}://{ip}:{port}"))
         .collect()
 }
 
@@ -80,7 +89,7 @@ mod tests {
 
     #[test]
     fn lan_urls_have_port_and_no_loopback() {
-        for u in lan_urls(7878) {
+        for u in lan_urls(7878, "http") {
             assert!(u.starts_with("http://") && u.ends_with(":7878"));
             assert!(!u.contains("127.0.0.1") && !u.contains("169.254."));
         }
@@ -96,7 +105,7 @@ mod tests {
         .map(|(octets, name)| (Ipv4Addr::from(octets), name.to_owned()));
 
         assert_eq!(
-            ranked_lan_urls(interfaces.into(), 7878),
+            ranked_lan_urls(interfaces.into(), 7878, "http"),
             [
                 "http://192.168.2.112:7878",
                 "http://172.17.64.1:7878",
@@ -124,7 +133,7 @@ mod tests {
         .map(|(octets, name)| (Ipv4Addr::from(octets), name.to_owned()));
 
         assert_eq!(
-            ranked_lan_urls(interfaces.into(), 8080),
+            ranked_lan_urls(interfaces.into(), 8080, "http"),
             [
                 "http://192.168.2.112:8080",
                 "http://192.168.2.114:8080",

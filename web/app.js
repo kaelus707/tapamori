@@ -60,7 +60,15 @@ try { setTheme(localStorage.getItem(THEME_KEY)); setMode(localStorage.getItem(MO
 // addListener: iPadOS 13 has no addEventListener on a MediaQueryList.
 if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addListener(paintBar);
 
-var token = remember(function (s) { return s.getItem(TOKEN_KEY); });
+// The setup page hands this device's token over in the fragment (#t=), so the secure address needs no new pairing.
+// It is taken only when none is stored, and the fragment never stays in the address bar or the history.
+var handedToken = SecureCore.tokenFromHash(location.hash);
+if (location.hash && history.replaceState) history.replaceState(null, '', location.pathname + location.search);
+var token = remember(function (s) {
+  var t = s.getItem(TOKEN_KEY);
+  if (!t && handedToken) { s.setItem(TOKEN_KEY, handedToken); t = handedToken; }
+  return t;
+}) || handedToken;
 var rev = '';         // revision of the rendered deck, sent with every press
 var beating = false;  // a heartbeat request is pending
 var session = 0;      // bumped on every token change; replies to an older session are ignored

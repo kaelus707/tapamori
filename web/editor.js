@@ -992,10 +992,11 @@ function renderTop() {
   const note = dirty ? "Unsaved changes" : "";
   if ($("dirty").textContent !== note) $("dirty").textContent = note; // a live region: rewriting the same text would announce it on every keystroke
   $("toml-note").hidden = !dirty;
-  $("port").disabled = $("columns").disabled = !cfg || loading;
+  $("port").disabled = $("columns").disabled = $("https").disabled = !cfg || loading;
   if (cfg) {
     setVal($("port"), String(cfg.port));
     setVal($("columns"), String(cfg.columns));
+    $("https").checked = !!cfg.https;
   }
   $("theme").disabled = $("theme-b").disabled = !cfg || loading;
   $("mode").disabled = $("mode-b").disabled = !cfg || loading;
@@ -2399,6 +2400,7 @@ function wire() {
     if (Number.isInteger(n) && n >= 0 && n <= 65535 && n !== cfg.port) { cfg.port = n; changed(); }
   });
   $("port").addEventListener("change", (e) => { e.target.value = String(cfg.port); });
+  $("https").addEventListener("change", (e) => { cfg.https = e.target.checked; changed(); });
   // Default columns: every page without its own columns must still fit.
   $("columns").addEventListener("input", (e) => {
     const n = e.target.valueAsNumber;

@@ -329,6 +329,8 @@ impl Mode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deck {
     pub port: u16,
+    /// TLS on the same port too; plain HTTP from the LAN then only reaches the setup page.
+    pub https: bool,
     pub theme: Theme,
     pub mode: Mode,
     pub pages: Vec<Page>,
@@ -340,6 +342,7 @@ impl Deck {
     pub fn empty() -> Deck {
         Deck {
             port: 7878,
+            https: false,
             theme: Theme::default(),
             mode: Mode::default(),
             pages: vec![Page {
@@ -479,6 +482,8 @@ impl Deck {
 pub struct EditConfig {
     pub port: u16,
     pub columns: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub https: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -671,6 +676,7 @@ pub struct EditStep {
 #[serde(deny_unknown_fields)]
 struct RawDeck {
     port: Option<u16>,
+    https: Option<bool>,
     columns: Option<Spanned<u32>>,
     theme: Option<Spanned<String>>,
     mode: Option<Spanned<String>>,
@@ -878,6 +884,7 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
 
     let mut deck = Deck::empty();
     deck.port = raw.port.unwrap_or(deck.port);
+    deck.https = raw.https.unwrap_or(false);
     if let Some(theme) = &raw.theme {
         deck.theme = match theme.get_ref().as_str() {
             // ipad and control (before 0.21) became default.
@@ -942,6 +949,7 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
     let mut edit = EditConfig {
         port: deck.port,
         columns,
+        https: deck.https,
         theme: Some(deck.theme.as_str().to_owned()).filter(|t| *t != Theme::Default.as_str()),
         mode: raw.mode.map(Spanned::into_inner),
         pages: Vec::new(),
@@ -1482,6 +1490,8 @@ pub const EDITOR_HEADER: &str = "\
 struct TomlOut<'a> {
     port: u16,
     columns: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    https: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     theme: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1519,6 +1529,7 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
     let out = TomlOut {
         port: c.port,
         columns: c.columns,
+        https: c.https,
         theme: c.theme.as_deref().filter(|theme| *theme != Theme::Default.as_str()),
         mode: c.mode.as_deref().filter(|mode| *mode != Mode::System.as_str()),
         obs: c.obs.as_ref().map(|o| TomlObs {
@@ -1744,6 +1755,20 @@ mod tests {
         assert!(!to_toml(&c).unwrap().contains("theme"));
         c.theme = Some("default".into()); assert!(!to_toml(&c).unwrap().contains("theme"));
         c.theme = Some("matte".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("theme = \"matte\"")); assert_eq!(parse(&t).unwrap().theme, Theme::Matte);
+    }
+    #[test] fn https_flag_round_trips_and_is_not_written_when_false() {
+        let mut c = parse_edit("[[button]]\nlabel='x'\naction='lock'\n").unwrap();
+        assert!(!c.https);
+        assert!(!parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().https);
+        assert!(!to_toml(&c).unwrap().contains("https"));
+        c.https = true;
+        let t = to_toml(&c).unwrap();
+        assert!(t.contains("\nhttps = true\n"), "{t}");
+        assert!(parse(&t).unwrap().https);
+        assert!(parse_edit(&t).unwrap().https);
+        let from_editor: EditConfig = serde_json::from_str(r#"{"port":7878,"columns":5,"https":true,"pages":[]}"#).unwrap();
+        assert!(from_editor.https);
+        assert!(parse("https = 'yes'\n").is_err());
     }
     #[test] fn edit_drops_the_old_apple_theme_names() {
         for t in ["ipad", "control", "default"] {

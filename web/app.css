@@ -785,6 +785,36 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 .pair-go:disabled { opacity: .45; }
 .pair-note { margin: 18px 0 0; color: var(--muted); }
 
+/* Secure connection setup (secure.html): the pairing layout with three numbered steps. It scrolls when short,
+   and the spacers center it when it fits. */
+.setup { justify-content: flex-start; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.setup::before, .setup::after { content: ""; flex: 1 0 0px; }
+.setup-steps { width: min(100%, 420px); margin: 0 0 24px; padding: 0; list-style: none; counter-reset: step; text-align: left; }
+.setup-steps > li { position: relative; padding: 16px 0 16px 48px; border-top: 1px solid var(--line); counter-increment: step; }
+.setup-steps > li:last-child { border-bottom: 1px solid var(--line); }
+.setup-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  top: 14px;
+  left: 0;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 28px;
+  text-align: center;
+}
+.setup-steps h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+.setup-steps p { margin: 0; color: var(--muted); }
+/* The full touch target, with the negative margins keeping the text close to the step's own lines. */
+.setup-link { display: inline-flex; align-items: center; min-height: var(--target); margin: -6px 0 -12px; color: var(--accent-default); font-weight: 600; text-decoration: none; }
+.setup-link:focus-visible { outline: none; border-radius: 4px; box-shadow: 0 0 0 2px var(--focus); }
+.setup-status { min-height: 1.35em; margin: 0 0 14px; color: var(--muted); }
+.setup-status.is-ok { color: var(--ok); }
+
 /* Offline overlay */
 .offline {
   position: fixed;
