@@ -373,7 +373,9 @@ body {
 }
 .key.is-on .dot { opacity: 1; }
 /* Integration unreachable: dimmed face (label keeps its contrast), steady amber dot. */
-.key.is-offline .icon { opacity: .6; } /* a text icon keeps 4.5:1 */
+.key.is-offline .icon { opacity: .6; }
+/* default: the offline dot says it; a symbol darkened to 3:1 (app.js ownInk) cannot lose more. */
+:root[data-theme="default"] .key.is-offline > .face > .icon { opacity: 1; }
 .key.is-offline:not(.is-down):not(.is-ok):not(.is-err) > .face::before { opacity: calc(var(--edge-rest) * .6); }
 .key.is-offline .dot { opacity: 1; width: 8px; height: 8px; background: var(--offline); transition: none; }
 .key.has-level > .face { padding-top: 18px; padding-bottom: 18px; } /* symmetric, so icon and label line up with the neighbours */

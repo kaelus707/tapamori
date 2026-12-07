@@ -312,7 +312,8 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::MicMute => Some("mic_mute"),
                         _ => b.action.obs_kind(),
                     };
-                    let mut button = json!({ "id": id, "label": b.label, "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
+                    // "icon": "" only for decks still open from before 0.21, whose check requires a string icon.
+                    let mut button = json!({ "id": id, "label": b.label, "icon": "", "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
                     button["row"] = json!(cell.row);
                     button["col"] = json!(cell.col);
                     button["w"] = json!(cell.w);
@@ -2978,6 +2979,7 @@ mod tests {
         let cats: Vec<_> = (0..6).map(|i| b[i]["cat"].as_str().unwrap().to_owned()).collect();
         assert_eq!(cats, ["media", "app", "key", "system", "tile", "plugin"]);
         assert_eq!(b[0]["symbol"], "folder");
+        assert_eq!(b[0]["icon"], ""); // a deck still open from 0.20 requires a string icon
         assert!(b[1]["symbol"].is_null());
     }
 
