@@ -49,6 +49,10 @@ pub struct AppState {
     pub editor_secret: String,
     pub images_dir: PathBuf,
     pub obs: obs::ObsHandle,
+    /// Discord's own RPC: mute and deafen through it while connected, the hotkeys otherwise.
+    pub discord_rpc: crate::discord_rpc::DiscordHandle,
+    /// Held while Connect Discord waits for approval; a second request gets 409.
+    pub discord_connect: Arc<tokio::sync::Mutex<()>>,
     /// Held while a macro runs; a second macro press gets 429 instead of waiting.
     pub macro_lock: Arc<tokio::sync::Mutex<()>>,
     /// What the poller reads; set from the deck so nothing is queried for tiles that are not shown.
@@ -69,6 +73,10 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
         items: deck.obs_items(),
         filters: deck.obs_filters(),
         volumes: deck.obs_volumes(),
+    }));
+    st.discord_rpc.configure(deck.discord.as_ref().and_then(|d| {
+        let secret = d.client_secret.clone().filter(|s| !s.is_empty())?;
+        Some(crate::discord_rpc::DiscordSettings { client_id: d.client_id.clone()?, client_secret: secret })
     }));
     let kinds = deck.stat_kinds();
     st.wants.set(
@@ -318,6 +326,8 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Stat { .. } => Some("stat"),
                         Action::DiscordSound => Some("discord_sound"),
                         Action::MicMute => Some("mic_mute"),
+                        Action::DiscordMute { .. } => Some("discord_mute"),
+                        Action::DiscordDeafen { .. } => Some("discord_deafen"),
                         Action::AudioOutput { .. } => Some("audio_output"),
                         _ => b.action.obs_kind(),
                     };
@@ -611,6 +621,18 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     if action == Action::DiscordSound {
         return run_discord_sound(st).await.map(|_| ());
     }
+    let toggle = match action {
+        Action::DiscordMute { .. } => st.discord_rpc.current().map(|voice| (Some(!voice.mute), None)),
+        Action::DiscordDeafen { .. } => st.discord_rpc.current().map(|voice| (None, Some(!voice.deaf))),
+        _ => None,
+    };
+    if let Some((mute, deaf)) = toggle {
+        // The state follows from Discord's reply; a failed one falls back to the hotkey below.
+        match st.discord_rpc.set(mute, deaf).await {
+            Ok(_) => return Ok(()),
+            Err(e) => logln!("[discord] {e}; using the hotkey"),
+        }
+    }
     if action == Action::MicMute {
         return run_mic_mute(st).await.map(|_| ());
     }
@@ -880,6 +902,8 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
     let mut paired_alive = true;
     let mut live = st.live.subscribe();
     let mut obs = st.obs.subscribe();
+    let mut discord_rx = st.discord_rpc.subscribe();
+    let mut discord_alive = true;
     // A closed integration channel only switches its branch off; the socket keeps serving the rest.
     let mut obs_alive = true;
     let mut recheck = tokio::time::interval(LIVE_RECHECK);
@@ -915,6 +939,10 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
             changed = obs.changed(), if obs_alive => {
                 obs_alive = changed.is_ok();
                 send_state = obs_alive;
+            }
+            changed = discord_rx.changed(), if discord_alive => {
+                discord_alive = changed.is_ok();
+                send_state = discord_alive;
             }
             // An unpair or a new code: the check at the top of the loop closes the socket.
             changed = paired.changed(), if paired_alive => {
@@ -1025,6 +1053,11 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     if deck.shows_discord_sound() {
         message["discord_sound"] = json!(s.discord_sound);
     }
+    if deck.shows_discord_voice() {
+        if let Some(voice) = st.discord_rpc.current() {
+            message["discord_voice"] = json!({ "mute": voice.mute, "deaf": voice.deaf });
+        }
+    }
     if deck.shows_mic_mute() {
         message["mic_muted"] = json!(s.mic_muted);
     }
@@ -1072,6 +1105,16 @@ fn connect_info(urls: &[String], code: &str) -> serde_json::Value {
     json!({ "code": code, "urls": urls, "qr": qr, "version": env!("CARGO_PKG_VERSION") })
 }
 
+fn discord_status(st: &AppState) -> &'static str {
+    use crate::discord_rpc::DiscordStatus;
+    match st.discord_rpc.status() {
+        DiscordStatus::Off => "off",
+        DiscordStatus::NeedsConnect => "needs_connect",
+        DiscordStatus::NotRunning => "not_running",
+        DiscordStatus::Connected => "connected",
+    }
+}
+
 async fn editor_status(State(st): State<Shared>) -> Response {
     let devices = st.pairing.lock().unwrap().devices();
     let online = devices.iter().filter(|device| device.online).count();
@@ -1090,10 +1133,23 @@ async fn editor_status(State(st): State<Shared>) -> Response {
         "urls": lan_urls(st.port),
         "devices": { "total": devices.len(), "online": online },
         "obs": obs,
+        "discord": discord_status(&st),
         "error": error,
         "autostart": st.system.autostart(),
     });
     ([(header::CACHE_CONTROL, "no-store")], Json(status)).into_response()
+}
+
+/// Asks Discord to approve Tapamori; one at a time, since the dialog waits for the user.
+async fn editor_discord_connect(State(st): State<Shared>) -> Response {
+    let Ok(_running) = st.discord_connect.try_lock() else {
+        return err(StatusCode::CONFLICT, "Discord is already waiting for approval");
+    };
+    if let Err(e) = st.discord_rpc.connect().await {
+        logln!("[discord] connect failed: {e}");
+        return err(StatusCode::BAD_GATEWAY, &e);
+    }
+    Json(json!({ "status": discord_status(&st) })).into_response()
 }
 
 async fn editor_set_autostart(
@@ -1747,7 +1803,8 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/obs/sources", get(|State(st)| editor_obs_names(st, ObsCommand::ListSources)))
         .route("/obs/items", get(|State(st), Query(q)| editor_obs_param(st, q, "scene", |scene| ObsCommand::ListItems { scene })))
         .route("/obs/filters", get(|State(st), Query(q)| editor_obs_param(st, q, "source", |source| ObsCommand::ListFilters { source })))
-        .route("/obs/setup", post(editor_obs_setup).layer(Extension(obs_appdata)))
+        .route("/discord/connect", post(editor_discord_connect))
+.route("/obs/setup", post(editor_obs_setup).layer(Extension(obs_appdata)))
         .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND })
         .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
     Router::new()
@@ -1887,6 +1944,7 @@ mod tests {
         // Keeps `send` working before any socket subscribes.
         _live_rx: tokio::sync::watch::Receiver<crate::audio::LiveState>,
         obs: obs::TestObs,
+        rpc: crate::discord_rpc::TestDiscord,
         system: Arc<FakeSystem>,
     }
 
@@ -1915,6 +1973,7 @@ mod tests {
         });
         let (live_tx, live_rx) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
+        let (discord_rpc, test_rpc) = crate::discord_rpc::test_handle();
         let discord = Arc::new(crate::discord::FakeDiscord(Mutex::new(Some(false))));
         let mic = Arc::new(crate::mic::FakeMic(Mutex::new(vec![false, false])));
         let output = Arc::new(crate::output::FakeOutput::new(&["B", "A"]));
@@ -1936,6 +1995,8 @@ mod tests {
             editor_secret: crate::pairing::random_hex(),
             images_dir: dir.join("images"),
             obs,
+            discord_rpc,
+            discord_connect: Default::default(),
             macro_lock: Default::default(),
             wants: Default::default(),
             discord: discord.clone(),
@@ -1958,6 +2019,7 @@ mod tests {
             live_tx,
             _live_rx: live_rx,
             obs: test_obs,
+            rpc: test_rpc,
             system,
         }
     }
@@ -2130,6 +2192,8 @@ mod tests {
             editor_secret: crate::pairing::random_hex(),
             images_dir: f.cfg.with_file_name("images"),
             obs: f.state.obs.clone(),
+            discord_rpc: f.state.discord_rpc.clone(),
+            discord_connect: Default::default(),
             macro_lock: Default::default(),
             wants: Default::default(),
             discord: f.state.discord.clone(),
@@ -2687,6 +2751,7 @@ mod tests {
                 "urls": lan_urls(54321),
                 "devices": { "total": 2, "online": 1 },
                 "obs": "off",
+                "discord": "off",
                 "error": null,
                 "autostart": true,
             }),
@@ -6008,7 +6073,7 @@ mod tests {
         let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         let b = &deck["pages"][0]["buttons"];
         assert_eq!((&b[2]["kind"], &b[2]["cat"]), (&json!("discord_sound"), &json!("media")));
-        assert_eq!((&b[0]["kind"], &b[0]["cat"]), (&Value::Null, &json!("media")));
+        assert_eq!((&b[0]["kind"], &b[0]["cat"]), (&json!("discord_mute"), &json!("media")));
         let rev = deck_rev(&f, &t).await;
         assert_eq!(press_id(&f, &t, &rev, 2).await, (StatusCode::OK, json!({ "ok": true, "discord_sound": true })));
         assert_eq!(f.state.live.borrow().discord_sound, Some(true));
@@ -6017,6 +6082,163 @@ mod tests {
         assert_eq!(press_id(&f, &t, &rev, 3).await, (StatusCode::OK, json!({ "ok": true })));
         assert_eq!(*f.discord.0.lock().unwrap(), Some(true));
         assert_eq!(calls(&f), [Action::DiscordMute { keys: crate::keys::parse_keys("ctrl+shift+f13").unwrap() }]);
+    }
+
+    const RPC_TOML: &str = "[discord]\nclient_id='123456789012345678'\nclient_secret='d-secret'\n";
+
+    fn fx_rpc() -> Fx {
+        let toml = format!("{RPC_TOML}{DISCORD_TOML}");
+        fx_tiles(&toml)
+    }
+
+    fn voice_state(mute: bool, deaf: bool) -> crate::discord_rpc::DiscordState {
+        use crate::discord_rpc::{DiscordState, DiscordStatus, Voice};
+        DiscordState { status: DiscordStatus::Connected, voice: Some(Voice { mute, deaf }) }
+    }
+
+    /// Presses `id`, answering the one RPC command it sends with `reply`; returns the press and what was sent.
+    async fn press_rpc(f: &mut Fx, id: usize, reply: Result<crate::discord_rpc::Voice, String>) -> ((StatusCode, Value), (Option<bool>, Option<bool>)) {
+        let mut commands = std::mem::replace(&mut f.rpc.commands, tokio::sync::mpsc::channel(1).1);
+        let t = pair(f).await;
+        let rev = deck_rev(f, &t).await;
+        let (press, sent) = tokio::join!(press_id(f, &t, &rev, id), async {
+            match tokio::time::timeout(Duration::from_secs(2), commands.recv()).await {
+                Ok(Some(crate::discord_rpc::Command::Set { mute, deaf, reply: tx })) => {
+                    let _ = tx.send(reply);
+                    (mute, deaf)
+                }
+                _ => panic!("the press did not reach Discord"),
+            }
+        });
+        f.rpc.commands = commands;
+        (press, sent)
+    }
+
+    #[tokio::test]
+    async fn press_uses_rpc_when_connected() {
+        use crate::discord_rpc::Voice;
+        let mut f = fx_rpc();
+        f.rpc.state.send(voice_state(false, true)).unwrap();
+        let (press, sent) = press_rpc(&mut f, 0, Ok(Voice { mute: true, deaf: true })).await;
+        assert_eq!(press, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(sent, (Some(true), None));
+        let (_, sent) = press_rpc(&mut f, 1, Ok(Voice { mute: true, deaf: false })).await;
+        assert_eq!(sent, (None, Some(false)), "deafen flips deaf");
+        assert!(calls(&f).is_empty(), "no hotkey while RPC works");
+    }
+
+    #[tokio::test]
+    async fn press_falls_back_to_hotkeys_when_rpc_down() {
+        let f = fx_rpc();
+        for status in [crate::discord_rpc::DiscordStatus::NotRunning, crate::discord_rpc::DiscordStatus::NeedsConnect] {
+            f.rpc.state.send(crate::discord_rpc::DiscordState { status, voice: None }).unwrap();
+            let t = pair(&f).await;
+            let rev = deck_rev(&f, &t).await;
+            assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true })));
+        }
+        assert_eq!(calls(&f).len(), 2);
+        assert!(matches!(calls(&f)[0], Action::DiscordMute { .. }));
+    }
+
+    #[tokio::test]
+    async fn press_falls_back_to_hotkeys_when_rpc_set_fails() {
+        let mut f = fx_rpc();
+        f.rpc.state.send(voice_state(false, false)).unwrap();
+        let (press, _) = press_rpc(&mut f, 0, Err("Discord is not connected".into())).await;
+        assert_eq!(press, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(calls(&f).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn live_has_discord_voice_only_when_connected_and_on_deck() {
+        let f = fx_rpc();
+        let t = pair(&f).await;
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        assert!(live_json(next_msg(&mut ws).await).get("discord_voice").is_none(), "not connected");
+        f.rpc.state.send(voice_state(true, false)).unwrap();
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!(v["discord_voice"], json!({ "mute": true, "deaf": false }));
+        f.rpc.state.send(voice_state(true, true)).unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await)["discord_voice"], json!({ "mute": true, "deaf": true }));
+
+        let toml = format!("{RPC_TOML}[[button]]\nlabel='S'\naction='discord_sound'\n");
+        let f = fx_tiles(&toml);
+        f.rpc.state.send(voice_state(true, false)).unwrap();
+        let t = pair(&f).await;
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        assert!(live_json(next_msg(&mut ws).await).get("discord_voice").is_none(), "no such button");
+    }
+
+    async fn status_json(f: &Fx) -> Value {
+        send(f, LOCAL, editor_req(f, "GET", "/api/editor/status", None)).await.1
+    }
+
+    async fn post_connect(f: &Fx) -> (StatusCode, Value) {
+        let (s, v, _, _) = send(f, LOCAL, editor_req(f, "POST", "/api/editor/discord/connect", None)).await;
+        (s, v)
+    }
+
+    async fn answer_connect(commands: &mut tokio::sync::mpsc::Receiver<crate::discord_rpc::Command>, result: Result<(), String>) {
+        match tokio::time::timeout(Duration::from_secs(2), commands.recv()).await {
+            Ok(Some(crate::discord_rpc::Command::Connect(tx))) => tx.send(result).unwrap(),
+            _ => panic!("no connect command"),
+        }
+    }
+
+    #[tokio::test]
+    async fn status_reports_discord_state() {
+        use crate::discord_rpc::{DiscordState, DiscordStatus};
+        let f = fx();
+        assert_eq!(status_json(&f).await["discord"], "off");
+        let f = fx_rpc();
+        for (status, text) in [
+            (DiscordStatus::Off, "off"),
+            (DiscordStatus::NeedsConnect, "needs_connect"),
+            (DiscordStatus::NotRunning, "not_running"),
+            (DiscordStatus::Connected, "connected"),
+        ] {
+            f.rpc.state.send(DiscordState { status, voice: None }).unwrap();
+            assert_eq!(status_json(&f).await["discord"], text);
+        }
+        assert_eq!(f.rpc.settings.borrow().as_ref().map(|s| s.client_id.as_str()), Some("123456789012345678"));
+    }
+
+    #[tokio::test]
+    async fn editor_get_config_never_returns_client_secret() {
+        let f = fx_rpc();
+        let (s, v, _, text) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!text.contains("d-secret"), "{text}");
+        assert_eq!(v["config"]["discord"]["secret_set"], true);
+        assert_eq!(v["config"]["discord"]["client_id"], "123456789012345678");
+        let (_, _, _, status) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert!(!status.contains("d-secret"));
+    }
+
+    #[tokio::test]
+    async fn discord_connect_endpoint_maps_results() {
+        let mut f = fx_rpc();
+        let mut commands = std::mem::replace(&mut f.rpc.commands, tokio::sync::mpsc::channel(1).1);
+        let (res, ()) = tokio::join!(post_connect(&f), answer_connect(&mut commands, Ok(())));
+        assert_eq!(res, (StatusCode::OK, json!({ "status": "off" })), "status of the handle after connect");
+        let (res, ()) = tokio::join!(post_connect(&f), answer_connect(&mut commands, Err("Discord is not running".into())));
+        assert_eq!(res, (StatusCode::BAD_GATEWAY, json!({ "error": "Discord is not running" })));
+        // A second request while one waits for approval.
+        let (first, second, ()) = tokio::join!(post_connect(&f), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            post_connect(&f).await
+        }, async {
+            let tx = match commands.recv().await {
+                Some(crate::discord_rpc::Command::Connect(tx)) => tx,
+                _ => panic!("no connect command"),
+            };
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let _ = tx.send(Ok(()));
+        });
+        assert_eq!(second.0, StatusCode::CONFLICT);
+        assert_eq!(first.0, StatusCode::OK);
+        let plain = fx();
+        assert_eq!(post_connect(&plain).await.0, StatusCode::BAD_GATEWAY, "without [discord] the handle says it is not set up");
     }
 
     #[tokio::test]

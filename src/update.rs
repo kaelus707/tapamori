@@ -164,8 +164,6 @@ pub fn api_url() -> String {
 pub const DISCORD_TOKEN_URL: &str = "https://discord.com/api/oauth2/token";
 pub const DOWNLOAD_PREFIX: &str = "https://github.com/kaelus707/tapamori/releases/download/";
 
-// Task 6 reaches it through discord_rpc::spawn; drop this allow then.
-#[allow(dead_code)]
 pub(crate) fn discord_token_url() -> String {
     #[cfg(debug_assertions)]
     if let Ok(url) = std::env::var("TAPAMORI_DISCORD_TOKEN_URL") {

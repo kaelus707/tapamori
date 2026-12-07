@@ -43,6 +43,7 @@
       <div><dt>Address</dt><dd><ul class="urls" id="ov-urls"></ul><p class="warn" id="ov-nonet" hidden>No network found. Connect this PC to your local network.</p><span class="sub" id="ov-port"></span></dd></div>
       <div><dt>Devices</dt><dd><span id="ov-dev"></span> <a href="?view=devices" data-view="devices">Manage</a></dd></div>
       <div><dt>OBS</dt><dd><span id="ov-obs"></span> <a href="?view=settings" data-view="settings">Settings</a></dd></div>
+<div><dt>Discord</dt><dd><span id="ov-discord"></span> <a href="?view=settings" data-view="settings">Settings</a></dd></div>
       <div id="ov-err-row" hidden><dt>Configuration error</dt><dd class="err" id="ov-err"></dd></div>
       <div><dt>Version</dt><dd><span id="ov-ver"></span> <button class="btn upd" type="button" data-out="ov-upd">Check for updates</button><span class="upd-out" id="ov-upd" role="status"></span></dd></div>
     </dl>
@@ -238,7 +239,26 @@
         <label class="check" id="obs-clear-row"><input id="obs-clear" type="checkbox"> Clear password</label>
       </div>
     </fieldset>
-    <p class="hint">The password is stored as plain text in tapamori.toml.</p>
+    <fieldset class="int">
+      <legend>Discord</legend>
+      <p class="hint">Shows and switches Discord's real mute and deafen. Without it, those buttons press their hotkeys.</p>
+      <label class="check"><input id="discord-on" type="checkbox"> Use Discord</label>
+      <div class="fields" id="discord-fields">
+        <label class="field">Client ID <input id="discord-id" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="123456789012345678"></label>
+        <label class="field">Client Secret <input id="discord-pw" type="password" autocomplete="new-password"></label>
+        <label class="check" id="discord-clear-row"><input id="discord-clear" type="checkbox"> Clear secret</label>
+        <button class="btn" id="discord-connect" type="button">Connect Discord</button>
+        <p class="setup-msg" id="discord-msg" role="status"></p>
+        <p class="hint">Status: <span id="discord-status" role="status">Not set up</span></p>
+        <ol class="hint">
+          <li>Create an application at discord.com/developers.</li>
+          <li>Under OAuth2, add the redirect http://localhost.</li>
+          <li>Copy the Client ID and Client Secret here, and save.</li>
+          <li>Choose Connect Discord and approve the dialog in Discord.</li>
+        </ol>
+      </div>
+    </fieldset>
+    <p class="hint">The passwords and the secret are stored as plain text in tapamori.toml.</p>
   </section>
   </div>
 

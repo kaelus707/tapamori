@@ -273,6 +273,22 @@ impl fmt::Debug for ObsConfig {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub struct DiscordConfig {
+    /// Raw from the TOML; `None` until the user has entered it.
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+}
+
+impl fmt::Debug for DiscordConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscordConfig")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &hidden(&self.client_secret))
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
     /// The iPad look with plain icons in the button's color; 0.21 merged ipad and control into it.
@@ -317,6 +333,7 @@ pub struct Deck {
     pub mode: Mode,
     pub pages: Vec<Page>,
     pub obs: Option<ObsConfig>,
+    pub discord: Option<DiscordConfig>,
 }
 
 impl Deck {
@@ -333,6 +350,7 @@ impl Deck {
                 cells: Vec::new(),
             }],
             obs: None,
+            discord: None,
         }
     }
 
@@ -386,6 +404,11 @@ impl Deck {
     /// True if any button (not a macro step) is `mic_mute`.
     pub fn shows_mic_mute(&self) -> bool {
         self.buttons().any(|b| b.action == Action::MicMute)
+    }
+
+    /// True if any button (not a macro step) is `discord_mute` or `discord_deafen`.
+    pub fn shows_discord_voice(&self) -> bool {
+        self.buttons().any(|b| matches!(b.action, Action::DiscordMute { .. } | Action::DiscordDeafen { .. }))
     }
 
     /// True if any button (not a macro step) is `audio_output`.
@@ -463,6 +486,33 @@ pub struct EditConfig {
     pub pages: Vec<EditPage>,
     #[serde(default)]
     pub obs: Option<EditObs>,
+    #[serde(default)]
+    pub discord: Option<EditDiscord>,
+}
+
+/// `[discord]` as the editor sees it; `client_secret` is write-only exactly like the OBS password.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditDiscord {
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub secret_set: bool,
+    #[serde(default)]
+    pub clear_secret: bool,
+}
+
+impl fmt::Debug for EditDiscord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditDiscord")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &hidden(&self.client_secret))
+            .field("secret_set", &self.secret_set)
+            .field("clear_secret", &self.clear_secret)
+            .finish()
+    }
 }
 
 /// `[obs]` as the editor sees it. `password` is write-only: `GET` sends `null` plus `password_set`,
@@ -502,6 +552,9 @@ pub fn redact_secrets(c: &mut EditConfig) {
     if let Some(o) = &mut c.obs {
         redact(&mut o.password, &mut o.password_set);
     }
+    if let Some(d) = &mut c.discord {
+        redact(&mut d.client_secret, &mut d.secret_set);
+    }
 }
 
 /// For `PUT`: `clear_password` deletes, a blank or missing password keeps the one in `old`
@@ -519,6 +572,10 @@ pub fn keep_secrets(new: &mut EditConfig, old: Option<&EditConfig>) {
     if let Some(o) = &mut new.obs {
         let old = old.and_then(|c| c.obs.as_ref()).and_then(|o| o.password.as_ref());
         settle(&mut o.password, &mut o.password_set, &mut o.clear_password, old);
+    }
+    if let Some(d) = &mut new.discord {
+        let old = old.and_then(|c| c.discord.as_ref()).and_then(|d| d.client_secret.as_ref());
+        settle(&mut d.client_secret, &mut d.secret_set, &mut d.clear_secret, old);
     }
 }
 
@@ -622,6 +679,7 @@ struct RawDeck {
     #[serde(default)]
     page: Vec<Spanned<RawPage>>,
     obs: Option<Spanned<RawObs>>,
+    discord: Option<Spanned<RawDiscord>>,
     /// Pre-0.12 files may still have `[adguard]`; it is ignored and dropped on save.
     #[allow(dead_code)]
     adguard: Option<toml::Value>,
@@ -632,6 +690,13 @@ struct RawDeck {
 struct RawObs {
     url: RawField,
     password: RawField,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDiscord {
+    client_id: RawField,
+    client_secret: RawField,
 }
 
 /// Untyped, so a toml type error cannot quote the value (it may be a secret); see `section_str`.
@@ -770,13 +835,14 @@ fn check_url(
 #[derive(Deserialize)]
 struct SectionSpans {
     obs: Option<Spanned<IgnoredAny>>,
+    discord: Option<Spanned<IgnoredAny>>,
 }
 
 /// The integration section a toml error lies in, for a section that is not a table
 /// (`obs = "..."`): toml would quote the value, which may be a secret.
 fn error_section(src: &str, at: usize) -> Option<&'static str> {
     let spans: SectionSpans = toml::from_str(src).ok()?;
-    [("obs", spans.obs)]
+    [("obs", spans.obs), ("discord", spans.discord)]
         .into_iter()
         .find(|(_, span)| span.as_ref().is_some_and(|s| s.span().contains(&at)))
         .map(|(name, _)| name)
@@ -852,6 +918,26 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
         let url = raw_url.unwrap_or_else(|| "ws://127.0.0.1:4455".into());
         deck.obs = Some(ObsConfig { url, password });
     }
+    let mut edit_discord = None;
+    if let Some(discord) = raw.discord {
+        let discord = discord.into_inner();
+        let client_secret = section_str(src, discord.client_secret, "discord")?.map(Spanned::into_inner);
+        let client_id = section_str(src, discord.client_id, "discord")?;
+        if let Some(id) = &client_id {
+            let value = id.get_ref();
+            if !(17..=20).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(line_error(src, id.span(), "`client_id` must be the application's numeric ID".into()));
+            }
+        }
+        let client_id = client_id.map(Spanned::into_inner);
+        edit_discord = Some(EditDiscord {
+            client_id: client_id.clone(),
+            client_secret: client_secret.clone(),
+            secret_set: client_secret.is_some(),
+            clear_secret: false,
+        });
+        deck.discord = Some(DiscordConfig { client_id, client_secret });
+    }
     let columns = parse_columns(src, raw.columns.as_ref(), deck.pages[0].columns)?;
     let mut edit = EditConfig {
         port: deck.port,
@@ -860,6 +946,7 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
         mode: raw.mode.map(Spanned::into_inner),
         pages: Vec::new(),
         obs: edit_obs,
+        discord: edit_discord,
     };
     let mut page_indices = HashMap::new();
     let obs = deck.obs.is_some();
@@ -1400,6 +1487,7 @@ struct TomlOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<&'a str>,
     obs: Option<TomlObs<'a>>,
+    discord: Option<TomlDiscord<'a>>,
     page: Vec<TomlPage<'a>>,
 }
 
@@ -1408,6 +1496,13 @@ struct TomlOut<'a> {
 struct TomlObs<'a> {
     url: Option<&'a str>,
     password: Option<&'a str>,
+}
+
+/// `[discord]` without the editor-only flags.
+#[derive(Serialize)]
+struct TomlDiscord<'a> {
+    client_id: Option<&'a str>,
+    client_secret: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -1429,6 +1524,10 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
         obs: c.obs.as_ref().map(|o| TomlObs {
             url: o.url.as_deref(),
             password: o.password.as_deref(),
+        }),
+        discord: c.discord.as_ref().map(|d| TomlDiscord {
+            client_id: d.client_id.as_deref(),
+            client_secret: d.client_secret.as_deref(),
         }),
         page: c
             .pages
@@ -2146,6 +2245,60 @@ password = 'o-pw'
         assert!(!written.contains("password_set") && !written.contains("clear_password"), "{written}");
         assert!(written.contains("[obs]"), "{written}");
         assert!(!format!("{c:?}").contains("o-pw"), "Debug hides passwords");
+    }
+
+    const DISCORD_SECTION: &str = "[discord]
+client_id = '123456789012345678'
+client_secret = 'd-secret'
+";
+
+    #[test]
+    fn discord_section_parses_redacts_and_keeps_secret() {
+        let deck = parse(DISCORD_SECTION).unwrap();
+        let d = deck.discord.unwrap();
+        assert_eq!((d.client_id.as_deref(), d.client_secret.as_deref()), (Some("123456789012345678"), Some("d-secret")));
+        assert!(!format!("{d:?}").contains("d-secret"), "Debug hides the secret");
+        assert_eq!(parse("").unwrap().discord, None);
+
+        let mut c = parse_edit(DISCORD_SECTION).unwrap();
+        assert!(c.discord.as_ref().unwrap().secret_set);
+        assert!(!format!("{c:?}").contains("d-secret"));
+        let old = c.clone();
+        redact_secrets(&mut c);
+        let d = c.discord.clone().unwrap();
+        assert_eq!((d.client_secret, d.secret_set), (None, true));
+        assert_eq!(d.client_id.as_deref(), Some("123456789012345678"));
+
+        // An empty secret keeps the old one; a new one replaces it; clear removes it.
+        for (new, clear, want) in [(None, false, Some("d-secret")), (Some(""), false, Some("d-secret")), (Some("n"), false, Some("n")), (None, true, None)] {
+            let mut put = old.clone();
+            let d = put.discord.as_mut().unwrap();
+            d.client_secret = new.map(Into::into);
+            d.clear_secret = clear;
+            keep_secrets(&mut put, Some(&old));
+            let d = put.discord.unwrap();
+            assert_eq!(d.client_secret.as_deref(), want, "{new:?} {clear}");
+            assert!(!d.secret_set && !d.clear_secret);
+        }
+        let written = to_toml(&old).unwrap();
+        assert!(written.contains("[discord]") && written.contains("d-secret"), "{written}");
+        assert!(!written.contains("secret_set") && !written.contains("clear_secret"), "{written}");
+    }
+
+    #[test]
+    fn discord_client_id_must_be_numeric() {
+        for id in ["12345678901234567", "12345678901234567890"] {
+            parse(&format!("[discord]\nclient_id = '{id}'\n")).unwrap();
+        }
+        for id in ["1234567890123456", "123456789012345678901", "12345678901234567x", "", " 123456789012345678", "-12345678901234567"] {
+            let e = parse(&format!("[discord]\nclient_id = '{id}'\nclient_secret = 'hush'\n")).unwrap_err();
+            assert!(e.contains("`client_id` must be the application's numeric ID"), "{id:?}: {e}");
+            assert!(!e.contains("hush"), "{e}");
+        }
+        let e = parse("discord = 'hush-secret'\n").unwrap_err();
+        assert!(!e.contains("hush-secret"), "{e}");
+        let e = parse("[discord]\nclient_secret = 5\n").unwrap_err();
+        assert!(e.contains("[discord]"), "{e}");
     }
 
     #[test]

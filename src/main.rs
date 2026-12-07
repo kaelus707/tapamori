@@ -8,8 +8,6 @@ mod audio;
 mod autostart;
 mod config;
 mod discord;
-// Task 6 wires the client into config and server; drop this allow then.
-#[allow(dead_code)]
 mod discord_rpc;
 mod mic;
 mod images;
@@ -45,7 +43,7 @@ use tray::Command;
 use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 /// Files that can hold the pairing code, tokens or credentials, including temp, backup and rotated copies.
-const DATA_FILES: [&str; 10] = [
+const DATA_FILES: [&str; 12] = [
     "tapamori.toml",
     "tapamori.toml.tmp",
     "tapamori.toml.bak",
@@ -56,6 +54,8 @@ const DATA_FILES: [&str; 10] = [
     "tapamori-state.json.broken",
     "tapamori.log",
     "tapamori.log.old",
+    "tapamori-discord.json",
+    "tapamori-discord.json.tmp",
 ];
 
 fn main() -> ExitCode {
@@ -173,6 +173,10 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         let _rt = runtime.enter();
         obs::spawn()
     };
+    let discord_rpc = {
+        let _rt = runtime.enter();
+        discord_rpc::spawn(dir.join("tapamori-discord.json"))
+    };
     let state = Arc::new(AppState {
         config_path,
         deck: Mutex::new(deck),
@@ -186,6 +190,8 @@ fn start(exe: &Path, dir: &Path) -> Result<(), String> {
         editor_secret: editor_secret(),
         images_dir: dir.join("images"),
         obs,
+        discord_rpc,
+        discord_connect: Default::default(),
         macro_lock: Default::default(),
         wants,
         discord,

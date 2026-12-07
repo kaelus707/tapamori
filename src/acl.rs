@@ -172,8 +172,6 @@ mod windows_acl {
     }
 
     /// Whether process `pid` runs as this process's Windows account.
-    // Task 6 reaches it through discord_rpc::spawn; drop this allow then.
-    #[allow(dead_code)]
     pub fn same_user(pid: u32) -> bool {
         // SAFETY: the process handle is checked, used for one token query and closed.
         unsafe {

@@ -452,7 +452,22 @@ Changes to this section apply without restarting Tapamori. Set it in the app's S
 
 ### Discord
 
-- **Mute** and **Deafen** press a keyboard shortcut, by default `Ctrl+Shift+F13` (Toggle Mute) and `Ctrl+Shift+F14` (Toggle Deafen). No real keyboard has these keys, so they reach no other program. Set them up once in Discord: `User Settings -> Keybinds`, add a keybind for **Toggle Mute**, click the key field and press the Mute button on the iPad; do the same for **Toggle Deafen** with the Deafen button. Discord then reacts while any window has focus, also in a game or in OBS. To use other keys, enter them in the button's `keys` and record those in Discord. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus. Tapamori cannot read Discord's mute state, so these buttons stay neutral.
+- **Mute** and **Deafen** show and switch Discord's real state once you connect Tapamori to Discord (below). Red means on (muted or deafened), green means off, and a button with no state stays neutral. While deafened, Discord reports Mute as on too, and the Mute button shows that. Without the connection, or while Discord is closed, they press a keyboard shortcut instead, by default `Ctrl+Shift+F13` (Toggle Mute) and `Ctrl+Shift+F14` (Toggle Deafen). No real keyboard has these keys, so they reach no other program. Set them up once in Discord: `User Settings -> Keybinds`, add a keybind for **Toggle Mute**, click the key field and press the Mute button on the iPad; do the same for **Toggle Deafen** with the Deafen button. Discord then reacts while any window has focus, also in a game or in OBS. To use other keys, enter them in the button's `keys` and record those in Discord. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus, and they stay neutral because Tapamori cannot read the state that way.
+- **Connect Discord** (Settings -> Integrations -> Discord) is a one-time setup:
+  1. Create an application at discord.com/developers.
+  2. Under OAuth2, add the redirect `http://localhost`.
+  3. Copy the Client ID and Client Secret into Settings -> Integrations -> Discord, and save.
+  4. Choose **Connect Discord**.
+  5. Approve the dialog that Discord shows (Tapamori waits up to two minutes).
+
+  The settings are a `[discord]` section with `client_id` (17 to 20 digits) and `client_secret`. Like the OBS password, the secret is stored in `tapamori.toml`, is never shown again (the field stays empty, an empty field keeps it, **Clear secret** removes it), and never reaches the iPad. Discord's login (access and refresh token) is stored in `tapamori-discord.json` next to the EXE, only readable by you, and is sent nowhere except to discord.com when it is renewed. Tapamori only talks to a Discord program that runs under the same Windows account. The status (Not set up, Choose Connect Discord, Discord is not running, Connected) shows in Settings and on the Overview.
+
+  ```toml
+  [discord]
+  client_id = "123456789012345678"
+  client_secret = "..."
+  ```
+
 - **Discord sound** mutes all of Discord's audio in the Windows volume mixer (the call, notifications and soundboard), on every output device, while Discord itself stays unchanged. It is red while muted and green while Discord can be heard. When Discord plays no audio, a press shows "Discord is not playing audio". The mute stays in Windows, also after Tapamori or Discord closes, until you press the button again or unmute Discord in the Windows volume mixer.
 - **Microphone** (`mic_mute`) mutes the PC's default microphone in Windows, for every app at once: Discord, OBS, games. When Windows has a different default communications microphone (for calls), that one is muted too. Windows offers no microphone mute for Discord alone; use Mute for that. The button is red while all of them are muted and green otherwise. Without a microphone a press shows "No microphone found".
 

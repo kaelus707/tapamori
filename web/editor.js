@@ -75,6 +75,7 @@ const NOTICE = "Saving rewrites tapamori.toml. Comments are not kept; the previo
 const OFFLINE = "Tapamori is not running. Start it, then reload this page.";
 const EXPIRED = "This session has ended. Open Tapamori from the tray menu.";
 const OBS_TEXT = { connected: "Connected", disconnected: "Not connected", off: "Not set up" };
+const DISCORD_TEXT = { off: "Not set up", needs_connect: "Choose Connect Discord", not_running: "Discord is not running", connected: "Connected" };
 const POLL_MS = 5000;
 
 let cfg = null;   // EditConfig from the server
@@ -351,6 +352,7 @@ function stepsProblem(k, c, names) {
 function check(c) {
   // URL findings show in Settings, at the Integrations field, instead of choosing a key.
   if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://.", dialog: true };
+  if (c.discord && c.discord.client_id && !/^\d{17,20}$/.test(c.discord.client_id)) return { p: -1, b: -1, msg: "Client ID must be the application's numeric ID (17 to 20 digits).", dialog: true, focus: "discord-id" };
   const names = [];
   for (let p = 0; p < c.pages.length; p++) {
     const pg = c.pages[p];
@@ -384,7 +386,7 @@ async function save() {
   if (found) {
     showBar(found.msg, "error");
     checkShown = true;
-    if (found.dialog) return openIntegrations(found.msg);
+    if (found.dialog) return openIntegrations(found.msg, found.focus);
     showView("buttons", true);
     sel = { p: found.p, b: found.b };
     group = null; // the form must show for the button to fix
@@ -438,7 +440,7 @@ function snap() {
   });
   const c = structuredClone({ cfg, links, fresh, ids, stash, sel });
   // Passwords are write-only and never history: a restore takes them from the form as it is then.
-  for (const [key] of SECTIONS) [c.cfg[key], c.stash[key]].forEach((sec) => { if (sec) { sec.password = null; sec.clear_password = false; } });
+  for (const [key] of SECTIONS) [c.cfg[key], c.stash[key]].forEach((sec) => { if (sec) { sec[SECRET[key].pw] = null; sec[SECRET[key].clear] = false; } });
   return c;
 }
 
@@ -463,8 +465,8 @@ function restore(from, to) {
   const leaving = undoBase, secrets = {};
   for (const [key] of SECTIONS) {
     // No section now, not even switched off: the last save wrote none, so no password is stored either.
-    const live = cfg[key] || stash[key] || { password: null, clear_password: false, password_set: false };
-    secrets[key] = { password: live.password, clear_password: live.clear_password, password_set: live.password_set };
+    const f = SECRET[key], live = cfg[key] || stash[key] || {};
+    secrets[key] = { [f.pw]: live[f.pw] ?? null, [f.clear]: !!live[f.clear], [f.set]: !!live[f.set] };
   }
   to.push(leaving);
   undoBase = from.pop();
@@ -546,7 +548,7 @@ function render() {
 /** The password intents a save sends, so its 200 settles only those. */
 function sentSecrets() {
   return SECTIONS.filter(([key]) => cfg[key])
-    .map(([key, id]) => ({ key, id, s: cfg[key], password: cfg[key].password, clear: cfg[key].clear_password }));
+    .map(([key, id]) => ({ key, id, s: cfg[key], password: cfg[key][SECRET[key].pw], clear: cfg[key][SECRET[key].clear] }));
 }
 
 /** The sent draft as the file now holds it: its password intents settled, as settleSecrets does to the live one. */
@@ -555,9 +557,10 @@ function settledJson(json, sent) {
   for (const { key, password, clear } of sent) {
     const sec = c[key];
     if (!sec) continue;
-    sec.password_set = clear ? false : (password ? true : sec.password_set);
-    sec.password = null;
-    sec.clear_password = false;
+    const f = SECRET[key];
+    sec[f.set] = clear ? false : (password ? true : sec[f.set]);
+    sec[f.pw] = null;
+    sec[f.clear] = false;
   }
   return JSON.stringify(c);
 }
@@ -566,18 +569,24 @@ function settledJson(json, sent) {
  *  A password typed or a Clear changed during the save is newer and stays to be sent. */
 function settleSecrets(sent) {
   for (const { key, id, s, password, clear } of sent) {
-    s.password_set = clear ? false : (password ? true : s.password_set);
-    if (s.password === password) {
-      s.password = null;
+    const f = SECRET[key];
+    s[f.set] = clear ? false : (password ? true : s[f.set]);
+    if (s[f.pw] === password) {
+      s[f.pw] = null;
       if (cfg[key] === s) $(id + "-pw").value = ""; // the field may belong to a section switched on anew
     }
-    if (s.clear_password === clear) s.clear_password = false;
+    if (s[f.clear] === clear) s[f.clear] = false;
   }
   stash = {}; // a stashed section no longer matches the file
   renderIntegrations();
 }
 
-const SECTIONS = [["obs", "obs"]];
+const SECTIONS = [["obs", "obs"], ["discord", "discord"]];
+/** Per section: the JSON names of its write-only secret and flags, and its main field (JSON name, input id suffix). */
+const SECRET = {
+  obs: { pw: "password", set: "password_set", clear: "clear_password", main: "url", input: "url" },
+  discord: { pw: "client_secret", set: "secret_set", clear: "clear_secret", main: "client_id", input: "id" },
+};
 
 function renderIntegrations() {
   if (!cfg) return;
@@ -586,21 +595,22 @@ function renderIntegrations() {
     $(id + "-on").checked = !!s;
     $(id + "-fields").hidden = !s;
     if (!s) continue;
-    setVal($(id + "-url"), s.url || "");
+    const f = SECRET[key];
+    setVal($(id + "-" + f.input), s[f.main] || "");
     const pw = $(id + "-pw");
-    if (s.password == null && document.activeElement !== pw) pw.value = "";
-    pw.placeholder = s.password_set ? "unchanged" : "";
-    pw.disabled = s.clear_password;
-    $(id + "-clear-row").hidden = !s.password_set;
-    $(id + "-clear").checked = s.clear_password;
+    if (s[f.pw] == null && document.activeElement !== pw) pw.value = "";
+    pw.placeholder = s[f.set] ? "unchanged" : "";
+    pw.disabled = s[f.clear];
+    $(id + "-clear-row").hidden = !s[f.set];
+    $(id + "-clear").checked = s[f.clear];
   }
 }
 
 /** A save refused for an Integrations finding shows it in Settings, at the field. */
-function openIntegrations(msg) {
+function openIntegrations(msg, focus = "obs-url") {
   showView("settings", true);
   $("int-msg").textContent = msg;
-  $("obs-url").focus();
+  $(focus).focus();
 }
 
 /** Setup writes OBS's WebSocket settings and Tapamori's [obs] on disk, so the editor saves first and reloads after. */
@@ -631,6 +641,25 @@ async function setupObs() {
   say(text, !!data.warning);
 }
 
+/** Asks Discord to approve Tapamori; it waits for the user in Discord, so the button says so. Needs the saved ID and secret. */
+async function connectDiscord() {
+  const btn = $("discord-connect"), msg = $("discord-msg");
+  const say = (text, err) => { msg.textContent = text; msg.classList.toggle("err", !!err); };
+  say("");
+  if (dirty) {
+    if (!(await ask("Connect Discord saves tapamori.toml. Save your changes first?", "Save", true))) return;
+    await save();
+    if (dirty) return say("Your changes are not saved, so Discord was not connected.", true);
+  }
+  btn.disabled = true;
+  btn.textContent = "Approve in Discord\u2026";
+  const { status, data } = await api("POST", "/api/editor/discord/connect");
+  btn.disabled = false;
+  btn.textContent = "Connect Discord";
+  if (status !== 200 || !data) say(failText(status, data), true);
+  loadStatus();
+}
+
 /** OBS answers the scene list; the actor may still be reconnecting with the new settings, so ask twice. */
 async function obsConnected() {
   for (let i = 0; i < 2; i++) {
@@ -643,8 +672,10 @@ async function obsConnected() {
 function wireIntegrations() {
   const fresh = {
     obs: () => ({ url: null, password: null, password_set: false, clear_password: false }),
+    discord: () => ({ client_id: null, client_secret: null, secret_set: false, clear_secret: false }),
   };
   $("obs-setup").onclick = setupObs;
+  $("discord-connect").onclick = connectDiscord;
   for (const [key, id] of SECTIONS) {
     $(id + "-on").addEventListener("change", (e) => {
       if (e.target.checked) cfg[key] = stash[key] || fresh[key]();
@@ -652,20 +683,21 @@ function wireIntegrations() {
       changed();
     });
     // The OBS url may be absent (default).
-    $(id + "-url").addEventListener("input", (e) => {
-      cfg[key].url = e.target.value || null;
-      $("int-msg").textContent = ""; // the URL finding is being fixed
+    $(id + "-" + SECRET[key].input).addEventListener("input", (e) => {
+      cfg[key][SECRET[key].main] = e.target.value || null;
+      $("int-msg").textContent = ""; // the finding is being fixed
       changed();
     });
     // Write-only: typing sets a new password, an empty field sends null (unchanged).
     $(id + "-pw").addEventListener("input", (e) => {
-      cfg[key].password = e.target.value || null;
+      cfg[key][SECRET[key].pw] = e.target.value || null;
       changed();
     });
     $(id + "-clear").addEventListener("change", (e) => {
       const s = cfg[key];
-      s.clear_password = e.target.checked;
-      if (s.clear_password) { s.password = null; $(id + "-pw").value = ""; }
+      const f = SECRET[key];
+      s[f.clear] = e.target.checked;
+      if (s[f.clear]) { s[f.pw] = null; $(id + "-pw").value = ""; }
       changed();
     });
   }
@@ -820,7 +852,7 @@ function showView(v, push) {
 }
 
 // Overview, Connect and Devices refresh on entry, then every 5 s while shown and the tab is visible.
-const POLLS = { overview: loadStatus, connect: loadConnect, devices: () => loadDevices(true) };
+const POLLS = { overview: loadStatus, settings: loadStatus, connect: loadConnect, devices: () => loadDevices(true) };
 let pollTimer = 0;
 function poll() {
   clearTimeout(pollTimer);
@@ -851,6 +883,7 @@ async function loadStatus() {
   const d = data.devices;
   $("ov-dev").textContent = d.total ? d.total + " paired · " + d.online + " online" : "No devices paired";
   $("ov-obs").textContent = OBS_TEXT[data.obs] || data.obs;
+  $("ov-discord").textContent = $("discord-status").textContent = DISCORD_TEXT[data.discord] || data.discord;
   $("ov-err-row").hidden = !data.error;
   $("ov-err").textContent = data.error || "";
   $("ov-ver").textContent = "v" + data.version;

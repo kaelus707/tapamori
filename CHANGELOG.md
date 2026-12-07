@@ -15,6 +15,7 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 ### Added
 
+- Discord `discord_mute` and `discord_deafen` show and switch Discord's real state through Discord's local RPC, after a one-time **Connect Discord** in Settings (a `[discord]` section with `client_id` and `client_secret`, an application of your own at discord.com/developers). The keys are red while on and green while off. Without the connection, or while Discord is closed, they still press their hotkeys. The login is stored in `tapamori-discord.json`, and Tapamori only talks to a Discord program running under the same Windows account. The Overview shows the Discord status.
 - OBS `obs_source`: show or hide a source in a scene (`target` is the source, `scene` the scene), lit while it is shown. A source inside a group is not found.
 - OBS `obs_filter`: turn a filter of a source or scene on or off (`target` and `filter`), lit while it is on.
 - OBS `obs_volume`: a volume slider for one audio source (`target`), on OBS's own log fader so it matches the mixer, with the dB value above the knob. It takes the size rules of `volume`, is not a macro step and takes no `repeat`.

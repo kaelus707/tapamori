@@ -218,6 +218,7 @@ function setLive(s) {
     muted: bool(s.muted),
     discord_sound: bool(s.discord_sound),
     mic_muted: bool(s.mic_muted),
+    discord_voice: s.discord_voice && typeof s.discord_voice === 'object' ? { mute: bool(s.discord_voice.mute), deaf: bool(s.discord_voice.deaf) } : null,
     output: typeof s.output === 'string' ? s.output : null,
     playing: bool(s.playing),
     page: typeof s.page === 'string' ? s.page : null,
@@ -339,10 +340,10 @@ function clocks() { plClock(); obsClock(); }
 // Shows the live state on a key that has one; unknown values and no socket look neutral.
 function paintKey(el) {
   var s = liveState || {}, k = el.kind;
-  if (k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'play_pause' || k === 'now_playing') {
+  if (k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'discord_mute' || k === 'discord_deafen' || k === 'play_pause' || k === 'now_playing') {
     // A now_playing key with a session follows that session; play_pause follows Windows' current one, as its key does.
-    var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'mic_mute' ? s.mic_muted : k === 'now_playing' && s.media ? s.media.playing : s.playing;
-    var fill = k === 'mute' || k === 'discord_sound' || k === 'mic_mute';
+    var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'mic_mute' ? s.mic_muted : k === 'discord_mute' ? (s.discord_voice ? s.discord_voice.mute : null) : k === 'discord_deafen' ? (s.discord_voice ? s.discord_voice.deaf : null) : k === 'now_playing' && s.media ? s.media.playing : s.playing;
+    var fill = k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'discord_mute' || k === 'discord_deafen';
     // A mute key is red while muted and green while the sound or microphone is on; unknown stays neutral.
     el.classList.toggle('is-on', on === true && !fill);
     el.classList.toggle('st-muted', fill && on === true);
@@ -828,7 +829,7 @@ function makeKey(b) {
   btn.runKey = rev + ' ' + b.id;
   face(btn, b);
   if (b.kind === 'multi' && pendingMacro === btn.runKey) running(btn, true);
-  if (b.kind === 'mute' || b.kind === 'discord_sound' || b.kind === 'mic_mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn.face, 'dot').setAttribute('aria-hidden', 'true');
+  if (b.kind === 'mute' || b.kind === 'discord_sound' || b.kind === 'mic_mute' || b.kind === 'discord_mute' || b.kind === 'discord_deafen' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn.face, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
     btn.level = span(btn.face, 'level');

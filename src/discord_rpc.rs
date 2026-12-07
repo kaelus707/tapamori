@@ -222,9 +222,9 @@ fn parse_tokens(client_id: &str, body: &[u8]) -> Option<Tokens> {
     })
 }
 
-type Reply<T> = oneshot::Sender<Result<T, String>>;
+pub(crate) type Reply<T> = oneshot::Sender<Result<T, String>>;
 
-enum Command {
+pub(crate) enum Command {
     Connect(Reply<()>),
     Set {
         mute: Option<bool>,
@@ -278,6 +278,22 @@ impl DiscordHandle {
         self.commands.send(command(reply)).await.map_err(|_| NOT_CONNECTED.to_owned())?;
         answer.await.map_err(|_| NOT_CONNECTED.to_owned())?
     }
+}
+
+/// The command side of a handle with no worker, for server tests.
+#[cfg(test)]
+pub struct TestDiscord {
+    pub commands: mpsc::Receiver<Command>,
+    pub state: watch::Sender<DiscordState>,
+    pub settings: watch::Receiver<Option<DiscordSettings>>,
+}
+
+#[cfg(test)]
+pub fn test_handle() -> (DiscordHandle, TestDiscord) {
+    let (settings_tx, settings) = watch::channel(None);
+    let (state, state_rx) = watch::channel(DiscordState { status: DiscordStatus::Off, voice: None });
+    let (commands_tx, commands) = mpsc::channel(8);
+    (DiscordHandle { settings: settings_tx, state: state_rx, commands: commands_tx }, TestDiscord { commands, state, settings })
 }
 
 /// Decides from the pipe server's PID whether it may receive the login.
