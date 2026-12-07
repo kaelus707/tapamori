@@ -59,6 +59,29 @@ fn truncate_checked(path: &Path, owner_ok: impl Fn(&File) -> io::Result<bool>) -
     Ok(file)
 }
 
+/// Reads a secret file only if it is a plain file (no link followed) owned by an account its DACL trusts, so a
+/// file another local account planted under the folder's ACL is refused.
+#[cfg(windows)]
+pub fn read_owned(path: &Path) -> io::Result<String> {
+    read_checked(path, windows_acl::owner_trusted)
+}
+
+#[cfg(windows)]
+fn read_checked(path: &Path, owner_ok: impl Fn(&File) -> io::Result<bool>) -> io::Result<String> {
+    use std::io::Read;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let mut file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !owner_ok(&file)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a plain file of this account"));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// Restricts a file that already exists; a missing file is fine.
 pub fn restrict_existing(path: &Path) {
     if let Err(error) = restrict_if_present(path) {
@@ -265,6 +288,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tapamori-acl-{}", rand::random::<u64>()));
         fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn read_checked_refuses_an_untrusted_owner() {
+        let dir = temp_dir();
+        let path = dir.join("key");
+        fs::write(&path, "secret").unwrap();
+        assert_eq!(read_checked(&path, |_| Ok(true)).unwrap(), "secret");
+        assert_eq!(read_checked(&path, |_| Ok(false)).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(read_owned(&path).unwrap(), "secret"); // our own file passes the real check
     }
 
     #[test]

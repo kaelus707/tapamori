@@ -7,13 +7,13 @@ use std::{
     io::{self, Write},
     net::{IpAddr, Ipv4Addr},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
-    KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
+    GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, SanType,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use time::OffsetDateTime;
@@ -29,6 +29,8 @@ pub struct Ca {
     cert_pem: String,
     cert_der: Vec<u8>,
     key: KeyPair,
+    /// DNS names the CA's name constraints permit, lower case.
+    dns: Vec<String>,
 }
 
 impl Ca {
@@ -57,9 +59,39 @@ fn other(error: impl fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::Other, error.to_string())
 }
 
-/// Reads the CA from `dir`; a missing or broken pair (unreadable, or key and certificate not matching)
-/// is replaced by a new one.
+/// Name constraints of the CA: the private IPv4 ranges a LAN uses, CGNAT (Tailscale), loopback.
+const PERMITTED_NETS: [([u8; 4], u8); 5] =
+    [([10, 0, 0, 0], 8), ([172, 16, 0, 0], 12), ([192, 168, 0, 0], 16), ([100, 64, 0, 0], 10), ([127, 0, 0, 0], 8)];
+
+fn permitted_ip(ip: Ipv4Addr) -> bool {
+    PERMITTED_NETS.iter().any(|(net, bits)| {
+        let mask = u32::MAX << (32 - u32::from(*bits));
+        u32::from(ip) & mask == u32::from(Ipv4Addr::from(*net))
+    })
+}
+
+/// Drops addresses outside the CA's constraints (a certificate listing one would make iOS reject the chain).
+fn keep_permitted(ips: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let kept: Vec<Ipv4Addr> = ips.iter().copied().filter(|ip| permitted_ip(*ip)).collect();
+    if kept.len() != ips.len() && !LOGGED.swap(true, Ordering::Relaxed) {
+        crate::logln!("[tls] ignoring LAN addresses outside the private ranges the certificate may cover");
+    }
+    kept
+}
+
+/// Reads the CA from `dir`; a missing or broken pair (unreadable, or key and certificate not matching, or a
+/// key file owned by an untrusted account) is replaced by a new one.
 pub fn load_or_create_ca(dir: &Path, pc_name: &str) -> io::Result<Ca> {
+    create_or_load(dir, pc_name, crate::acl::create_unlogged)
+}
+
+/// `load_or_create_ca` with the file creation injectable, so a failing ACL can be tested.
+fn create_or_load(
+    dir: &Path,
+    pc_name: &str,
+    create: impl Fn(&Path) -> io::Result<(std::fs::File, io::Result<()>)>,
+) -> io::Result<Ca> {
     if let Some(ca) = load_ca(dir) {
         return Ok(ca);
     }
@@ -67,39 +99,76 @@ pub fn load_or_create_ca(dir: &Path, pc_name: &str) -> io::Result<Ca> {
     let mut params = CertificateParams::default();
     params.distinguished_name = DistinguishedName::new();
     params.distinguished_name.push(DnType::CommonName, format!("Tapamori Local CA ({pc_name})"));
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    // pathLen 0 and name constraints: a stolen CA key can only vouch for private addresses and this PC.
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let mut permitted: Vec<GeneralSubtree> = PERMITTED_NETS
+        .iter()
+        .map(|(net, bits)| GeneralSubtree::IpAddress(CidrSubnet::from_addr_prefix(IpAddr::from(*net), *bits)))
+        .collect();
+    permitted.extend(["localhost", pc_name].map(|n| GeneralSubtree::DnsName(n.to_string())));
+    // rcgen writes this extension as critical.
+    params.name_constraints = Some(NameConstraints { permitted_subtrees: permitted, excluded_subtrees: vec![] });
     let now = OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::days(1);
     params.not_after = now + time::Duration::days(CA_DAYS);
     let cert = params.self_signed(&key).map_err(other)?;
-    // The key first: a crash in between leaves a pair that does not match, which is recreated next time.
-    crate::acl::create(&dir.join(CA_KEY))?.write_all(key.serialize_pem().as_bytes())?;
-    std::fs::write(dir.join(CA_CRT), cert.pem())?;
-    Ok(Ca { cert_pem: cert.pem(), cert_der: cert.der().to_vec(), key })
+    // The key goes into a file only once its owner-only ACL is set; otherwise HTTPS cannot start.
+    let key_path = dir.join(CA_KEY);
+    let (mut file, acl) = create(&key_path)?;
+    if let Err(error) = acl {
+        drop(file);
+        let _ = std::fs::remove_file(&key_path);
+        return Err(error);
+    }
+    file.write_all(key.serialize_pem().as_bytes())?;
+    drop(file);
+    let cert_pem = cert.pem();
+    std::fs::write(dir.join(CA_CRT), &cert_pem)?;
+    Ca::from_parts(cert_pem, cert.der().to_vec(), key).ok_or_else(|| other("the new CA is not usable"))
 }
-
 
 fn load_ca(dir: &Path) -> Option<Ca> {
     let cert_pem = std::fs::read_to_string(dir.join(CA_CRT)).ok()?;
-    let key = KeyPair::from_pem(&std::fs::read_to_string(dir.join(CA_KEY)).ok()?).ok()?;
-    let cert_der = rustls_pemfile_der(&cert_pem)?;
-    // The certificate embeds its public key verbatim, so a key of another pair is not found in it.
-    let public = key.public_key_raw();
-    if !cert_der.windows(public.len()).any(|w| w == public) {
-        return None;
+    let key = KeyPair::from_pem(&crate::acl::read_owned(&dir.join(CA_KEY)).ok()?).ok()?;
+    Ca::from_parts(cert_pem.clone(), pem_to_der(&cert_pem)?, key)
+}
+
+impl Ca {
+    /// Accepts the pair only if the key belongs to the certificate and the certificate carries the constraints
+    /// (a CA of an earlier build without them is replaced).
+    fn from_parts(cert_pem: String, cert_der: Vec<u8>, key: KeyPair) -> Option<Ca> {
+        // The certificate embeds its public key verbatim, so a key of another pair is not found in it.
+        let public = key.public_key_raw();
+        if !cert_der.windows(public.len()).any(|w| w == public) {
+            return None;
+        }
+        Issuer::from_ca_cert_der(&CertificateDer::from(cert_der.as_slice()), &key).ok()?;
+        let (_, cert) = x509_parser::parse_x509_certificate(&cert_der).ok()?;
+        if cert.basic_constraints().ok()??.value.path_len_constraint != Some(0) {
+            return None;
+        }
+        let constraints = cert.name_constraints().ok()??.value;
+        let dns = constraints
+            .permitted_subtrees
+            .as_ref()?
+            .iter()
+            .filter_map(|s| match &s.base {
+                x509_parser::extensions::GeneralName::DNSName(n) => Some(n.to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect();
+        Some(Ca { cert_pem, cert_der, key, dns })
     }
-    Issuer::from_ca_cert_der(&CertificateDer::from(cert_der.as_slice()), &key).ok()?;
-    Some(Ca { cert_pem, cert_der, key })
 }
 
 /// The DER bytes of the first `CERTIFICATE` block of a PEM file.
-fn rustls_pemfile_der(pem: &str) -> Option<Vec<u8>> {
+fn pem_to_der(pem: &str) -> Option<Vec<u8>> {
     use rustls::pki_types::pem::PemObject;
     CertificateDer::from_pem_slice(pem.as_bytes()).ok().map(|der| der.to_vec())
 }
 
-/// A server certificate for every LAN address, loopback, `localhost` and the PC name, signed by `ca`.
+/// A server certificate for every permitted LAN address, loopback, `localhost` and the PC name, signed by `ca`.
 pub fn server_config(ca: &Ca, ips: &[Ipv4Addr], pc_name: &str) -> Result<Arc<rustls::ServerConfig>, String> {
     let (leaf, key) = make_leaf(ca, ips, pc_name)?;
     // The ring provider is passed explicitly: no process-wide default is installed.
@@ -120,13 +189,16 @@ fn make_leaf(
     let e = |e: rcgen::Error| e.to_string();
     let leaf_key = KeyPair::generate().map_err(e)?;
     let mut params = CertificateParams::default();
-    let mut all: Vec<Ipv4Addr> = ips.to_vec();
+    let mut all = keep_permitted(ips);
     all.push(Ipv4Addr::LOCALHOST);
     all.sort();
     all.dedup();
     params.subject_alt_names = all.into_iter().map(|ip| SanType::IpAddress(IpAddr::V4(ip))).collect();
+    // The PC name only if the CA permits it (the PC may have been renamed since the CA was made).
     for name in ["localhost", pc_name] {
-        params.subject_alt_names.push(SanType::DnsName(name.try_into().map_err(e)?));
+        if ca.dns.contains(&name.to_ascii_lowercase()) {
+            params.subject_alt_names.push(SanType::DnsName(name.try_into().map_err(e)?));
+        }
     }
     params.distinguished_name = DistinguishedName::new();
     params.distinguished_name.push(DnType::CommonName, "Tapamori");
@@ -141,7 +213,6 @@ fn make_leaf(
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
     Ok((leaf.der().clone(), key))
 }
-
 /// The current server config, rebuilt when the LAN address set changes (looked at most every `interval`).
 pub struct CertCache {
     ca: Ca,
@@ -202,7 +273,8 @@ impl CertCache {
     }
 }
 
-fn sorted(mut ips: Vec<Ipv4Addr>) -> Vec<Ipv4Addr> {
+fn sorted(ips: Vec<Ipv4Addr>) -> Vec<Ipv4Addr> {
+    let mut ips = keep_permitted(&ips);
     ips.sort();
     ips.dedup();
     ips
@@ -231,6 +303,28 @@ mod tests {
     }
 
     #[test]
+    fn failed_key_acl_writes_no_key_and_fails() {
+        let dir = temp_dir();
+        let failing = |p: &Path| {
+            let (file, _) = crate::acl::create_unlogged(p)?;
+            Ok((file, Err(io::Error::new(io::ErrorKind::PermissionDenied, "acl"))))
+        };
+        assert!(create_or_load(&dir, "PC", failing).is_err());
+        assert!(!dir.join(CA_KEY).exists());
+        assert!(!dir.join(CA_CRT).exists());
+    }
+
+    #[test]
+    fn permitted_ranges() {
+        for ok in [[10, 1, 2, 3], [172, 31, 255, 1], [192, 168, 1, 5], [100, 100, 1, 1], [127, 0, 0, 1]] {
+            assert!(permitted_ip(Ipv4Addr::from(ok)), "{ok:?}");
+        }
+        for bad in [[8, 8, 8, 8], [172, 32, 0, 1], [100, 128, 0, 1], [169, 254, 1, 1], [192, 169, 0, 1]] {
+            assert!(!permitted_ip(Ipv4Addr::from(bad)), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn broken_pair_is_recreated() {
         let dir = temp_dir();
         let a = load_or_create_ca(&dir, "PC").unwrap();
@@ -244,7 +338,7 @@ mod tests {
     fn server_cert_has_sans_eku_and_validity() {
         let dir = temp_dir();
         let ca = load_or_create_ca(&dir, "MYPC").unwrap();
-        let (der, _) = make_leaf(&ca, &[Ipv4Addr::new(192, 168, 1, 5)], "MYPC").unwrap();
+        let (der, _) = make_leaf(&ca, &[Ipv4Addr::new(192, 168, 1, 5), Ipv4Addr::new(8, 8, 8, 8)], "MYPC").unwrap();
         let (_, cert) = parse_x509_certificate(&der).unwrap();
         let sans: Vec<String> = cert
             .subject_alternative_name()
@@ -262,6 +356,12 @@ mod tests {
         for want in ["192.168.1.5", "127.0.0.1", "localhost", "MYPC"] {
             assert!(sans.iter().any(|s| s == want), "{want} missing in {sans:?}");
         }
+        assert!(!sans.iter().any(|s| s == "8.8.8.8"), "public IP leaked into {sans:?}");
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        assert!(cert.validity().not_before.timestamp() <= now);
+        assert!(!sans.iter().any(|s| s == "8.8.8.8"), "public IP leaked into {sans:?}");
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        assert!(cert.validity().not_before.timestamp() <= now);
         assert!(cert.extended_key_usage().unwrap().unwrap().value.server_auth);
         let v = cert.validity();
         assert!(v.not_after.timestamp() - v.not_before.timestamp() <= 397 * 86400);
@@ -269,6 +369,66 @@ mod tests {
         assert_eq!(cert.issuer(), ca_cert.subject());
         assert!(ca_cert.subject().to_string().contains("Tapamori Local CA (MYPC)"));
         assert!(ca_cert.is_ca());
+        assert!(ca_cert.validity().not_before.timestamp() <= now);
+        assert!(ca_cert.key_usage().unwrap().unwrap().value.key_cert_sign());
+        assert_eq!(ca_cert.basic_constraints().unwrap().unwrap().value.path_len_constraint, Some(0));
+        let nc = ca_cert.name_constraints().unwrap().unwrap();
+        assert!(nc.critical);
+        let subtrees: Vec<String> = nc
+            .value
+            .permitted_subtrees
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|s| match &s.base {
+                GeneralName::DNSName(d) => d.to_string(),
+                GeneralName::IPAddress(b) => format!("{b:?}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            subtrees,
+            [
+                "[10, 0, 0, 0, 255, 0, 0, 0]",
+                "[172, 16, 0, 0, 255, 240, 0, 0]",
+                "[192, 168, 0, 0, 255, 255, 0, 0]",
+                "[100, 64, 0, 0, 255, 192, 0, 0]",
+                "[127, 0, 0, 0, 255, 0, 0, 0]",
+                "localhost",
+                "MYPC"
+            ]
+        );
+        assert!(nc.value.excluded_subtrees.is_none());
+        assert!(ca_cert.validity().not_before.timestamp() <= now);
+        assert!(ca_cert.key_usage().unwrap().unwrap().value.key_cert_sign());
+        assert_eq!(ca_cert.basic_constraints().unwrap().unwrap().value.path_len_constraint, Some(0));
+        let nc = ca_cert.name_constraints().unwrap().unwrap();
+        assert!(nc.critical);
+        let subtrees: Vec<String> = nc
+            .value
+            .permitted_subtrees
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|s| match &s.base {
+                GeneralName::DNSName(d) => d.to_string(),
+                GeneralName::IPAddress(b) => format!("{b:?}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            subtrees,
+            [
+                "[10, 0, 0, 0, 255, 0, 0, 0]",
+                "[172, 16, 0, 0, 255, 240, 0, 0]",
+                "[192, 168, 0, 0, 255, 255, 0, 0]",
+                "[100, 64, 0, 0, 255, 192, 0, 0]",
+                "[127, 0, 0, 0, 255, 0, 0, 0]",
+                "localhost",
+                "MYPC"
+            ]
+        );
+        assert!(nc.value.excluded_subtrees.is_none());
     }
 
     #[test]
