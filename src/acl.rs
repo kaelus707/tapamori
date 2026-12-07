@@ -93,7 +93,7 @@ pub fn restrict(_path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub use windows_acl::restrict;
+pub use windows_acl::{restrict, same_user};
 
 #[cfg(windows)]
 mod windows_acl {
@@ -115,7 +115,7 @@ mod windows_acl {
                 DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR,
                 SECURITY_MAX_SID_SIZE, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
             },
-            System::Threading::{GetCurrentProcess, OpenProcessToken},
+            System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
         },
     };
 
@@ -167,12 +167,33 @@ mod windows_acl {
     }
 
     fn user_sid() -> io::Result<Vec<u8>> {
+        // SAFETY: the pseudo handle of the current process is always valid.
+        unsafe { process_user_sid(GetCurrentProcess()) }
+    }
+
+    /// Whether process `pid` runs as this process's Windows account.
+    // Task 6 reaches it through discord_rpc::spawn; drop this allow then.
+    #[allow(dead_code)]
+    pub fn same_user(pid: u32) -> bool {
+        // SAFETY: the process handle is checked, used for one token query and closed.
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let sid = process_user_sid(process);
+            let _ = CloseHandle(process);
+            sid.is_ok_and(|sid| user_sid().is_ok_and(|own| own == sid))
+        }
+    }
+
+    /// SAFETY: `process` must be a valid process handle with query access.
+    unsafe fn process_user_sid(process: HANDLE) -> io::Result<Vec<u8>> {
         // TOKEN_USER plus a SID of at most SECURITY_MAX_SID_SIZE bytes; u64 storage for the pointer's alignment.
         let mut buffer = [0u64; 16];
         let mut len = 0;
         unsafe {
             let mut token = HANDLE::default();
-            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+            OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
             let result = GetTokenInformation(
                 token,
                 TokenUser,

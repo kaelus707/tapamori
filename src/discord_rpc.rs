@@ -3,6 +3,7 @@
 use std::{
     fmt,
     io::{self, Write as _},
+    os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -17,6 +18,7 @@ use tokio::{
     task::JoinHandle,
     time,
 };
+use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeServerProcessId};
 
 pub const PIPE_PREFIX: &str = r"\\.\pipe\discord-ipc-";
 const RETRY: Duration = Duration::from_secs(5);
@@ -278,19 +280,47 @@ impl DiscordHandle {
     }
 }
 
-pub fn spawn(tokens_path: PathBuf) -> DiscordHandle {
-    spawn_with(PIPE_PREFIX.into(), tokens_path, Arc::new(HttpTokenApi::new()))
+/// Decides from the pipe server's PID whether it may receive the login.
+pub type Verify = Arc<dyn Fn(u32) -> bool + Send + Sync>;
+
+/// The server is a Discord executable running as this Windows account. Another account (a second session)
+/// could create `discord-ipc-N` first and would otherwise receive the access token.
+pub fn is_discord_pipe_server(pid: u32) -> bool {
+    crate::audio::exe_of_pid(pid).is_some_and(|exe| crate::discord::is_discord_exe(&exe))
+        && crate::acl::same_user(pid)
 }
 
-/// Tries the pipes `<pipe_prefix>0` to `<pipe_prefix>9`.
-pub fn spawn_with(pipe_prefix: String, tokens_path: PathBuf, api: Arc<dyn TokenApi>) -> DiscordHandle {
-    spawn_with_retry(pipe_prefix, tokens_path, api, RETRY)
+fn server_pid(pipe: &NamedPipeClient) -> Option<u32> {
+    let mut pid = 0;
+    // SAFETY: the pipe handle stays open for this call.
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }.ok()?;
+    Some(pid)
+}
+
+pub fn spawn(tokens_path: PathBuf) -> DiscordHandle {
+    spawn_with(
+        PIPE_PREFIX.into(),
+        tokens_path,
+        Arc::new(HttpTokenApi::new()),
+        Arc::new(is_discord_pipe_server),
+    )
+}
+
+/// Tries the pipes `<pipe_prefix>0` to `<pipe_prefix>9`, skipping servers `verify` refuses.
+pub fn spawn_with(
+    pipe_prefix: String,
+    tokens_path: PathBuf,
+    api: Arc<dyn TokenApi>,
+    verify: Verify,
+) -> DiscordHandle {
+    spawn_with_retry(pipe_prefix, tokens_path, api, verify, RETRY)
 }
 
 pub(crate) fn spawn_with_retry(
     pipe_prefix: String,
     tokens_path: PathBuf,
     api: Arc<dyn TokenApi>,
+    verify: Verify,
     retry: Duration,
 ) -> DiscordHandle {
     let (settings_tx, settings) = watch::channel(None);
@@ -300,7 +330,7 @@ pub(crate) fn spawn_with_retry(
         settings,
         commands,
         retry,
-        ctx: Ctx { prefix: pipe_prefix, path: tokens_path, api, state: state_tx },
+        ctx: Ctx { prefix: pipe_prefix, path: tokens_path, api, verify, state: state_tx },
     };
     tokio::spawn(worker.run());
     DiscordHandle { settings: settings_tx, state, commands: commands_tx }
@@ -350,9 +380,14 @@ impl Drop for Conn {
 }
 
 impl Conn {
-    fn open(prefix: &str) -> Result<Self, Fail> {
+    fn open(prefix: &str, verify: &Verify) -> Result<Self, Fail> {
+        // Default security QoS (identification only): the server cannot impersonate this process.
         let pipe = (0..=9)
-            .find_map(|n| ClientOptions::new().open(format!("{prefix}{n}")).ok())
+            .find_map(|n| {
+                let pipe = ClientOptions::new().open(format!("{prefix}{n}")).ok()?;
+                // Checked before a byte is written; a refused pipe is closed when dropped here.
+                server_pid(&pipe).is_some_and(|pid| verify(pid)).then_some(pipe)
+            })
             .ok_or(Fail::NotRunning)?;
         let (mut read, writer) = tokio::io::split(pipe);
         let (frame_tx, frames) = mpsc::channel(16);
@@ -436,6 +471,7 @@ struct Ctx {
     prefix: String,
     path: PathBuf,
     api: Arc<dyn TokenApi>,
+    verify: Verify,
     state: watch::Sender<DiscordState>,
 }
 
@@ -472,7 +508,7 @@ impl Ctx {
     /// Opens the pipe and logs in: with AUTHORIZE when `authorize`, else with the saved tokens.
     async fn attempt(&self, settings: &DiscordSettings, authorize: bool) -> Result<(Conn, Voice), Fail> {
         let state = &self.state;
-        let mut conn = Conn::open(&self.prefix)?;
+        let mut conn = Conn::open(&self.prefix, &self.verify)?;
         conn.send(0, &json!({"v": 1, "client_id": settings.client_id})).await?;
         match time::timeout(REPLY_WAIT, conn.frames.recv()).await {
             Ok(Some(Ok((1, ready)))) if ready["evt"] == "READY" => {}
@@ -797,17 +833,26 @@ mod tests {
 
     impl Fixture {
         fn server(&self) -> NamedPipeServer {
+            self.server_at(0)
+        }
+
+        fn server_at(&self, n: u32) -> NamedPipeServer {
             ServerOptions::new()
                 .first_pipe_instance(true)
-                .create(format!("{}0", self.prefix))
+                .create(format!("{}{n}", self.prefix))
                 .unwrap()
         }
 
         fn handle(&self) -> DiscordHandle {
+            self.handle_verified(Arc::new(|_| true))
+        }
+
+        fn handle_verified(&self, verify: Verify) -> DiscordHandle {
             let handle = spawn_with_retry(
                 self.prefix.clone(),
                 self.path.clone(),
                 self.api.clone(),
+                verify,
                 Duration::from_millis(50),
             );
             handle.configure(Some(DiscordSettings {
@@ -940,7 +985,7 @@ mod tests {
     #[tokio::test]
     async fn connect_errors() {
         let f = fixture(false);
-        let handle = spawn_with_retry(f.prefix.clone(), f.path.clone(), f.api.clone(), Duration::from_millis(50));
+        let handle = spawn_with_retry(f.prefix.clone(), f.path.clone(), f.api.clone(), Arc::new(|_| true), Duration::from_millis(50));
         assert_eq!(handle.status(), DiscordStatus::Off);
         assert_eq!(handle.connect().await, Err("Discord is not set up".into()));
         assert_eq!(handle.set(Some(true), None).await, Err("Discord is not connected".into()));
@@ -1043,6 +1088,40 @@ mod tests {
         drop(server);
         wait_status(&handle, DiscordStatus::NotRunning).await;
         assert_eq!(handle.current(), None);
+    }
+
+    #[tokio::test]
+    async fn unverified_pipe_server_is_skipped() {
+        let f = fixture(false);
+        f.save(ID, "saved", now() + 3600);
+        let mut squatter = f.server_at(0);
+        let mut server = f.server_at(1);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let verify: Verify = Arc::new({
+            let seen = seen.clone();
+            move |pid| {
+                let mut seen = seen.lock().unwrap();
+                seen.push(pid);
+                // Both fakes run in this process, so the order tells the pipes apart: pipe 0 fails.
+                seen.len() > 1
+            }
+        });
+        let handle = f.handle_verified(verify);
+        ready(&mut server).await;
+        authenticated(&mut server, "saved", json!({"mute": false, "deaf": false})).await;
+        wait_status(&handle, DiscordStatus::Connected).await;
+        assert_eq!(*seen.lock().unwrap(), [std::process::id(); 2], "the server's PID is checked per pipe");
+        timeout(WAIT, squatter.connect()).await.unwrap().unwrap();
+        let frame = timeout(WAIT, read_frame(&mut squatter)).await.unwrap();
+        assert!(frame.is_err(), "pipe 0 must get nothing: {frame:?}");
+    }
+
+    #[test]
+    fn real_check_rejects_a_process_that_is_not_discord() {
+        assert!(crate::acl::same_user(std::process::id()), "the SID check accepts this account");
+        assert!(!crate::acl::same_user(4), "System runs as another account");
+        assert!(!is_discord_pipe_server(std::process::id()));
+        assert!(!is_discord_pipe_server(0));
     }
 
     #[tokio::test]
