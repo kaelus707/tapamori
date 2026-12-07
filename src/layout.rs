@@ -67,10 +67,10 @@ pub fn kind_default(action: &Action) -> Size {
     }
 }
 
-/// The smallest sizes of a kind: a size is allowed when it reaches one of them (widths capped at the columns).
-/// Mirrors MINS in web/grid-core.js.
-pub fn kind_mins(action: &Action) -> &'static [(u32, u32)] {
-    match action {
+/// The smallest sizes of a kind on a page of `columns`: a size is allowed when it reaches one of them. Only shapes that
+/// fit the width count; if none does, the narrowest at the page's width. Mirrors mins() in web/grid-core.js.
+pub fn kind_mins(action: &Action, columns: u32) -> Vec<(u32, u32)> {
+    let all: &[(u32, u32)] = match action {
         Action::Volume { .. } => &[(2, 1)],
         Action::Player {
             layout: PlayerLayout::Compact,
@@ -79,7 +79,16 @@ pub fn kind_mins(action: &Action) -> &'static [(u32, u32)] {
             layout: PlayerLayout::Cover,
         } => &[(3, 2), (2, 3)],
         _ => &[(1, 1)],
+    };
+    let fit: Vec<_> = all.iter().copied().filter(|&(w, _)| w <= columns).collect();
+    if !fit.is_empty() {
+        return fit;
     }
+    let least = all.iter().map(|&(w, _)| w).min().unwrap_or(1);
+    all.iter()
+        .filter(|&&(w, _)| w == least)
+        .map(|&(_, h)| (columns, h))
+        .collect()
 }
 
 pub fn place(columns: u32, buttons: &[Button]) -> Result<Vec<Cell>, (usize, String)> {
@@ -96,14 +105,11 @@ pub fn place(columns: u32, buttons: &[Button]) -> Result<Vec<Cell>, (usize, Stri
         if !(1..=6).contains(&h) {
             return Err(err("`size` height must be 1 to 6 rows".into()));
         }
-        let mins = kind_mins(&button.action);
-        if !mins
-            .iter()
-            .any(|&(min_w, min_h)| w >= min_w.min(columns) && h >= min_h)
-        {
+        let mins = kind_mins(&button.action, columns);
+        if !mins.iter().any(|&(min_w, min_h)| w >= min_w && h >= min_h) {
             let list: Vec<String> = mins
                 .iter()
-                .map(|&(min_w, min_h)| format!("{}x{min_h}", min_w.min(columns)))
+                .map(|&(min_w, min_h)| format!("{min_w}x{min_h}"))
                 .collect();
             return Err(err(format!(
                 "`size` is below the minimum of {}",
@@ -225,13 +231,31 @@ mod tests {
         }
     }
 
-    /// A deck with one Cover player of `size`; parse places it, so a refused size is a parse error.
-    fn cover(size: &str) -> Result<Vec<Cell>, String> {
+    /// A deck of `columns` with one Cover player of `size`; parse places it, so a refused size is a parse error.
+    fn cover_on(columns: u32, size: &str) -> Result<Vec<Cell>, String> {
         let toml = format!(
-            "columns = 5\n[[button]]\nlabel = 'P'\naction = 'player'\nlayout = 'cover'\nsize = '{size}'\n"
+            "columns = {columns}\n[[button]]\nlabel = 'P'\naction = 'player'\nlayout = 'cover'\nsize = '{size}'\n"
         );
         let deck = crate::config::parse(&toml)?;
-        Ok(place(5, &deck.pages[0].buttons).unwrap())
+        Ok(place(columns, &deck.pages[0].buttons).unwrap())
+    }
+
+    fn cover(size: &str) -> Result<Vec<Cell>, String> {
+        cover_on(5, size)
+    }
+
+    #[test]
+    fn narrow_pages_keep_the_cover_minimum_that_fits() {
+        // 2 columns: 3x2 does not fit, so only 2x3 counts; full width at 4 rows (the default) stays.
+        assert!(cover_on(2, "2x3").is_ok());
+        assert!(cover_on(2, "fullx4").is_ok());
+        for small in ["2x2", "fullx2"] {
+            let e = cover_on(2, small).unwrap_err();
+            assert!(e.contains("`size` is below the minimum of 2x3"), "{small}: {e}");
+        }
+        // 1 column: the narrowest shape at the page's width, 1x3.
+        assert!(cover_on(1, "1x3").is_ok());
+        assert!(cover_on(1, "1x2").unwrap_err().contains("minimum of 1x3"));
     }
 
     #[test]

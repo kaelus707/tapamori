@@ -1119,7 +1119,7 @@ function guarded(pg, k, change) {
   change();
   if (!was || exactCells(pg)) return true;
   const cols = colsOf(pg), b = TapamoriGrid.bounds(kindOf(k), cols);
-  for (const size of [null, TapamoriGrid.sizeString(kindOf(k), cols, b.least.w, b.least.h, false)]) {
+  for (const size of [null].concat(b.least.map((m) => TapamoriGrid.sizeString(kindOf(k), cols, m.w, m.h, false)))) {
     k.size = size;
     if (exactCells(pg)) return true;
   }

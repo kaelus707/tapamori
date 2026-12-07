@@ -660,6 +660,12 @@ body {
 .pl-stack .pl-btn { width: 46px; height: 46px; margin: 0 2px; }
 .pl-stack .pl-play { width: 64px; height: 64px; margin: 0 10px; }
 .pl-tight .pl-opt { display: none; }
+/* A Cover narrower than three controls (a 2x3 on a phone): play on its own row above previous and next; the volume
+   line keeps its bar and drops the step buttons. */
+.pl-narrow .pl-ctrls { flex-wrap: wrap; }
+.pl-narrow .pl-play { order: -1; margin: 0 calc(50% - 32px) 4px; }
+.pl-narrow .pl-vol .sl-btn { display: none; }
+.pl-narrow .pl-vol .pl-bar { margin: 0; }
 
 .pl-vol { display: flex; align-items: center; margin-top: 4px; }
 .pl-vol .sl-btn { width: 44px; height: 44px; }

@@ -44,18 +44,27 @@ var TapamoriGrid = (function () {
   }
 
 
-  // Is w x h at least one of the kind's smallest shapes? Widths are capped at the page's columns.
+  // The kind's smallest shapes on a page of `columns`: those that fit its width; if none does, the narrowest at the page's
+  // width (a Cover on 2 columns is at least 2x3, on 1 column 1x3). Mirrors kind_mins in src/layout.rs.
+  function mins(kind, columns) {
+    var ms = MINS[kind] || [[1, 1]], fit = ms.filter(function (m) { return m[0] <= columns; });
+    if (fit.length) return fit;
+    var least = Math.min.apply(null, ms.map(function (m) { return m[0]; }));
+    return ms.filter(function (m) { return m[0] === least; }).map(function (m) { return [columns, m[1]]; });
+  }
+
+  // Is w x h at least one of the kind's smallest shapes on this page?
   function allowed(kind, columns, w, h) {
-    return (MINS[kind] || [[1, 1]]).some(function (m) { return w >= Math.min(m[0], columns) && h >= m[1]; });
+    return mins(kind, columns).some(function (m) { return w >= m[0] && h >= m[1]; });
   }
 
   // Default and minimum size of a kind on a page of `columns`: { w, h, minW, minH, maxH, least }. minW and minH are the
-  // lowest width and height any allowed size has (allowed() decides the pair); least is the first smallest shape.
+  // lowest width and height any allowed size has (allowed() decides the pair); least lists the smallest shapes as { w, h }.
   function bounds(kind, columns) {
-    var d = DEFAULTS[kind] || [1, 1], ms = MINS[kind] || [[1, 1]];
-    var ws = ms.map(function (m) { return Math.min(m[0], columns); }), hs = ms.map(function (m) { return m[1]; });
+    var d = DEFAULTS[kind] || [1, 1], ms = mins(kind, columns);
+    var ws = ms.map(function (m) { return m[0]; }), hs = ms.map(function (m) { return m[1]; });
     return { w: d[0] || columns, h: d[1], minW: Math.min.apply(null, ws), minH: Math.min.apply(null, hs), maxH: kind === 'volume' ? 1 : 6, // a volume slider stays one row
-      least: { w: ws[0], h: hs[0] } };
+      least: ms.map(function (m) { return { w: m[0], h: m[1] }; }) };
   }
 
   // The file's size value for w x h: null for the kind's default, else "fullxH" (only when `full`, the user's choice) or "WxH".

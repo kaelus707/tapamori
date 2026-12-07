@@ -1058,6 +1058,7 @@ function plShape(el, stack, w, h) {
     el.classList.toggle('pl-top', s.top);
     el.style.setProperty('--pl-side', s.side + 'px');
     el.style.setProperty('--pl-body', s.body + 'px');
+    el.classList.toggle('pl-narrow', !!s.narrow);
   }
   el.classList.toggle('pl-stack', stack);
   el.classList.toggle('pl-col', s.col);

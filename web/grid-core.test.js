@@ -89,7 +89,7 @@ test('player_minimums_match_rust', () => {
   assert.deepStrictEqual([G.bounds('player:compact', 5).minW, G.bounds('player:compact', 5).minH], [4, 2]);
   // Cover: at least 3x2 or 2x3, never 2x2.
   assert.deepStrictEqual([G.bounds('player:cover', 5).minW, G.bounds('player:cover', 5).minH], [2, 2]);
-  assert.deepStrictEqual(G.bounds('player:cover', 5).least, { w: 3, h: 2 });
+  assert.deepStrictEqual(G.bounds('player:cover', 5).least, [{ w: 3, h: 2 }, { w: 2, h: 3 }]);
   assert.ok(G.place(5, [{ kind: 'player:cover', size: '3x2' }]));
   assert.ok(G.place(5, [{ kind: 'player:cover', size: '2x3' }]));
   assert.ok(G.place(5, [{ kind: 'player:cover', size: 'fullx2' }]));
@@ -100,6 +100,23 @@ test('player_minimums_match_rust', () => {
   const b = G.bounds('player:cover', 5);
   assert.strictEqual(G.fitSize([{ row: 1, col: 1, w: 2, h: 3 }], 0, 2, 2, b.minW, b.minH, b.maxH, 5, 'player:cover'), null);
   assert.deepStrictEqual(G.fitSize([{ row: 1, col: 1, w: 2, h: 3 }], 0, 3, 2, b.minW, b.minH, b.maxH, 5, 'player:cover'), { w: 3, h: 2 });
+});
+
+test('narrow_pages_keep_the_cover_minimum_that_fits', () => {
+  // 2 columns: 3x2 does not fit, so only 2x3 counts (no 2x2, no fullx2); 1 column: 1x3. As in src/layout.rs.
+  assert.deepStrictEqual(G.bounds('player:cover', 2).least, [{ w: 2, h: 3 }]);
+  assert.ok(G.place(2, [{ kind: 'player:cover', size: '2x3' }]));
+  assert.ok(G.place(2, [{ kind: 'player:cover' }]));
+  assert.strictEqual(G.place(2, [{ kind: 'player:cover', size: '2x2' }]), null);
+  assert.strictEqual(G.place(2, [{ kind: 'player:cover', size: 'fullx2' }]), null);
+  assert.ok(G.place(1, [{ kind: 'player:cover', size: '1x3' }]));
+  assert.strictEqual(G.place(1, [{ kind: 'player:cover', size: '1x2' }]), null);
+  assert.deepStrictEqual(G.sizeOptions('player:cover', 2).map((o) => o.label), ['Default (fullx4)', '2x3']);
+  const b = G.bounds('player:cover', 2);
+  assert.deepStrictEqual(G.fitSize([{ row: 1, col: 1, w: 2, h: 3 }], 0, 2, 2, b.minW, b.minH, b.maxH, 2, 'player:cover'), { w: 2, h: 3 });
+  // the old limits stay where the shapes fit: volume 1x1 on 1 column, Compact 3x2 on 3
+  assert.ok(G.place(1, [{ kind: 'volume', size: '1x1' }]));
+  assert.ok(G.place(3, [{ kind: 'player:compact', size: '3x2' }]));
 });
 
 test('full_is_written_only_when_chosen', () => {

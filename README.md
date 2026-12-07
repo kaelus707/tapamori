@@ -177,7 +177,7 @@ Each page is a grid of `columns` cells per row. A button without `row` and `col`
 - `col` is 1 to the page's `columns`, and `row` is 1 to 100.
 - `size` is `"WxH"`: W is 1 to `columns`, H is 1 to 6. `"full"` is the whole width at the button's normal height, and `"fullxH"` sets the height too.
 - The normal size is 1x1. `volume` is `full` x 1, a Compact `player` `full` x 2 and a Cover `player` `full` x 4.
-- The smallest sizes: `volume` 2x1 (always one row tall), Compact `player` 4x2, Cover `player` 3x2 or 2x3 (any size that reaches one of them, so not 2x2).
+- The smallest sizes: `volume` 2x1 (always one row tall), Compact `player` 4x2, Cover `player` 3x2 or 2x3 (any size that reaches one of them, so not 2x2; on 2 columns only 2x3 counts, on 1 column 1x3).
 - Two buttons on the same cell, a button that sticks out past `columns`, or a size below the smallest are load errors with the button's line number.
 - A larger button shows a larger icon, and a larger `stat` tile a larger value.
 

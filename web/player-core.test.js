@@ -97,8 +97,16 @@ test('small cover cards: 2x3 keeps the cover on top, a short 3x2 puts it beside 
   assert.equal(need(true, true, 468), 24 + 220);
   const wide = shape(true, true, 468, need(true, true, 468));
   assert.deepEqual(wide, { col: true, roomy: false, top: false, side: 136, body: 284 });
+  // 3x2 on an iPad mini (744 px portrait): 427 wide, still beside the text.
+  assert.equal(need(true, true, 427), 24 + 220);
+  assert.equal(shape(true, true, 427, 244).top, false);
   // A phone-wide card still stacks the cover on top.
   assert.equal(need(true, true, 366), 24 + 205 + 12 + 220);
+  assert.equal(shape(true, true, 366, need(true, true, 366)).narrow, undefined);
+  // 2x3 on a 5-column phone (145 px): play above previous and next, one row more.
+  assert.equal(need(true, true, 145), 24 + 73 + 12 + 220 + 50);
+  const slim = shape(true, true, 145, need(true, true, 145));
+  assert.deepEqual([slim.top, slim.narrow, slim.side], [true, true, 73]);
   // 3x2 on a landscape iPad: wide enough not to stack; cover left, a column for five controls.
   const land = shape(true, false, 684, 2 * 180 + 12);
   assert.equal(land.top, false);

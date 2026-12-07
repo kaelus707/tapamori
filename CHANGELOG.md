@@ -17,7 +17,7 @@ Pre-release: v0.18.0-rc.1.
 
 ### Changed
 
-- The Cover player can be as small as 3x2 or 2x3 (before: 4x4). The editor's Size menu lists both, and the resize handle skips 2x2. On the deck a small Cover puts the cover above the title when the card is tall enough, else beside it, so its rows do not grow tall.
+- The Cover player can be as small as 3x2 or 2x3 (before: 4x4). The editor's Size menu lists both, and the resize handle skips 2x2. On the deck a small Cover puts the cover above the title when the card is tall enough, else beside it, so its rows do not grow tall. On a page of 2 columns the Cover is at least 2x3 (1 column: 1x3). A Cover too narrow for three controls in a row (a 2x3 on a phone) puts play above previous and next and keeps the volume bar without its step buttons.
 
 ## [0.17.0] - 2026-12-06
 
