@@ -9,6 +9,10 @@ pub trait System: Send + Sync {
     fn log_path(&self) -> PathBuf;
     /// Blocking: fetch + update::outcome against env!("CARGO_PKG_VERSION").
     fn check_update(&self) -> crate::update::Outcome;
+    /// Blocking: update::install, then quits as the tray's Quit does so the new process gets the lock.
+    // shortcut: no caller until the tray and POST /api/editor/update/install land (next task).
+    #[allow(dead_code)]
+    fn install_update(&self, release: &update::Release) -> Result<(), String>;
 }
 
 pub struct WinSystem {
@@ -47,6 +51,18 @@ impl System for WinSystem {
             update::fetch(&update::api_url(), update::TIMEOUT),
             env!("CARGO_PKG_VERSION"),
         )
+    }
+
+    fn install_update(&self, release: &update::Release) -> Result<(), String> {
+        update::install(release, &self.exe, &|exe| {
+            std::process::Command::new(exe).arg("--after-update").spawn().map(drop)
+        })?;
+        if !tray::request_quit() {
+            // Without a tray loop there is no pairing to flush; exiting frees the lock and the port.
+            logln!("[update] no tray to quit through; exiting");
+            std::process::exit(0);
+        }
+        Ok(())
     }
 }
 

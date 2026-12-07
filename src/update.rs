@@ -1,11 +1,16 @@
+use sha2::{Digest, Sha256};
 use std::{
     cell::UnsafeCell,
     ffi::c_void,
+    fs,
+    io::{self, Read, Write},
     mem::size_of,
+    path::Path,
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        Mutex,
     },
     time::Duration,
 };
@@ -61,11 +66,18 @@ pub fn parse_version(tag: &str) -> Option<Version> {
     })
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asset {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Release {
     pub version: Version,
     pub name: String,
     pub url: String,
+    pub assets: Vec<Asset>,
 }
 
 pub fn parse_release(body: &[u8]) -> Option<Release> {
@@ -79,7 +91,181 @@ pub fn parse_release(body: &[u8]) -> Option<Release> {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .into(),
+        assets: reply
+            .get("assets")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|asset| {
+                Some(Asset {
+                    name: asset.get("name")?.as_str()?.into(),
+                    url: asset.get("browser_download_url")?.as_str()?.into(),
+                })
+            })
+            .collect(),
     })
+}
+
+const EXE_ASSET: &str = "tapamori.exe";
+const SHA_ASSET: &str = "tapamori.exe.sha256";
+const NEW_FILE: &str = "tapamori.exe.new";
+const OLD_FILE: &str = "tapamori.exe.old";
+const MAX_SHA: usize = 1024;
+const MAX_EXE: usize = 64 * 1024 * 1024;
+const DAMAGED: &str = "The download was damaged. Nothing was changed.";
+const NOT_DOWNLOADED: &str = "Could not download the update.";
+const NOT_REPLACED: &str = "Could not replace tapamori.exe. Nothing was changed.";
+
+/// The EXE and `.sha256` URLs, when the release has both under the download prefix (or loopback in debug).
+pub fn installable(release: &Release) -> Option<(String, String)> {
+    let url = |name| {
+        release
+            .assets
+            .iter()
+            .find(|asset| asset.name == name)
+            .map(|asset| asset.url.clone())
+            .filter(|url| {
+                release_asset(url)
+                    || (cfg!(any(test, debug_assertions))
+                        && url.strip_prefix("http://127.0.0.1:").is_some_and(safe_path))
+            })
+    };
+    Some((url(EXE_ASSET)?, url(SHA_ASSET)?))
+}
+
+/// `<64 hex>  tapamori.exe`, as `sha256sum` writes it.
+pub fn parse_sha_line(line: &str) -> Option<[u8; 32]> {
+    let hex = line.split_whitespace().next()?;
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut hash = [0; 32];
+    for (index, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(hash)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InstallState {
+    Idle,
+    Installing,
+    Failed(String),
+}
+
+static INSTALL: Mutex<InstallState> = Mutex::new(InstallState::Idle);
+
+// shortcut: read only by tests until the app's GET /api/editor/update/state lands (next task).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn install_state() -> InstallState {
+    INSTALL.lock().unwrap().clone()
+}
+
+/// Downloads, verifies and swaps in `release`, then starts it with `spawn`. The caller exits on Ok.
+pub fn install(
+    release: &Release,
+    exe: &Path,
+    spawn: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<(), String> {
+    *INSTALL.lock().unwrap() = InstallState::Installing;
+    let result = download_and_swap(release, exe, spawn);
+    if let Err(error) = &result {
+        *INSTALL.lock().unwrap() = InstallState::Failed(error.clone());
+    }
+    result
+}
+
+fn download_and_swap(
+    release: &Release,
+    exe: &Path,
+    spawn: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<(), String> {
+    let current = parse_version(env!("CARGO_PKG_VERSION")).ok_or("invalid current version")?;
+    if release.version <= current {
+        return Err("Tapamori is already up to date.".into());
+    }
+    let (exe_url, sha_url) =
+        installable(release).ok_or("This release cannot be installed in place.")?;
+    let failed = |error: String| {
+        logln!("[update] {error}");
+        NOT_DOWNLOADED.to_owned()
+    };
+    let mut sha = Vec::new();
+    get(&sha_url, MAX_SHA, &mut sha).map_err(failed)?;
+    let expected = std::str::from_utf8(&sha)
+        .ok()
+        .and_then(parse_sha_line)
+        .ok_or_else(|| failed("unreadable .sha256".into()))?;
+    let new = exe.with_file_name(NEW_FILE);
+    download(&exe_url, &new, MAX_EXE).map_err(failed)?;
+    if !verified(&new, &expected) {
+        let _ = fs::remove_file(&new);
+        return Err(DAMAGED.into());
+    }
+    swap_and_restart(exe, &new, spawn)
+}
+
+/// The file starts with `MZ` and hashes to `expected`.
+fn verified(path: &Path, expected: &[u8; 32]) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0; 2];
+    if file.read_exact(&mut magic).is_err() || &magic != b"MZ" {
+        return false;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(magic);
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return hasher.finalize()[..] == expected[..],
+            Ok(size) => hasher.update(&buffer[..size]),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Renames the running EXE to `.old` and `new` into its place, then starts it; undoes both on failure.
+pub fn swap_and_restart(
+    exe: &Path,
+    new: &Path,
+    spawn: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<(), String> {
+    let old = exe.with_file_name(OLD_FILE);
+    // Windows lets a running EXE be renamed, not deleted; rename replaces a stale `.old`.
+    if let Err(error) = fs::rename(exe, &old) {
+        logln!("[update] could not rename {}: {error}", exe.display());
+        let _ = fs::remove_file(new);
+        return Err(NOT_REPLACED.into());
+    }
+    let undo = |error: String, message: &str| -> Result<(), String> {
+        logln!("[update] {error}");
+        // Replaces the new EXE, if it was already moved in.
+        if let Err(error) = fs::rename(&old, exe) {
+            logln!("[update] could not restore {}: {error}", exe.display());
+        }
+        let _ = fs::remove_file(new);
+        Err(message.into())
+    };
+    if let Err(error) = fs::rename(new, exe) {
+        return undo(format!("could not move the new EXE in: {error}"), NOT_REPLACED);
+    }
+    if let Err(error) = spawn(exe) {
+        return undo(
+            format!("could not start the new EXE: {error}"),
+            "Could not start the new version. Nothing was changed.",
+        );
+    }
+    Ok(())
+}
+
+/// Deletes the EXE an update left behind; true once it is gone.
+pub fn cleanup_old(exe: &Path) -> bool {
+    match fs::remove_file(exe.with_file_name(OLD_FILE)) {
+        Ok(()) => true,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 pub fn download_url(html_url: &str) -> &str {
@@ -176,9 +362,18 @@ pub(crate) fn discord_token_url() -> String {
 fn allowed(url: &str) -> bool {
     url == API_URL
         || url == DISCORD_TOKEN_URL
-        || url.strip_prefix(DOWNLOAD_PREFIX).is_some_and(|rest| {
-            !rest.contains("..") && !rest.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-        })
+        || release_asset(url)
+}
+
+fn release_asset(url: &str) -> bool {
+    url.strip_prefix(DOWNLOAD_PREFIX).is_some_and(safe_path)
+}
+
+/// No `..`, no percent-encoding (which could hide `%2e%2e`), no whitespace or control characters.
+fn safe_path(rest: &str) -> bool {
+    !rest.contains("..")
+        && !rest.contains('%')
+        && !rest.chars().any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
 static CHECKING: AtomicBool = AtomicBool::new(false);
@@ -348,6 +543,41 @@ pub fn request(
     max: usize,
     timeout: Duration,
 ) -> Result<(u16, Vec<u8>), String> {
+    let mut reply = Vec::new();
+    let status = send(method, url, headers, body, max, timeout, false, &mut reply)?;
+    Ok((status, reply))
+}
+
+/// Streams a release asset to a new owner-only `dest`, which is removed again on any failure.
+pub fn download(url: &str, dest: &Path, max: usize) -> Result<(), String> {
+    let result = crate::acl::create(dest)
+        .map_err(|error| format!("could not create {}: {error}", dest.display()))
+        .and_then(|mut file| get(url, max, &mut file));
+    if result.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    result
+}
+
+/// A GET that wants 200 and follows up to 5 redirects, https to https only.
+fn get(url: &str, max: usize, sink: &mut dyn Write) -> Result<(), String> {
+    match send("GET", url, &[], None, max, TIMEOUT, true, sink)? {
+        200 => Ok(()),
+        status => Err(format!("HTTP {status}")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    max: usize,
+    timeout: Duration,
+    follow: bool,
+    sink: &mut dyn Write,
+) -> Result<u16, String> {
     if url.is_empty() || url.contains('\0') || method.contains('\0') {
         return Err("invalid update URL".into());
     }
@@ -448,12 +678,26 @@ pub fn request(
             Some(&(WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION).to_ne_bytes()),
         )
         .map_err(winhttp_error)?;
+        // Loopback (debug and tests) never follows: a plain-http start could otherwise hop to any http host.
+        let policy = if follow && !loopback {
+            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+        } else {
+            WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+        };
         WinHttpSetOption(
             Some(request.0),
             WINHTTP_OPTION_REDIRECT_POLICY,
-            Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
+            Some(&policy.to_ne_bytes()),
         )
         .map_err(winhttp_error)?;
+        if policy != WINHTTP_OPTION_REDIRECT_POLICY_NEVER {
+            WinHttpSetOption(
+                Some(request.0),
+                WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
+                Some(&5u32.to_ne_bytes()),
+            )
+            .map_err(winhttp_error)?;
+        }
         let (completed, context) = request_notifications(&request, body)?;
         let optional = (body_len > 0).then(|| (*context).body.as_ptr().cast());
         let header_text = (!header_text.is_empty()).then_some(&header_text[..]);
@@ -477,22 +721,24 @@ pub fn request(
         .map_err(winhttp_error)?;
         let status = u16::try_from(status).map_err(|_| "invalid HTTP status".to_owned())?;
 
-        let mut body = Vec::new();
+        let mut written = 0;
         let buffer = (*context).buffer.get();
         loop {
             // Read one byte past the limit to distinguish EOF at the limit from an oversized reply.
-            let limit = (max - body.len() + 1).min(READ_CHUNK);
+            let limit = (max - written + 1).min(READ_CHUNK);
             WinHttpReadData(request.0, buffer.cast(), limit as u32, null_mut())
                 .map_err(winhttp_error)?;
             let size = wait_for_completion(&completed, phase_timeout)?;
             if size == 0 {
-                return Ok((status, body));
+                return Ok(status);
             }
-            if body.len() + size > max {
+            if written + size > max {
                 return Err(format!("reply larger than {} KiB", max.div_ceil(1024)));
             }
             // The read callback has completed, so the buffer can be read until the next call.
-            body.extend_from_slice(&(&*buffer)[..size]);
+            sink.write_all(&(&*buffer)[..size])
+                .map_err(|error| format!("could not save the reply: {error}"))?;
+            written += size;
         }
     }
 }
@@ -500,9 +746,13 @@ pub fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::{
+        fs,
         io::{BufRead, BufReader, Write},
         net::{TcpListener, TcpStream},
+        os::windows::fs::OpenOptionsExt,
+        path::Path,
         sync::mpsc,
         thread::{self, JoinHandle},
         time::Instant,
@@ -561,6 +811,7 @@ mod tests {
                 version: parse_version("0.9.0").unwrap(),
                 name: "0.9.0".into(),
                 url: RELEASE_URL.into(),
+                assets: vec![],
             })
         );
         for body in [
@@ -841,6 +1092,7 @@ mod tests {
             "https://example.com",
             "https://discord.com/api/oauth2/token/x",
             "https://github.com/kaelus707/tapamori/releases/download/../../x",
+            "https://github.com/kaelus707/tapamori/releases/download/%2e%2e/%2e%2e/x",
             "https://github.com/kaelus707/tapamori/releases/download/v1/a b",
             "https://github.com/kaelus707/tapamori/releases/tag/v1",
         ] {
@@ -854,6 +1106,301 @@ mod tests {
         let address = listener.local_addr().unwrap();
         drop(listener);
         assert!(fetch(&format!("http://{address}/"), TIMEOUT).is_err());
+    }
+
+    fn temp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("tapamori-update-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    /// Serves `files` by path on loopback, one request per connection, until the test binary ends.
+    fn file_server(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        let listener = loopback_listener();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                let _ = match files.iter().find(|(name, _)| *name == path) {
+                    Some((_, body)) => write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .and_then(|()| stream.write_all(body)),
+                    None => stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    ),
+                };
+            }
+        });
+        base
+    }
+
+    fn sha_line(bytes: &[u8]) -> Vec<u8> {
+        let hex: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        format!("{hex}  tapamori.exe\n").into_bytes()
+    }
+
+    fn release_at(base: &str) -> Release {
+        Release {
+            version: parse_version("99.0.0").unwrap(),
+            name: "99.0.0".into(),
+            url: String::new(),
+            assets: vec![
+                Asset { name: "tapamori.exe".into(), url: format!("{base}/tapamori.exe") },
+                Asset { name: "tapamori.exe.sha256".into(), url: format!("{base}/tapamori.exe.sha256") },
+            ],
+        }
+    }
+
+    // Installs share the process-wide install state.
+    static INSTALL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn no_spawn(_: &Path) -> std::io::Result<()> {
+        panic!("spawned")
+    }
+
+    fn assert_untouched(dir: &Path, exe: &Path) {
+        assert_eq!(fs::read(exe).unwrap(), b"MZold");
+        assert!(!dir.join("tapamori.exe.new").exists());
+        assert!(!dir.join("tapamori.exe.old").exists());
+    }
+
+    #[test]
+    fn parse_release_reads_assets() {
+        let body = br#"{"tag_name":"v0.22.0","assets":[
+            {"name":"tapamori.exe","browser_download_url":"https://github.com/kaelus707/tapamori/releases/download/v0.22.0/tapamori.exe"},
+            {"name":"no-url"},
+            {"name":"tapamori.exe.sha256","browser_download_url":"https://github.com/kaelus707/tapamori/releases/download/v0.22.0/tapamori.exe.sha256"}
+        ]}"#;
+        let release = parse_release(body).unwrap();
+        assert_eq!(
+            release.assets,
+            vec![
+                Asset {
+                    name: "tapamori.exe".into(),
+                    url: format!("{DOWNLOAD_PREFIX}v0.22.0/tapamori.exe")
+                },
+                Asset {
+                    name: "tapamori.exe.sha256".into(),
+                    url: format!("{DOWNLOAD_PREFIX}v0.22.0/tapamori.exe.sha256")
+                },
+            ]
+        );
+        assert_eq!(parse_release(br#"{"tag_name":"v1.0.0","assets":7}"#).unwrap().assets, vec![]);
+    }
+
+    #[test]
+    fn installable_needs_both_assets_and_allowed_prefix() {
+        let github = format!("{DOWNLOAD_PREFIX}v0.22.0");
+        assert_eq!(
+            installable(&release_at(&github)),
+            Some((format!("{github}/tapamori.exe"), format!("{github}/tapamori.exe.sha256")))
+        );
+        assert!(installable(&release_at("http://127.0.0.1:1")).is_some(), "loopback in test builds");
+        let mut missing = release_at(&github);
+        missing.assets.pop();
+        assert_eq!(installable(&missing), None);
+        for base in [
+            "https://example.com",
+            "http://github.com/kaelus707/tapamori/releases/download/v1",
+            "https://github.com/kaelus707/other/releases/download/v1",
+            "https://github.com/kaelus707/tapamori/releases/download/..",
+            "https://github.com/kaelus707/tapamori/releases/download/%2e%2e/%2E%2E",
+            "https://github.com/kaelus707/tapamori/releases/download/v1 x",
+            "http://127.0.0.2:1",
+        ] {
+            assert_eq!(installable(&release_at(base)), None, "{base}");
+        }
+    }
+
+    #[test]
+    fn parse_sha_line_accepts_hash_two_spaces_name() {
+        let hex = "0123456789abcdef".repeat(4);
+        let expected: [u8; 32] = std::array::from_fn(|i| [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef][i % 8]);
+        assert_eq!(parse_sha_line(&format!("{hex}  tapamori.exe\n")), Some(expected));
+        assert_eq!(parse_sha_line(&format!("{}  tapamori.exe\r\n", hex.to_uppercase())), Some(expected));
+        for line in [
+            String::new(),
+            "abc  tapamori.exe".into(),
+            format!("{}  tapamori.exe", &hex[..62]),
+            format!("{}g  tapamori.exe", &hex[..63]),
+            format!("+{}  tapamori.exe", &hex[..63]),
+            format!("{hex}0  tapamori.exe"),
+        ] {
+            assert_eq!(parse_sha_line(&line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn download_caps_size_and_writes_file() {
+        let dir = temp_dir();
+        let base = file_server(vec![("/a", b"0123456789".to_vec())]);
+        let dest = dir.join("a");
+        assert_eq!(download(&format!("{base}/a"), &dest, 10), Ok(()));
+        assert_eq!(fs::read(&dest).unwrap(), b"0123456789");
+        crate::acl::assert_private(&dest);
+
+        let small = dir.join("small");
+        assert!(download(&format!("{base}/a"), &small, 9).is_err());
+        assert!(!small.exists(), "a capped download leaves no file");
+        let missing = dir.join("missing");
+        assert_eq!(download(&format!("{base}/nope"), &missing, 10), Err("HTTP 404".into()));
+        assert!(!missing.exists());
+        assert_eq!(
+            download("https://example.com/x", &dir.join("x"), 10),
+            Err("update URL is not allowed".into())
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hash_mismatch_deletes_new_and_changes_nothing() {
+        let _guard = INSTALL_TEST_LOCK.lock().unwrap();
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        fs::write(&exe, b"MZold").unwrap();
+        let base = file_server(vec![
+            ("/tapamori.exe", b"MZnew".to_vec()),
+            ("/tapamori.exe.sha256", sha_line(b"MZother")),
+        ]);
+        assert_eq!(
+            install(&release_at(&base), &exe, &no_spawn),
+            Err("The download was damaged. Nothing was changed.".into())
+        );
+        assert_untouched(&dir, &exe);
+        assert_eq!(
+            install_state(),
+            InstallState::Failed("The download was damaged. Nothing was changed.".into())
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn not_mz_is_rejected() {
+        let _guard = INSTALL_TEST_LOCK.lock().unwrap();
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        fs::write(&exe, b"MZold").unwrap();
+        let base = file_server(vec![
+            ("/tapamori.exe", b"XXnew".to_vec()),
+            ("/tapamori.exe.sha256", sha_line(b"XXnew")),
+        ]);
+        assert_eq!(
+            install(&release_at(&base), &exe, &no_spawn),
+            Err("The download was damaged. Nothing was changed.".into())
+        );
+        assert_untouched(&dir, &exe);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_refuses_same_or_older_and_failed_downloads() {
+        let _guard = INSTALL_TEST_LOCK.lock().unwrap();
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        fs::write(&exe, b"MZold").unwrap();
+        let base = file_server(vec![("/tapamori.exe", b"MZnew".to_vec())]);
+        let mut release = release_at(&base);
+        release.version = parse_version(env!("CARGO_PKG_VERSION")).unwrap();
+        assert_eq!(install(&release, &exe, &no_spawn), Err("Tapamori is already up to date.".into()));
+        // No .sha256 on the server.
+        assert_eq!(
+            install(&release_at(&base), &exe, &no_spawn),
+            Err("Could not download the update.".into())
+        );
+        assert_untouched(&dir, &exe);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_downloads_verifies_and_restarts() {
+        let _guard = INSTALL_TEST_LOCK.lock().unwrap();
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        fs::write(&exe, b"MZold").unwrap();
+        let base = file_server(vec![
+            ("/tapamori.exe", b"MZnew".to_vec()),
+            ("/tapamori.exe.sha256", sha_line(b"MZnew")),
+        ]);
+        let spawned = std::cell::RefCell::new(Vec::new());
+        let spawn = |path: &Path| {
+            spawned.borrow_mut().push(path.to_owned());
+            Ok(())
+        };
+        assert_eq!(install(&release_at(&base), &exe, &spawn), Ok(()));
+        assert_eq!(fs::read(&exe).unwrap(), b"MZnew");
+        assert_eq!(fs::read(dir.join("tapamori.exe.old")).unwrap(), b"MZold");
+        assert!(!dir.join("tapamori.exe.new").exists());
+        assert_eq!(*spawned.borrow(), vec![exe.clone()]);
+        assert_eq!(install_state(), InstallState::Installing);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn swap_renames_and_spawns_new() {
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        let new = dir.join("tapamori.exe.new");
+        fs::write(&exe, b"MZold").unwrap();
+        fs::write(&new, b"MZnew").unwrap();
+        fs::write(dir.join("tapamori.exe.old"), b"stale").unwrap();
+        let spawned = std::cell::RefCell::new(Vec::new());
+        let spawn = |path: &Path| {
+            spawned.borrow_mut().push(path.to_owned());
+            Ok(())
+        };
+        assert_eq!(swap_and_restart(&exe, &new, &spawn), Ok(()));
+        assert_eq!(fs::read(&exe).unwrap(), b"MZnew");
+        assert_eq!(fs::read(dir.join("tapamori.exe.old")).unwrap(), b"MZold");
+        assert!(!new.exists());
+        assert_eq!(*spawned.borrow(), vec![exe.clone()]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn swap_rolls_back_when_spawn_fails() {
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        let new = dir.join("tapamori.exe.new");
+        fs::write(&exe, b"MZold").unwrap();
+        fs::write(&new, b"MZnew").unwrap();
+        let spawn = |_: &Path| Err(std::io::Error::other("no"));
+        assert_eq!(
+            swap_and_restart(&exe, &new, &spawn),
+            Err("Could not start the new version. Nothing was changed.".into())
+        );
+        assert_untouched(&dir, &exe);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cleanup_old_removes_old_file() {
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        let old = dir.join("tapamori.exe.old");
+        fs::write(&old, b"MZold").unwrap();
+        assert!(cleanup_old(&exe));
+        assert!(!old.exists());
+        assert!(cleanup_old(&exe), "nothing to delete counts as done");
+        fs::write(&old, b"MZold").unwrap();
+        // Without delete sharing the file cannot go, as while the old process still runs.
+        let locked = fs::OpenOptions::new().read(true).share_mode(1).open(&old).unwrap();
+        assert!(!cleanup_old(&exe));
+        drop(locked);
+        assert!(cleanup_old(&exe));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

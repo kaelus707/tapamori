@@ -3,6 +3,8 @@
 use std::{
     cell::{Cell, RefCell},
     mem::size_of,
+    ptr::null_mut,
+    sync::atomic::{AtomicPtr, Ordering},
 };
 use windows::{
     core::{w, Error, PCWSTR},
@@ -43,6 +45,16 @@ const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_EVENT: u32 = WM_APP + 2;
 const ICON_RETRY_TIMER: usize = 1;
 const ICON_RETRY_INTERVAL_MS: u32 = 2_000;
+
+/// The running tray window, for `request_quit` from other threads.
+static WINDOW: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
+
+/// Quits through the tray's own Quit path (icon removed, pairing flushed); false when no tray runs.
+pub fn request_quit() -> bool {
+    let hwnd = WINDOW.load(Ordering::Acquire);
+    !hwnd.is_null()
+        && unsafe { PostMessageW(Some(HWND(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
@@ -173,6 +185,7 @@ pub fn run(
         }
     }
     state.try_add_icon(false);
+    WINDOW.store(hwnd.0, Ordering::Release);
     state.message_loop()
 }
 
@@ -315,6 +328,7 @@ impl TrayState<'_> {
 
 impl Drop for TrayState<'_> {
     fn drop(&mut self) {
+        WINDOW.store(null_mut(), Ordering::Release);
         unsafe { SetWindowLongPtrW(self.icon.hWnd, GWLP_USERDATA, 0) };
         self.remove_icon();
         let _ = unsafe { DestroyWindow(self.icon.hWnd) };

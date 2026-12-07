@@ -2021,6 +2021,10 @@ mod tests {
                 .pop_front()
                 .expect("scripted update result")
         }
+
+        fn install_update(&self, _release: &update::Release) -> Result<(), String> {
+            unimplemented!("no route installs yet")
+        }
     }
 
     struct RecordingMedia {
