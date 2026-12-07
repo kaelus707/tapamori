@@ -2,9 +2,13 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-Only 0.1.0 is a final release. 0.2.0 to 0.20.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
+Only 0.1.0 is a final release. 0.2.0 to 0.20.0 are tagged as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
 
 ## [Unreleased]
+
+### Changed
+
+- Releases are published as the latest release instead of a pre-release. Check for updates now tells release candidates of the same version apart (`-rc.2` is newer than `-rc.1`).
 
 ### Planned after 1.0
 

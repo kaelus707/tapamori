@@ -25,17 +25,18 @@ pub struct Version {
     major: u64,
     minor: u64,
     patch: u64,
-    // shortcut: prerelease identifiers compare equal because /releases/latest excludes prereleases.
     stable: bool,
+    // shortcut: only the last prerelease identifier counts, as a number (rc.1 < rc.2), enough for -rc.N tags.
+    pre: u64,
 }
 
 pub fn parse_version(tag: &str) -> Option<Version> {
     let tag = tag.strip_prefix('v').unwrap_or(tag);
     let tag = tag.split_once('+').map_or(tag, |(version, _)| version);
-    let (core, stable) = match tag.split_once('-') {
+    let (core, stable, pre) = match tag.split_once('-') {
         Some((_, "")) => return None,
-        Some((core, _)) => (core, false),
-        None => (tag, true),
+        Some((core, pre)) => (core, false, pre.rsplit('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)),
+        None => (tag, true, 0),
     };
 
     let mut parts = core.split('.').map(|part| {
@@ -56,6 +57,7 @@ pub fn parse_version(tag: &str) -> Option<Version> {
         minor,
         patch,
         stable,
+        pre,
     })
 }
 
@@ -457,6 +459,8 @@ mod tests {
         for (newer, older) in [
             ("0.10.0", "0.9.0"),
             ("0.8.0", "0.8.0-rc.1"),
+            ("0.8.0-rc.2", "0.8.0-rc.1"),
+            ("0.9.0-rc.1", "0.8.0"),
             ("1.0.0", "0.99.99"),
             ("0.8.1", "0.8.0"),
         ] {
@@ -465,7 +469,7 @@ mod tests {
         let version = parse_version("0.8.0").unwrap();
         assert_eq!(parse_version("v0.8.0"), Some(version));
         assert_eq!(parse_version("0.8.0+build.5"), Some(version));
-        assert_eq!(parse_version("0.8.0-rc.1"), parse_version("0.8.0-beta.2"));
+        assert_eq!(parse_version("0.8.0-rc.2"), parse_version("0.8.0-beta.2"), "only the trailing number counts");
         for invalid in [
             "",
             "v",
