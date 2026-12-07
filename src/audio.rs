@@ -1144,8 +1144,9 @@ fn session_playback(session: WindowsResult<MediaSession>) -> WindowsResult<Optio
             let status = session.GetPlaybackInfo()?.PlaybackStatus()?;
             Ok(Some(status == PlaybackStatus::Playing))
         }
-        // windows-core maps a successful call with a null session to an empty error.
-        Err(error) if error == Error::empty() => Ok(None),
+        // windows-core maps a successful call with a null session to an empty error: nothing plays, so Play/Pause reads
+        // Play. None stays for a failed read.
+        Err(error) if error == Error::empty() => Ok(Some(false)),
         Err(error) => Err(error),
     }
 }
@@ -1807,7 +1808,7 @@ mod tests {
 
     #[test]
     fn no_media_session_is_distinct_from_a_query_failure() {
-        assert_eq!(session_playback(Err(Error::empty())), Ok(None));
+        assert_eq!(session_playback(Err(Error::empty())), Ok(Some(false)), "no session: nothing plays");
         let error = Error::from_hresult(E_FAIL);
         assert_eq!(session_playback(Err(error.clone())), Err(error));
     }

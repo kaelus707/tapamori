@@ -291,8 +291,14 @@ function paintKey(el) {
   if (k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'play_pause' || k === 'now_playing') {
     // A now_playing key with a session follows that session; play_pause follows Windows' current one, as its key does.
     var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'mic_mute' ? s.mic_muted : k === 'now_playing' && s.media ? s.media.playing : s.playing;
-    el.classList.toggle('is-on', on === true);
-    if (on == null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
+    var fill = k === 'mute' || k === 'discord_sound' || k === 'mic_mute';
+    // A mute key is red while muted and green while the sound or microphone is on; unknown stays neutral.
+    el.classList.toggle('is-on', on === true && !fill);
+    el.classList.toggle('st-muted', fill && on === true);
+    el.classList.toggle('st-live', fill && on === false);
+    // Play/Pause names what a press does instead, so it is not also a pressed toggle.
+    if (on == null || k === 'play_pause') el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
+    if (k === 'play_pause') paintPlayPause(el, on); // null also when Windows could not read it, so it stays neutral
     if (k === 'now_playing') paintMedia(el, s);
   } else if (k === 'stat') {
     paintTile(el, s.stats);
@@ -323,6 +329,16 @@ function paintVolume(sl) {
   // OPTIMISTIC_MS passed (until then the sent value is the best known one, also as the arrow-key baseline).
   if (sl.value !== null && !busy(sl) && (sl.release || !liveState)) sl.value = null;
   paintSlider(sl);
+}
+
+// Pause while playing, Play otherwise; with no state the button's own label and symbol.
+function paintPlayPause(el, playing) {
+  el.lbl.textContent = playing == null ? el.label : playing ? 'Pause' : 'Play';
+  if (!el.sym) return;
+  setSym(el.sym, playing == null ? el.baseSym : playing ? 'pause' : 'play');
+  // A key with its own text icon shows it while the state is unknown and the symbol once it is known.
+  var own = el.ownIc, show = playing == null ? own : el.sym, hide = show === own ? el.sym : own;
+  if (own && hide.parentNode === el.face) el.face.replaceChild(show, hide);
 }
 
 // With a title or artist the key shows them instead of its face; otherwise its normal face and "Nothing playing".
@@ -632,12 +648,16 @@ function ownInk(el, color) {
 function face(el, b) {
   var f = faceOf(el, b);
   var ic = null;
-  if (b.symbol) {
-    ic = f.appendChild(sym(b.symbol, 'icon sym'));
+  // Play/Pause swaps its symbol with the state (paintPlayPause), so it always has one; an image that loads replaces it.
+  var pp = b.kind === 'play_pause', name = b.symbol || (pp && !b.icon ? 'play' : '');
+  if (name) {
+    ic = f.appendChild(sym(name, 'icon sym'));
+    if (pp) { el.sym = ic; el.baseSym = name; }
   } else if (b.icon) {
     // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
     ic = span(f, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon);
     ic.setAttribute('aria-hidden', 'true');
+    if (pp) { el.sym = sym('play', 'icon sym'); el.baseSym = 'play'; el.ownIc = ic; }
   }
   if (b.image) {
     el.imagePath = b.image;
@@ -646,10 +666,10 @@ function face(el, b) {
       var im = imgEl(cached.src);
       if (ic) f.replaceChild(im, ic); else f.appendChild(im);
     } else {
-      attachImage(el, b.image, ic);
+      attachImage(el, b.image);
     }
   }
-  span(f, 'label', b.label);
+  el.lbl = span(f, 'label', b.label);
 }
 
 // An Iconoir symbol from the sprite; its strokes take the text color.
@@ -664,11 +684,12 @@ function sym(name, cls) {
 }
 
 // The symbol or icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
-function attachImage(el, path, ic) {
+function attachImage(el, path) {
   loadImage(path).then(function (src) {
     if (!src || !el.isConnected || el.face.querySelector(':scope > .icon-img')) return;
-    var im = imgEl(src), f = el.face;
-    if (ic && ic.parentNode === f) f.replaceChild(im, ic); else f.insertBefore(im, f.firstChild);
+    // The fallback shown now: Play/Pause may have swapped its icon for its symbol since the key was built.
+    var im = imgEl(src), f = el.face, ic = f.querySelector(':scope > .icon');
+    if (ic) f.replaceChild(im, ic); else f.insertBefore(im, f.firstChild);
   });
 }
 
@@ -677,7 +698,7 @@ function retryImages() {
   Array.prototype.forEach.call(grid.children, function (el) {
     var path = el.imagePath;
     // Every key still without its image: two keys may share a path, and the first retry already makes the entry.
-    if (path && !el.face.querySelector(':scope > .icon-img')) attachImage(el, path, el.face.querySelector(':scope > .icon'));
+    if (path && !el.face.querySelector(':scope > .icon-img')) attachImage(el, path);
   });
 }
 

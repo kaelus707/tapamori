@@ -1279,5 +1279,27 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   .toast { transform: translate(-50%, 0); }
 }
 
+/* Mute keys (mute, mic_mute, discord_sound): red while muted, green while the sound or microphone is on, in every
+   design. White ink reads 4.5:1 on both; the muted one also shows its dot, so the state is not color alone. Last in the
+   file and with doubled :root and .key, so it outranks the designs' face and hover rules (iPad light's hover too); a flash
+   of ok or error still wins. */
+:root { --st-muted: #c62828; --st-live: #2e7d32; }
+:root:root .key.key.st-muted:not(.is-ok):not(.is-err) > .face { background: var(--st-muted); color: #fff; }
+:root:root .key.key.st-live:not(.is-ok):not(.is-err) > .face { background: var(--st-live); color: #fff; }
+/* Pressed: a white inner ring, a cue that stays with Reduce Motion, where the press does not scale. */
+:root:root .key.key.st-muted.is-down > .face, :root:root .key.key.st-live.is-down > .face { box-shadow: inset 0 0 0 3px #fff; } /* 5:1 on both fills */
+:root .key.key.st-muted:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img),
+:root .key.key.st-live:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img),
+:root .key.key.st-muted:not(.is-ok):not(.is-err) .label,
+:root .key.key.st-live:not(.is-ok):not(.is-err) .label { color: #fff; }
+.key.st-muted:not(.is-ok):not(.is-err) > .face::after, .key.st-live:not(.is-ok):not(.is-err) > .face::after { opacity: 0; }
+.key.st-muted:not(.is-ok):not(.is-err) > .face::before, .key.st-live:not(.is-ok):not(.is-err) > .face::before { opacity: 0; }
+.key.st-muted .dot { opacity: 1; background: #fff; }
+/* No press brightening on the fills, so white ink keeps 4.5:1 while held; the press still scales. */
+.key.st-muted, .key.st-live { --press-filter: none; }
+/* iPad's glyph square would clash with the fill: it turns a dark tint, which keeps white text above 4.5:1. */
+:root[data-theme="ipad"] .key.st-muted:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img),
+:root[data-theme="ipad"] .key.st-live:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img) { background: rgba(0, 0, 0, .24); }
+
 /* Not display:none or visibility:hidden: iOS pauses hidden videos. */
 .keepawake { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
