@@ -955,7 +955,8 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --err-text: #d70015;
   --offline: #b25000;
 }
-:root[data-mode="light"][data-theme="default"] .key.own-dim-light > .icon:not(.icon-img) { color: var(--text); }
+:root[data-mode="light"][data-theme="default"] .key > .icon:not(.icon-img),
+:root[data-mode="light"][data-theme="default"] .key.own-dim > .icon:not(.icon-img) { color: var(--own-light, var(--own, var(--text))); }
 
 :root[data-mode="light"] .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
 
@@ -1054,7 +1055,8 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --err-text: #d70015;
   --offline: #b25000;
 }
-:root:not([data-mode="dark"])[data-theme="default"] .key.own-dim-light > .icon:not(.icon-img) { color: var(--text); }
+:root:not([data-mode="dark"])[data-theme="default"] .key > .icon:not(.icon-img),
+:root:not([data-mode="dark"])[data-theme="default"] .key.own-dim > .icon:not(.icon-img) { color: var(--own-light, var(--own, var(--text))); }
 
 :root:not([data-mode="dark"]) .ghost { box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
 

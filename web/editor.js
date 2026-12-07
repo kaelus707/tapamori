@@ -1067,8 +1067,8 @@ function renderGrid() {
     const tile = k.action === "stat";
     if (tile || player) {
       // a tile's reading (as in makeTile) or the player's face takes the icon's place
-    } else if (k.symbol) {
-      icon = symEl(k.symbol, "icon sym");
+    } else if (k.symbol || k.action === "play_pause") {
+      icon = symEl(k.symbol || "play", "icon sym"); // the deck always gives Play/Pause a symbol
       el.append(icon);
     }
     const label = document.createElement("span");
@@ -1355,9 +1355,9 @@ function ownInk(el, color) {
   var onWhite = function (bg) { return ratio(WHITE, bg); };
   var onDark = function (bg) { return ratio(lay([0, 0, 0], 0.85, bg), bg); };
   var slider = el.classList.contains('slider'), dark = onDark(c) > onWhite(c);
+  var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
   if (!slider && Math.max(onDark(c), onWhite(c)) < 4.5) {
     // A mid tone (#777, #7a7a7a): darken it for white or lighten it for dark, whichever moves it less.
-    var down = function (k) { return c.map(function (v) { return Math.floor(v * (1 - k)); }); };
     var up = function (k) { return c.map(function (v) { return Math.ceil(v + (255 - v) * k); }); };
     var d = 0, u = 0;
     while (onWhite(down(d / 50)) < 4.5) d++;
@@ -1367,6 +1367,10 @@ function ownInk(el, color) {
   }
   if (slider ? Math.min(ratio(c, KEY), ratio(c, DOWN)) < 3 : ratio(c, KEY) < 4.5) el.classList.add('own-dim');
   if (ratio(c, [204, 219, 233]) < 4.5) el.classList.add('own-dim-light');
+  // Light default: a color too pale for the white key darkens, keeping its hue, until the icon reads 3:1 pressed (#e5e5ea).
+  var n = 0;
+  while (ratio(down(n / 50), [229, 229, 234]) < 3) n++;
+  if (n) el.style.setProperty('--own-light', 'rgb(' + down(n / 50).join(',') + ')');
   el.classList.add(dark ? 'ink-dark' : 'ink-light');
 }
 
