@@ -17,6 +17,7 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 - OBS `obs_source`: show or hide a source in a scene (`target` is the source, `scene` the scene), lit while it is shown. A source inside a group is not found.
 - OBS `obs_filter`: turn a filter of a source or scene on or off (`target` and `filter`), lit while it is on.
+- OBS `obs_volume`: a volume slider for one audio source (`target`), on OBS's own log fader so it matches the mixer, with the dB value above the knob. It takes the size rules of `volume`, is not a macro step and takes no `repeat`.
 - While OBS is connected, the editor lists the sources of the chosen scene, every source and scene, and the filters of the chosen source.
 
 ## [0.21.0] - 2026-12-07

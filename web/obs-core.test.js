@@ -1,0 +1,23 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { defToDb, dbToDef, label } = require('./obs-core.js');
+
+test("the fader follows OBS's log curve", () => {
+  assert.equal(dbToDef(0), 1);
+  assert.equal(dbToDef(3), 1);
+  assert.equal(dbToDef(-96), 0);
+  assert.equal(dbToDef(-Infinity), 0);
+  assert.equal(defToDb(1), 0);
+  assert.equal(defToDb(0), -Infinity);
+  // -(102) * 17^(-0.5) + 6
+  assert.ok(Math.abs(defToDb(0.5) - -18.739) < 0.01, String(defToDb(0.5)));
+  assert.ok(Math.abs(dbToDef(defToDb(0.3)) - 0.3) < 1e-9);
+});
+
+test('label reads like OBS', () => {
+  assert.equal(label(-8.43), '-8.4 dB');
+  assert.equal(label(0), '0.0 dB');
+  assert.equal(label(-Infinity), '-inf dB');
+  assert.equal(label(-100), '-inf dB');
+  assert.equal(label(-99.9), '-99.9 dB');
+});

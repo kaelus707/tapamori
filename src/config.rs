@@ -82,6 +82,11 @@ pub enum Action {
     ObsMute {
         input: String,
     },
+    /// Slider for one audio input; `level` (0 to 100 on OBS's fader) is filled in by the server from the press, never from the TOML.
+    ObsVolume {
+        input: String,
+        level: Option<u8>,
+    },
     /// Shows or hides `source` in `scene`.
     ObsSource {
         scene: String,
@@ -139,6 +144,7 @@ impl Action {
             Self::ObsRecord => "obs_record",
             Self::ObsStream => "obs_stream",
             Self::ObsMute { .. } => "obs_mute",
+            Self::ObsVolume { .. } => "obs_volume",
             Self::ObsSource { .. } => "obs_source",
             Self::ObsFilter { .. } => "obs_filter",
             Self::ObsReplay => "obs_replay",
@@ -330,6 +336,14 @@ impl Deck {
     pub fn obs_inputs(&self) -> Vec<String> {
         self.names(|action| match action {
             Action::ObsMute { input } => Some(input),
+            _ => None,
+        })
+    }
+
+    /// The `input` of every `obs_volume` button, sorted and without duplicates.
+    pub fn obs_volumes(&self) -> Vec<String> {
+        self.names(|action| match action {
+            Action::ObsVolume { input, .. } => Some(input),
             _ => None,
         })
     }
@@ -1016,7 +1030,7 @@ fn parse_action(
                 .ok_or_else(|| err(span.clone(), format!("unknown page `{target}`")))?;
             Action::Page { page }
         }
-        name @ ("obs_scene" | "obs_mute" | "obs_source" | "obs_filter" | "obs_record" | "obs_stream" | "obs_replay"
+        name @ ("obs_scene" | "obs_mute" | "obs_volume" | "obs_source" | "obs_filter" | "obs_record" | "obs_stream" | "obs_replay"
         | "obs_replay_save" | "obs_virtualcam" | "obs_studio" | "obs_transition"
         | "obs_record_pause" | "obs_screenshot") => {
             if !ctx.obs {
@@ -1038,6 +1052,7 @@ fn parse_action(
             match name {
                 "obs_scene" => Action::ObsScene { scene: target()? },
                 "obs_mute" => Action::ObsMute { input: target()? },
+                "obs_volume" => Action::ObsVolume { input: target()?, level: None },
                 "obs_source" => Action::ObsSource {
                     scene: named("scene", &b.scene)?,
                     source: target()?,
@@ -1164,7 +1179,7 @@ fn parse_step(
             let name = act.get_ref();
             if matches!(
                 name.as_str(),
-                "multi" | "page" | "volume" | "now_playing" | "stat" | "player"
+                "multi" | "page" | "volume" | "obs_volume" | "now_playing" | "stat" | "player"
             ) {
                 return Err(err(format!("`{name}` cannot be a step")));
             }
@@ -2772,6 +2787,27 @@ action = \"adguard_protection\"
         assert_eq!(parse(&toml).unwrap().pages, deck.pages);
         assert_eq!(deck.obs_items(), [("Game".to_owned(), "Cam".to_owned())]);
         assert_eq!(deck.obs_filters(), [("Cam".to_owned(), "Blur".to_owned())]);
+    }
+
+    #[test]
+    fn obs_volume_is_not_a_step_and_has_volume_size_rules() {
+        let slider = |fields: &str| one_button(&format!("action='obs_volume'\ntarget='Mic/Aux'\n{fields}"));
+        let d = slider("").unwrap();
+        let action = Action::ObsVolume { input: "Mic/Aux".into(), level: None };
+        assert_eq!(d.button(0).unwrap().action, action);
+        assert_eq!(action.obs_kind(), Some("obs_volume"));
+        assert_eq!(d.obs_volumes(), ["Mic/Aux"]);
+        let page = &d.pages[0];
+        assert_eq!((page.cells[0].w, page.cells[0].h), (page.columns, 1));
+        assert!(slider("size='1x1'\n").unwrap_err().contains("below the minimum of 2x1"));
+        assert!(slider("size='fullx2'\n").unwrap_err().contains("volume `size` height must be 1 row"));
+        assert!(slider("size='2x1'\n").is_ok());
+        assert!(slider("repeat=true\n").unwrap_err().ends_with("`obs_volume` does not take `repeat`"));
+        assert!(one_button("action='obs_volume'\n").unwrap_err().contains("`obs_volume` needs `target`"));
+        let e = steps_deck("{action='obs_volume', target='Mic'}").unwrap_err();
+        assert!(e.ends_with("step 1: `obs_volume` cannot be a step"), "{e}");
+        let edit = parse_edit(&format!("{SECTIONS}[[button]]\nlabel='x'\naction='obs_volume'\ntarget='Mic/Aux'\n")).unwrap();
+        assert_eq!(parse(&to_toml(&edit).unwrap()).unwrap().pages, d.pages);
     }
 
     #[test]

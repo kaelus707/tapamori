@@ -129,7 +129,7 @@ var TapamoriPresets = (function () {
     mute: 'Mute', now_playing: 'Now playing: title, play or pause', stat: 'Show CPU, RAM or the time', play_pause: 'Play or pause',
     next: 'Next track', previous: 'Previous track', lock: 'Lock the PC', obs_scene: 'OBS: switch scene',
     obs_record: 'OBS: start or stop recording', obs_stream: 'OBS: start or stop streaming', obs_mute: 'OBS: mute or unmute a source',
-    obs_source: 'OBS: show or hide a source', obs_filter: 'OBS: filter on or off',
+    obs_volume: 'OBS: volume slider for a source', obs_source: 'OBS: show or hide a source', obs_filter: 'OBS: filter on or off',
     obs_replay: 'OBS: start or stop the replay buffer', obs_replay_save: 'OBS: save the replay',
     obs_virtualcam: 'OBS: start or stop the virtual camera', obs_studio: 'OBS: studio mode on or off',
     obs_transition: 'OBS: studio mode transition', obs_record_pause: 'OBS: pause or resume recording',
@@ -138,7 +138,7 @@ var TapamoriPresets = (function () {
   // Actions without a preset: one plain tile each, in its natural group.
   var PLAIN = [
     ['OBS', 'obs_scene', 'video-camera'], ['OBS', 'obs_record', 'play'], ['OBS', 'obs_stream', 'antenna-signal'],
-    ['OBS', 'obs_mute', 'microphone-mute'], ['OBS', 'obs_source', 'eye'], ['OBS', 'obs_filter', 'light-bulb'], ['Live tiles', 'now_playing', 'music-note'], ['Live tiles', 'stat', 'cpu'],
+    ['OBS', 'obs_mute', 'microphone-mute'], ['OBS', 'obs_volume', 'sound-min'], ['OBS', 'obs_source', 'eye'], ['OBS', 'obs_filter', 'light-bulb'], ['Live tiles', 'now_playing', 'music-note'], ['Live tiles', 'stat', 'cpu'],
     ['Page', 'page', 'home-simple'], ['Custom', 'launch', 'app-window'], ['Custom', 'hotkey', 'list'],
     ['Custom', 'text', 'text'], ['Custom', 'url', 'link'], ['Custom', 'multi', 'flash']
   ];
@@ -221,6 +221,7 @@ var TapamoriPresets = (function () {
       case 'discord_deafen': return 'Deafens or undeafens you in Discord';
       case 'mic_mute': return 'Mutes or unmutes your microphone for every app';
       case 'discord_sound': return 'Mutes or unmutes Discord on the PC';
+      case 'obs_volume': return button.target ? 'Shows a volume slider for ' + button.target + ' in OBS' : 'Shows a volume slider for an OBS audio source';
       case 'obs_source': return button.target && button.scene ? 'Shows or hides ' + button.target + ' in ' + button.scene : 'Shows or hides a source in a scene';
       case 'obs_filter': return button.target && button.filter ? 'Turns ' + button.filter + ' on ' + button.target + ' on or off' : 'Turns a filter of a source on or off';
       case 'obs_replay': return 'Starts or stops the OBS replay buffer';

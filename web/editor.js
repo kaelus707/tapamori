@@ -15,7 +15,7 @@ const ACTIONS = {
   page: ["page"],
   text: ["text"], url: ["target"], multi: ["steps"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
-  obs_scene: ["target"], obs_mute: ["target"], obs_source: ["target", "scene"], obs_filter: ["target", "filter"], obs_record: [], obs_stream: [],
+  obs_scene: ["target"], obs_mute: ["target"], obs_volume: ["target"], obs_source: ["target", "scene"], obs_filter: ["target", "filter"], obs_record: [], obs_stream: [],
   obs_replay: [], obs_replay_save: [], obs_virtualcam: [], obs_studio: [], obs_transition: [], obs_record_pause: [], obs_screenshot: [],
   now_playing: [], stat: ["stat"], player: [],
   discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [], mic_mute: [],
@@ -23,13 +23,14 @@ const ACTIONS = {
 // Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
 const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+F13", discord_deafen: "Ctrl+Shift+F14" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_source", "obs_filter", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_volume", "obs_source", "obs_filter", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
   url: ["Link", "https://example.com"],
   obs_scene: ["Scene", "Scene name in OBS"],
   obs_mute: ["Audio source", "Audio source name in OBS"],
+  obs_volume: ["Audio source", "Audio source name in OBS"],
   obs_source: ["Source", "Source name in OBS"],
   obs_filter: ["Source", "Source or scene name in OBS"],
 };
@@ -51,6 +52,7 @@ const catOf = (a) => CAT[a] || (a.startsWith("obs_") ? "plugin" : "system");
 const OBS_LISTS = {
   obs_scene: [["target", "scenes", "obs-scenes"]],
   obs_mute: [["target", "inputs", "obs-inputs"]],
+  obs_volume: [["target", "inputs", "obs-inputs"]],
   obs_source: [["scene", "scenes", "obs-scenes"], ["target", "items", "obs-items", "scene"]],
   obs_filter: [["target", "sources", "obs-sources"], ["filter", "filters", "obs-filters", "target"]],
 };
@@ -304,6 +306,7 @@ function actionProblem(k, c, names) {
   if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first.";
   if (a === "obs_scene" && !k.target) return "Enter a scene name.";
   if (a === "obs_mute" && !k.target) return "Enter an audio source name.";
+  if (a === "obs_volume" && !k.target) return "Enter an audio source name.";
   if (a === "obs_source" && !k.scene) return "Enter a scene name.";
   if (a === "obs_source" && !k.target) return "Enter a source name.";
   if (a === "obs_filter" && !k.target) return "Enter a source name.";
@@ -1017,7 +1020,8 @@ function renderPages() {
 }
 
 const colsOf = (pg) => Math.max(1, Math.min(12, Math.round(pg.columns ?? cfg.columns) || 1));
-const kindOf = (k) => (k.action === "volume" ? "volume" : k.action === "player" ? (k.layout === "cover" ? "player:cover" : "player:compact") : "key");
+const isSlider = (k) => k.action === "volume" || k.action === "obs_volume"; // both lay out and draw as the volume slider
+const kindOf = (k) => (isSlider(k) ? "volume" : k.action === "player" ? (k.layout === "cover" ? "player:cover" : "player:compact") : "key");
 const specOf = (k) => ({ kind: kindOf(k), row: k.row, col: k.col, size: k.size });
 /** The cell of each key as the deck will lay it out. A draft the server would refuse still draws, from the kinds' defaults. */
 function cellsOf(pg, cols = colsOf(pg)) {
@@ -1069,7 +1073,7 @@ function renderGrid() {
     const el = document.createElement("button");
     el.type = "button";
     const player = k.action === "player";
-    el.className = "key" + (k.action === "volume" ? " slider" : "") + (player ? " player pl-" + (k.layout === "cover" ? "cover" : "compact") : "") + (ch.includes(i) ? " is-sel" : "");
+    el.className = "key" + (isSlider(k) ? " slider" : "") + (player ? " player pl-" + (k.layout === "cover" ? "cover" : "compact") : "") + (ch.includes(i) ? " is-sel" : "");
     el.setAttribute("aria-pressed", String(ch.includes(i)));
     placeKey(el, cells[i]);
     el.dataset.cat = catOf(k.action);

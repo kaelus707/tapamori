@@ -57,7 +57,8 @@ test("the editor's categories match the server's", () => {
   const steps = new Function(between(editor, 'const STEP_ACTIONS = [', '];') + '\nreturn STEP_ACTIONS;')();
   const names = require('./presets.js').ACTION_NAMES;
   for (const a of Object.values(named)) {
-    assert.ok(Object.hasOwn(actions, a) && steps.includes(a) && Object.hasOwn(names, a), a);
+    // A slider is no macro step.
+    assert.ok(Object.hasOwn(actions, a) && steps.includes(a) === (a !== 'obs_volume') && Object.hasOwn(names, a), a);
   }
 });
 

@@ -242,6 +242,7 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
 | `obs_record`, `obs_stream` | Toggle recording or streaming in OBS. | | no |
 | `obs_mute` | Mute or unmute an OBS audio source. | `target` (source name, required) | no |
+| `obs_volume` | A slider (full width by default, at least 2x1, one row high) for the volume of one OBS audio source. It follows OBS's own fader, so it matches the mixer: the value above the knob reads like OBS (`-8.4 dB`, `-inf dB` at the bottom), the top is 0 dB, and the buttons at the ends step 5 points. Dimmed while OBS is not connected. Not a macro step. | `target` (audio source name, required) | no |
 | `obs_source` | Show or hide a source in a scene. Lit while it is shown. A source inside a group is not found. | `target` (source name) and `scene` (scene name), both required | no |
 | `obs_filter` | Turn a filter of a source or scene on or off. Lit while it is on. | `target` (source or scene name) and `filter` (filter name), both required | no |
 | `obs_record_pause` | Pause or resume the recording. Fails while OBS is not recording. | | no |
@@ -413,6 +414,11 @@ action = "obs_mute"
 target = "Mic/Aux"
 
 [[page.button]]
+label = "Mic level"
+action = "obs_volume"
+target = "Mic/Aux"
+
+[[page.button]]
 label = "Camera"
 action = "obs_source"
 target = "Camera"
@@ -429,7 +435,7 @@ filter = "Blur"
 
 To set it up by hand instead: in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
 
-While OBS is connected, the editor offers its scenes, audio sources, the sources of a scene and the filters of a source as lists for `obs_scene`, `obs_mute`, `obs_source` and `obs_filter`. You can still type any name.
+While OBS is connected, the editor offers its scenes, audio sources, the sources of a scene and the filters of a source as lists for `obs_scene`, `obs_mute`, `obs_volume`, `obs_source` and `obs_filter`. You can still type any name.
 
 Buttons light up for the active scene and while recording, streaming, paused, the replay buffer, the virtual camera, studio mode, a mute, a shown source or an enabled filter is on. When OBS cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
 

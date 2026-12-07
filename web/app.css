@@ -496,6 +496,9 @@ body {
 }
 .pl-bar .sl-pct { bottom: calc(50% + var(--knob-h) / 2 + 3px); font-size: 12px; line-height: 12px; color: var(--muted); }
 .pl-bar[aria-disabled="true"] .sl-pct { visibility: hidden; }
+.sl-bar[aria-disabled="true"] { cursor: default; }
+.sl-bar[aria-disabled="true"] .pl-track { opacity: .5; }
+.sl-bar[aria-disabled="true"] .pl-fill { opacity: 0; }
 
 /* Media player: a full-width card (the design's own key face) holding its own controls. Compact: title and
    controls, progress, volume. Cover: the cover beside (or above) title, progress and controls. app.js sets

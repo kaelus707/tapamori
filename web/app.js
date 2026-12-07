@@ -273,7 +273,9 @@ function liveObs(o) {
   var list = function (a, f1, f2) {
     return Array.isArray(a) ? a.filter(function (e) { return e !== null && typeof e === 'object' && typeof e[f1] === 'string' && typeof e[f2] === 'string' && typeof e.on === 'boolean'; }) : [];
   };
-  return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted,
+  var volumes = Object.create(null); // dB per input; an older PC sends none
+  if (o.volumes !== null && typeof o.volumes === 'object') Object.keys(o.volumes).forEach(function (k) { if (typeof o.volumes[k] === 'number' && isFinite(o.volumes[k])) volumes[k] = o.volumes[k]; });
+  return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted, volumes: volumes,
     items: list(o.items, 'scene', 'source'), filters: list(o.filters, 'source', 'filter'),
     replay: flag(o.replay), virtualcam: flag(o.virtualcam), studio: flag(o.studio), record_paused: flag(o.record_paused) };
 }
@@ -329,6 +331,12 @@ function paintKey(el) {
     el.setAttribute('aria-label', el.label + ', Volume ' + v + '%');
   } else if (k === 'volume') {
     paintVolume(el.sl);
+  } else if (k === 'obs_volume') {
+    // Without OBS (or a socket) there is no value to start a step from: dimmed like the OBS keys, and it takes no touch.
+    paintVolume(el.sl);
+    var known = shown(el.sl) != null;
+    able(el.sl.el, known); able(el.sl.down, known); able(el.sl.up, known);
+    el.classList.toggle('is-offline', !!liveState && !liveState.obs);
   } else if (k === 'player') {
     paintPlayer(el);
   }
@@ -473,7 +481,7 @@ function validDeck(d) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) &&
             typeof b.repeat === 'boolean' && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
-            (b.kind === 'obs_scene' || b.kind === 'obs_mute' || b.kind === 'obs_source' || b.kind === 'obs_filter' ? str(b.target) : b.target === undefined) &&
+            (b.kind === 'obs_scene' || b.kind === 'obs_mute' || b.kind === 'obs_volume' || b.kind === 'obs_source' || b.kind === 'obs_filter' ? str(b.target) : b.target === undefined) &&
             (b.kind === 'obs_source' ? str(b.scene) : b.scene === undefined) && (b.kind === 'obs_filter' ? str(b.filter) : b.filter === undefined) &&
             (b.kind === 'stat' ? ['cpu', 'ram', 'clock'].indexOf(b.stat) >= 0 : b.stat === undefined) &&
             (b.kind === 'player' ? ['compact', 'cover'].indexOf(b.layout) >= 0 : b.layout === undefined) &&
@@ -538,7 +546,7 @@ function showPage(i, manual) {
   placed = p.buttons.map(function (b) { return { row: b.row, col: b.col, w: b.w, h: b.h }; });
   grid.textContent = '';
   p.buttons.forEach(function (b) {
-    var el = b.kind === 'volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : b.kind === 'player' ? makePlayer(b) : makeKey(b);
+    var el = b.kind === 'volume' || b.kind === 'obs_volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : b.kind === 'player' ? makePlayer(b) : makeKey(b);
     grid.appendChild(el);
     paintKey(el); // live state applies on every page
   });
@@ -1156,6 +1164,7 @@ function makeSlider(b) {
   var bar = document.createElement('span');
   bar.className = 'sl-bar sl-pill';
   var sl = el.sl = { el: bar, box: el, id: b.id, value: null, release: false };
+  if (b.kind === 'obs_volume') sl.obs = b.target; // an OBS input: its value is the fader position of the live dB
   volButtons(f, bar, sl);
   bar.tabIndex = 0;
   bar.setAttribute('role', 'slider');
@@ -1249,17 +1258,28 @@ function valueAt(sl, e) {
 function shown(sl) {
   if (sl.value !== null && (!sl.app || sl.valueTarget === appTarget(sl))) return sl.value; // another app's value is not this one's
   if (!liveState) return null;
+  if (sl.obs !== undefined) { var db = obsDb(sl); return db === null ? null : Math.round(ObsCore.dbToDef(db) * 100); }
   return sl.app ? (liveState.media ? liveState.media.appVolume : null) : liveState.volume;
 }
 
+// The live dB of an OBS slider's input, or null (OBS offline or the input not read yet).
+function obsDb(sl) {
+  var db = liveState && liveState.obs ? liveState.obs.volumes[sl.obs] : undefined;
+  return typeof db === 'number' ? db : null;
+}
+
 function paintSlider(sl) {
-  var v = shown(sl);
+  var v = shown(sl), text = v + '%';
+  if (v != null && sl.obs !== undefined) { // its own value while being set, else OBS's exact dB
+    var live = sl.value === null ? obsDb(sl) : null;
+    text = ObsCore.label(live !== null ? live : ObsCore.defToDb(v / 100));
+  }
   sl.fill.hidden = v == null;
   sl.fill.style.width = v + '%';
   sl.pct.hidden = v == null;
-  if (v != null) { sl.pct.textContent = v + '%'; sl.pct.style.left = v + '%'; }
+  if (v != null) { sl.pct.textContent = text; sl.pct.style.left = v + '%'; }
   if (v == null) sl.el.removeAttribute('aria-valuenow'); else sl.el.setAttribute('aria-valuenow', v);
-  sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : v + '%');
+  sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : text);
 }
 
 // This slider is being dragged, or a value of its own waits or is on the wire.

@@ -65,6 +65,35 @@ pub struct ObsState {
     pub items: BTreeMap<(String, String), bool>,
     /// (source, filter) to whether the filter is on.
     pub filters: BTreeMap<(String, String), bool>,
+    /// Input name to its volume in dB (-inf is -100, as OBS reports it).
+    pub volumes: BTreeMap<String, f64>,
+}
+
+const FADER_OFFSET: f64 = 6.0;
+const FADER_RANGE: f64 = 96.0;
+
+/// OBS's own log fader: slider position 0..=1 to dB.
+pub fn def_to_db(def: f64) -> f64 {
+    if def >= 1.0 {
+        0.0
+    } else if def <= 0.0 {
+        f64::NEG_INFINITY
+    } else {
+        let span = FADER_RANGE + FADER_OFFSET;
+        -span * (span / FADER_OFFSET).powf(-def) + FADER_OFFSET
+    }
+}
+
+/// The inverse of `def_to_db`.
+pub fn db_to_def(db: f64) -> f64 {
+    if db >= 0.0 {
+        1.0
+    } else if db <= -FADER_RANGE {
+        0.0
+    } else {
+        let span = FADER_RANGE + FADER_OFFSET;
+        (-(-db + FADER_OFFSET).log10() + span.log10()) / (-FADER_OFFSET.log10() + span.log10())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +102,7 @@ pub enum ObsCommand {
     ToggleRecord,
     ToggleStream,
     ToggleMute(String),
+    SetVolume { input: String, db: f64 },
     ToggleReplay,
     SaveReplay,
     ToggleVirtualCam,
@@ -283,6 +313,11 @@ fn command_request(cmd: &ObsCommand) -> (&'static str, Option<Value>, FollowUp) 
             Some(json!({"inputName": name})),
             FollowUp::Done,
         ),
+        ObsCommand::SetVolume { input, db } => (
+            "SetInputVolume",
+            Some(json!({"inputName": input, "inputVolumeDb": db})),
+            FollowUp::Done,
+        ),
         ObsCommand::ToggleReplay => ("ToggleReplayBuffer", None, FollowUp::Done),
         ObsCommand::SaveReplay => (
             "GetReplayBufferStatus",
@@ -348,6 +383,7 @@ enum Query {
     VirtualCam,
     Studio,
     InputMute(String),
+    InputVolume(String),
     /// (scene, source): reads the item id, then asks ItemEnabled.
     ItemId(String, String),
     ItemEnabled(String, String, i64),
@@ -365,6 +401,7 @@ impl Query {
             Self::VirtualCam => ("GetVirtualCamStatus", None),
             Self::Studio => ("GetStudioModeEnabled", None),
             Self::InputMute(name) => ("GetInputMute", Some(json!({"inputName": name}))),
+            Self::InputVolume(name) => ("GetInputVolume", Some(json!({"inputName": name}))),
             Self::ItemId(scene, source) => (
                 "GetSceneItemId",
                 Some(json!({"sceneName": scene, "sourceName": source})),
@@ -439,6 +476,11 @@ fn apply_query(state: &mut ObsState, q: &Query, response_data: &Value) {
                 state.inputs_muted.insert(name.clone(), muted);
             }
         }
+        Query::InputVolume(name) => {
+            if let Some(db) = response_data["inputVolumeDb"].as_f64() {
+                state.volumes.insert(name.clone(), db);
+            }
+        }
         Query::ItemId(..) => {}
         Query::ItemEnabled(scene, source, _) => {
             if let Some(on) = response_data["sceneItemEnabled"].as_bool() {
@@ -503,13 +545,20 @@ fn apply_event(state: &mut ObsState, d: &Value) -> bool {
             };
             state.inputs_muted.insert(name.to_owned(), muted) != Some(muted)
         }
+        Some("InputVolumeChanged") => {
+            let (Some(name), Some(db)) = (data["inputName"].as_str(), data["inputVolumeDb"].as_f64())
+            else {
+                return false;
+            };
+            state.volumes.insert(name.to_owned(), db) != Some(db)
+        }
         // A new name that is configured is queried again by `serve`.
         Some("InputRemoved") => data["inputName"]
             .as_str()
-            .is_some_and(|name| state.inputs_muted.remove(name).is_some()),
+            .is_some_and(|name| state.inputs_muted.remove(name).is_some() | state.volumes.remove(name).is_some()),
         Some("InputNameChanged") => data["oldInputName"]
             .as_str()
-            .is_some_and(|name| state.inputs_muted.remove(name).is_some()),
+            .is_some_and(|name| state.inputs_muted.remove(name).is_some() | state.volumes.remove(name).is_some()),
         _ => false,
     }
 }
@@ -1084,11 +1133,14 @@ async fn serve(
         .iter()
         .filter(|name| inputs.insert(name.as_str()))
         .map(|name| Query::InputMute(name.clone()));
+    let volumes: HashSet<&str> = session.volumes.iter().map(String::as_str).collect();
+    let volume_queries = volumes.iter().map(|name| Query::InputVolume((*name).to_owned()));
     let item_queries = session.items.iter().map(|(scene, source)| Query::ItemId(scene.clone(), source.clone()));
     let filter_queries = session.filters.iter().map(|(source, filter)| Query::Filter(source.clone(), filter.clone()));
     for query in [Query::Scene, Query::Record, Query::Stream, Query::Replay, Query::VirtualCam, Query::Studio]
         .into_iter()
         .chain(input_queries)
+        .chain(volume_queries)
         .chain(item_queries)
         .chain(filter_queries)
     {
@@ -1154,6 +1206,20 @@ async fn serve(
                                 for query in touched {
                                     requests.pending.retain(|_, pending| !matches!(pending, Pending::Query(q) if q.pair() == query.pair()));
                                     send_query(socket, &mut requests, deadline, query).await?;
+                                }
+                                // A volume reply OBS read before this event is stale; a configured name that appears is read again.
+                                if matches!(kind, Some("InputVolumeChanged" | "InputCreated" | "InputRemoved" | "InputNameChanged")) {
+                                    let named = [&data["inputName"], &data["oldInputName"]].map(Value::as_str);
+                                    requests.pending.retain(|_, pending| {
+                                        !matches!(pending, Pending::Query(Query::InputVolume(name)) if named.contains(&Some(name.as_str())))
+                                    });
+                                    match (kind, named[0].filter(|name| volumes.contains(name))) {
+                                        (Some("InputVolumeChanged"), None) => continue,
+                                        (Some("InputCreated" | "InputNameChanged"), Some(name)) => {
+                                            send_query(socket, &mut requests, deadline, Query::InputVolume(name.to_owned())).await?;
+                                        }
+                                        _ => {}
+                                    }
                                 }
                                 let configured = d["eventData"]["inputName"].as_str().filter(|name| inputs.contains(name));
                                 match (kind, configured) {
@@ -1411,6 +1477,15 @@ pub mod fake {
             };
         }
 
+        /// Sets (`Some(db)`) or removes (`None`) an input's volume in the fake's OBS.
+        pub fn set_volume(&self, name: &str, db: Option<f64>) {
+            let volumes = &mut self.shared.lock().unwrap().state.volumes;
+            match db {
+                Some(db) => volumes.insert(name.into(), db),
+                None => volumes.remove(name),
+            };
+        }
+
         /// Adds (`Some(shown)`) or removes (`None`) a scene item. Its id is 7 plus its place in (scene, source) order.
         pub fn set_item(&self, scene: &str, source: &str, shown: Option<bool>) {
             let items = &mut self.shared.lock().unwrap().state.items;
@@ -1664,6 +1739,16 @@ pub mod fake {
                     )),
                 ))
             }
+            "GetInputVolume" | "SetInputVolume" => {
+                let name = data["inputName"].as_str().unwrap_or_default();
+                let db = state.volumes.get_mut(name).ok_or(name)?;
+                if kind == "SetInputVolume" {
+                    *db = data["inputVolumeDb"].as_f64().unwrap_or_default();
+                    let change = json!({"inputName": name, "inputVolumeDb": db, "inputVolumeMul": db_to_def(*db)});
+                    return Ok((json!({}), Some(event(8, "InputVolumeChanged", change))));
+                }
+                Ok((json!({"inputVolumeDb": db}), None))
+            }
             "GetSceneItemId" | "GetSceneItemEnabled" | "SetSceneItemEnabled" => {
                 let scene = data["sceneName"].as_str().unwrap_or_default();
                 let place = |source: Option<&str>, id: Option<i64>| {
@@ -1862,6 +1947,37 @@ mod tests {
             request(&ObsCommand::ToggleMute("Mic".into())),
             ("ToggleInputMute", Some(json!({"inputName": "Mic"})))
         );
+    }
+
+    #[test]
+    fn fader_matches_obs_log_curve() {
+        assert_eq!(db_to_def(0.0), 1.0);
+        assert_eq!(db_to_def(-96.0), 0.0);
+        assert_eq!(db_to_def(f64::NEG_INFINITY), 0.0);
+        assert_eq!(def_to_db(1.0), 0.0);
+        assert_eq!(def_to_db(0.0), f64::NEG_INFINITY);
+        // -(102) * 17^(-0.5) + 6
+        assert!((def_to_db(0.5) - (-18.739)).abs() < 0.01, "{}", def_to_db(0.5));
+        assert!((db_to_def(def_to_db(0.3)) - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn set_volume_maps_to_set_input_volume() {
+        let (kind, data, _) = command_request(&ObsCommand::SetVolume { input: "Mic/Aux".into(), db: -8.5 });
+        assert_eq!((kind, data), ("SetInputVolume", Some(json!({"inputName": "Mic/Aux", "inputVolumeDb": -8.5}))));
+    }
+
+    #[test]
+    fn input_volume_event_updates_state() {
+        let mut state = ObsState::default();
+        let event = |db: f64| json!({"eventType": "InputVolumeChanged", "eventData": {"inputName": "Mic/Aux", "inputVolumeDb": db, "inputVolumeMul": 0.4}});
+        assert!(apply_event(&mut state, &event(-8.5)));
+        assert_eq!(state.volumes.get("Mic/Aux"), Some(&-8.5));
+        assert!(!apply_event(&mut state, &event(-8.5)));
+        apply_query(&mut state, &Query::InputVolume("Desk".into()), &json!({"inputVolumeDb": -100.0}));
+        assert_eq!(state.volumes.get("Desk"), Some(&-100.0));
+        assert!(apply_event(&mut state, &json!({"eventType": "InputRemoved", "eventData": {"inputName": "Mic/Aux"}})));
+        assert_eq!(state.volumes.get("Mic/Aux"), None);
     }
 
     #[test]
@@ -2486,6 +2602,26 @@ mod tests {
             fake.event("SceneItemCreated", json!({"sceneName": "Game", "sceneItemId": 7, "sourceName": "Cam"}));
             wait_state(&obs, |s| s.is_some_and(|s| s.items.get(&item()) == Some(&false))).await;
             assert_eq!(id_queries(), 3);
+        }
+
+        #[tokio::test]
+        async fn volume_state_from_query_set_and_events() {
+            let fake = fake::start("127.0.0.1:0", None).await;
+            fake.set_volume("Mic", Some(-12.0));
+            fake.set_volume("Other", Some(-3.0));
+            let obs = spawn_with(Timing::FAST);
+            let mut configured = settings(&fake, None, &[]);
+            configured.volumes = vec!["Mic".into()];
+            obs.configure(Some(configured));
+            wait_state(&obs, |s| s.is_some_and(|s| s.volumes.get("Mic") == Some(&-12.0))).await;
+            let set = ObsCommand::SetVolume { input: "Mic".into(), db: -20.0 };
+            assert_eq!(obs.request(set, None).await, Ok(ObsReply::Done));
+            wait_state(&obs, |s| s.is_some_and(|s| s.volumes.get("Mic") == Some(&-20.0))).await;
+            // Only the configured input is kept.
+            fake.event("InputVolumeChanged", json!({"inputName": "Other", "inputVolumeDb": -1.0, "inputVolumeMul": 0.9}));
+            fake.event("InputVolumeChanged", json!({"inputName": "Mic", "inputVolumeDb": -5.0, "inputVolumeMul": 0.5}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.volumes.get("Mic") == Some(&-5.0))).await;
+            assert_eq!(obs.current().unwrap().volumes.len(), 1);
         }
 
         #[tokio::test]

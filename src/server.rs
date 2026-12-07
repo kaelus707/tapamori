@@ -67,7 +67,7 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
         inputs: deck.obs_inputs(),
         items: deck.obs_items(),
         filters: deck.obs_filters(),
-        volumes: Vec::new(),
+        volumes: deck.obs_volumes(),
     }));
     let kinds = deck.stat_kinds();
     st.wants.set(
@@ -249,6 +249,7 @@ fn category(a: &Action) -> &'static str {
         | Action::ObsRecord
         | Action::ObsStream
         | Action::ObsMute { .. }
+        | Action::ObsVolume { .. }
         | Action::ObsSource { .. }
         | Action::ObsFilter { .. }
         | Action::ObsReplay
@@ -328,7 +329,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Player { layout } => button["layout"] = json!(layout.as_str()),
                         Action::Stat { stat } => button["stat"] = json!(stat.as_str()),
                         // The UI lights these by name from the live state.
-                        Action::ObsScene { scene: target } | Action::ObsMute { input: target } => button["target"] = json!(target),
+                        Action::ObsScene { scene: target } | Action::ObsMute { input: target } | Action::ObsVolume { input: target, .. } => button["target"] = json!(target),
                         Action::ObsSource { scene, source } => {
                             button["target"] = json!(source);
                             button["scene"] = json!(scene);
@@ -466,7 +467,14 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
                 return err(StatusCode::BAD_REQUEST, "Value must be a whole number from 0 to 100");
             }
         },
-        (Action::Volume { .. }, None) => {
+        (Action::ObsVolume { input, .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
+            Some(level) => Action::ObsVolume { input, level: Some(level as u8) },
+            None => {
+                logln!("[press] rejected: invalid value {value} for {label}");
+                return err(StatusCode::BAD_REQUEST, "Value must be a whole number from 0 to 100");
+            }
+        },
+        (Action::Volume { .. } | Action::ObsVolume { .. }, None) => {
             logln!("[press] rejected: missing value for {label}");
             return err(StatusCode::BAD_REQUEST, "Missing value");
         }
@@ -646,6 +654,9 @@ async fn run_integration(st: &AppState, action: Action, approved: Option<&Integr
         Action::ObsRecord => ObsCommand::ToggleRecord,
         Action::ObsStream => ObsCommand::ToggleStream,
         Action::ObsMute { input } => ObsCommand::ToggleMute(input),
+        Action::ObsVolume { input, level: Some(level) } => {
+            ObsCommand::SetVolume { input, db: obs::def_to_db(f64::from(level) / 100.0).max(-100.0) }
+        }
         Action::ObsSource { scene, source } => ObsCommand::ToggleSource { scene, source },
         Action::ObsFilter { source, filter } => ObsCommand::ToggleFilter { source, filter },
         Action::ObsReplay => ObsCommand::ToggleReplay,
@@ -927,6 +938,10 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
         let (item_pairs, filter_pairs) = (deck.obs_items(), deck.obs_filters());
         let items: Vec<_> = o.items.into_iter().filter(|(pair, _)| item_pairs.contains(pair)).map(|((scene, source), on)| json!({ "scene": scene, "source": source, "on": on })).collect();
         let filters: Vec<_> = o.filters.into_iter().filter(|(pair, _)| filter_pairs.contains(pair)).map(|((source, filter), on)| json!({ "source": source, "filter": filter, "on": on })).collect();
+        // JSON has no -inf: OBS's own floor of -100 stands for it.
+        let volume_inputs = deck.obs_volumes();
+        let volumes: serde_json::Map<_, _> =
+            o.volumes.into_iter().filter(|(name, _)| volume_inputs.contains(name)).map(|(name, db)| (name, json!(db.max(-100.0)))).collect();
         json!({
             "scene": o.scene.filter(|scene| scenes.contains(scene)),
             "recording": o.recording,
@@ -938,6 +953,7 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "inputs_muted": muted,
             "items": items,
             "filters": filters,
+            "volumes": volumes,
         })
     });
     let kinds = deck.stat_kinds();
@@ -1706,6 +1722,7 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/presets.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/presets.js")) }))
         .route("/player-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/player-core.js")) }))
         .route("/grid-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/grid-core.js")) }))
+        .route("/obs-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/obs-core.js")) }))
         .route("/keepawake.mp4", get(keepawake))
         .route("/editor.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/editor.css")) }))
         .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
@@ -4629,7 +4646,7 @@ mod tests {
             json!({
                 "scene": "Spiel", "recording": true, "streaming": false, "inputs_muted": { "Mic": true },
                 "replay": true, "virtualcam": false, "studio": null, "record_paused": true,
-                "items": [], "filters": []
+                "items": [], "filters": [], "volumes": {}
             })
         );
 
@@ -4695,6 +4712,62 @@ mod tests {
             assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
             assert_eq!(cmd, want);
         }
+    }
+
+    const VOLUME_TOML: &str = "port = 0\n[obs]\n[[button]]\nlabel='Mic'\naction='obs_volume'\ntarget='Mic/Aux'\n";
+
+    #[tokio::test]
+    async fn obs_volume_press_sets_input_volume_db() {
+        let mut f = fx_with(VOLUME_TOML, config::parse(VOLUME_TOML).unwrap());
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let button = &all_buttons(&v)[0];
+        assert_eq!((button["kind"].clone(), button["target"].clone(), button["cat"].clone()), (json!("obs_volume"), json!("Mic/Aux"), json!("plugin")));
+        assert_eq!((button["w"].clone(), button["h"].clone()), (v["pages"][0]["columns"].clone(), json!(1)));
+        for (value, db) in [(100, 0.0), (0, -100.0), (50, -18.739)] {
+            let body = json!({ "id": 0, "value": value }).to_string();
+            let ((s, v, _), cmd) = tokio::join!(press_with_revision(&f, Some(&t), &body, &rev), async {
+                let (cmd, _, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("press reached OBS").expect("command");
+                let _ = reply.send(Ok(ObsReply::Done));
+                cmd
+            });
+            assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+            let ObsCommand::SetVolume { input, db: sent } = cmd else { panic!("{cmd:?}") };
+            assert_eq!(input, "Mic/Aux");
+            assert!((sent - db).abs() < 0.01, "{value}: {sent}");
+        }
+        for body in [json!({ "id": 0 }), json!({ "id": 0, "value": 101 }), json!({ "id": 0, "value": -1 }), json!({ "id": 0, "value": 4.5 }), json!({ "id": 0, "value": "5" }), json!({ "id": 0, "value": null })] {
+            let (s, v, _) = press_with_revision(&f, Some(&t), &body.to_string(), &rev).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+            assert!(v["error"].is_string(), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn live_message_lists_only_deck_volumes() {
+        let f = fx_with(VOLUME_TOML, config::parse(VOLUME_TOML).unwrap());
+        let t = pair(&f).await;
+        f.obs.state.send(Some(obs::ObsState {
+            volumes: [("Mic/Aux".to_owned(), -8.4), ("Geheim".to_owned(), -1.0), ("Quiet".to_owned(), f64::NEG_INFINITY)].into(),
+            ..obs::ObsState::default()
+        })).unwrap();
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let text = live_text(next_msg(&mut ws).await);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["obs"]["volumes"], json!({ "Mic/Aux": -8.4 }));
+        assert!(!text.contains("Geheim"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn sync_hands_volumes_to_obs_and_obs_core_js_is_served() {
+        let f = fx_with(VOLUME_TOML, config::parse(VOLUME_TOML).unwrap());
+        assert_eq!(f.obs.settings.borrow().clone().expect("OBS settings").volumes, ["Mic/Aux"]);
+        let (s, h, body) = send_raw(&f, LOCAL, Request::builder().uri("/obs-core.js").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert!(String::from_utf8(body).unwrap().contains("var ObsCore"));
     }
 
     #[tokio::test]
