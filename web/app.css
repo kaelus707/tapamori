@@ -971,6 +971,9 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 /* default: dark bars and a dark play disc on the white card; an own color too pale for it shows darkened (app.js ownInk). */
 :root[data-mode="light"][data-theme="default"] .key > .face > .icon,
 :root[data-mode="light"][data-theme="default"] .key.own-dim > .face > .icon { color: var(--own-light, var(--own, var(--text))); }
+/* The ok and error washes darken the white face: a darkened own color could fall under 3:1, the text color cannot. */
+:root[data-mode="light"][data-theme="default"] .key.key.is-ok > .face > .icon,
+:root[data-mode="light"][data-theme="default"] .key.key.is-err > .face > .icon { color: var(--text); }
 @media (hover: hover) { :root[data-mode="light"][data-theme="default"] .key:not(.tile):not(.player):hover > .face { background: #f2f2f7; } }
 :root[data-mode="light"][data-theme="default"] .tile.own-dim-light .tile-value { color: var(--text); }
 :root[data-mode="light"][data-theme="default"] .key.own-dim-light .level-fill { background: var(--text); }
@@ -1068,6 +1071,9 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 /* default: dark bars and a dark play disc on the white card; an own color too pale for it shows darkened (app.js ownInk). */
 :root:not([data-mode="dark"])[data-theme="default"] .key > .face > .icon,
 :root:not([data-mode="dark"])[data-theme="default"] .key.own-dim > .face > .icon { color: var(--own-light, var(--own, var(--text))); }
+/* The ok and error washes darken the white face: a darkened own color could fall under 3:1, the text color cannot. */
+:root:not([data-mode="dark"])[data-theme="default"] .key.key.is-ok > .face > .icon,
+:root:not([data-mode="dark"])[data-theme="default"] .key.key.is-err > .face > .icon { color: var(--text); }
 @media (hover: hover) { :root:not([data-mode="dark"])[data-theme="default"] .key:not(.tile):not(.player):hover > .face { background: #f2f2f7; } }
 :root:not([data-mode="dark"])[data-theme="default"] .tile.own-dim-light .tile-value { color: var(--text); }
 :root:not([data-mode="dark"])[data-theme="default"] .key.own-dim-light .level-fill { background: var(--text); }
