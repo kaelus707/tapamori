@@ -1296,10 +1296,26 @@ function addKey(row, col) {
   if (row) openActionMenu();
 }
 
+/** Adds ks at the end of the page, laid out as `shapes` (cells whose box starts at 1/1), in the first free spot that holds
+ *  them; the other keys are pinned where they are shown. false, and nothing changes, when there is no such spot or the
+ *  pinned page would not place (a key flowing past row 100). */
+function putFirstFree(pg, ks, shapes) {
+  const cols = colsOf(pg), cells = exactCells(pg), spot = cells && shapes && TapamoriGrid.groupSpot(cells, shapes, cols);
+  if (!spot) return false;
+  const at = (n) => ({ row: shapes[n].row + spot.row - 1, col: shapes[n].col + spot.col - 1 });
+  const next = pg.buttons.map(specOf);
+  TapamoriGrid.pin(next, cells);
+  ks.forEach((k, n) => next.push(Object.assign(specOf(k), at(n))));
+  if (!TapamoriGrid.place(cols, next)) return false;
+  TapamoriGrid.pin(pg.buttons, cells);
+  ks.forEach((k, n) => { Object.assign(k, at(n)); pg.buttons.push(k); });
+  return true;
+}
+
 /** Ctrl+V and a group's Ctrl+D: copies of items (see clip) at the end of this page. Several keep their layout in the first
- *  free spot that holds it; when none does (wider than this page), each takes its first free cell, as a single key does. */
+ *  free spot that holds it; when none does (wider than this page), each takes its own first free cell. */
 function pasteKeys(items) {
-  const pg = page(), cols = colsOf(pg), cells = items.length > 1 ? exactCells(pg) : null;
+  const pg = page(), cols = colsOf(pg);
   const ks = items.map((it) => {
     const k = structuredClone(it.k);
     delete k.row; delete k.col; delete k.cell; // the copied page's cell means nothing here
@@ -1309,20 +1325,13 @@ function pasteKeys(items) {
     if (target) { linkOf.set(k, target); k.target = target.name.trim(); }
     return k;
   });
-  const shapes = cells && TapamoriGrid.place(cols, ks.map((k, n) => Object.assign(specOf(k), { row: items[n].row, col: items[n].col })));
-  let spot = shapes && TapamoriGrid.groupSpot(cells, shapes, cols);
-  if (spot) {
-    // The whole page pinned with the copies must still place (no key flowing past row 100); else the fallback below.
-    const next = pg.buttons.map(specOf);
-    TapamoriGrid.pin(next, cells);
-    ks.forEach((k, n) => next.push(Object.assign(specOf(k), { row: shapes[n].row + spot.row - 1, col: shapes[n].col + spot.col - 1 })));
-    if (!TapamoriGrid.place(cols, next)) spot = null;
-  }
-  if (spot) {
-    TapamoriGrid.pin(pg.buttons, cells); // as a drag does: the other keys stay where they are shown
-    ks.forEach((k, n) => { k.row = shapes[n].row + spot.row - 1; k.col = shapes[n].col + spot.col - 1; pg.buttons.push(k); });
-  } else {
-    ks.forEach((k) => { pg.buttons.push(k); settle(pg, k); });
+  const layout = (list, pos) => TapamoriGrid.place(cols, list.map((k, n) => Object.assign(specOf(k), pos(n))));
+  if (ks.length === 1) {
+    pg.buttons.push(ks[0]);
+    settle(pg, ks[0]);
+  } else if (!putFirstFree(pg, ks, layout(ks, (n) => ({ row: items[n].row, col: items[n].col })))) {
+    // One by one; a key whose size does not fit this page settles as a single paste does.
+    ks.forEach((k) => { if (!putFirstFree(pg, [k], layout([k], () => ({ row: 1, col: 1 })))) { pg.buttons.push(k); settle(pg, k); } });
   }
   sel.b = pg.buttons.length - 1;
   group = ks.length > 1 ? { of: ks[ks.length - 1], keys: new Set(ks) } : null;
@@ -1984,8 +1993,10 @@ function wireDrag() {
   });
   // On the document: a fast move can leave the grid before the drag starts and captures the pointer.
   document.addEventListener("pointermove", (e) => {
-    if (band && e.pointerId === band.id) return trackBand(e);
+    // No button held: the release was lost (let go over another window), so the gesture is over.
+    if (band && e.pointerId === band.id) return e.buttons ? trackBand(e) : endBand(false);
     if (!drag || e.pointerId !== drag.id) return;
+    if (!e.buttons) return endDrag(false);
     if (!drag.on) {
       if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < DRAG_PX) return;
       startDrag(e);
@@ -2004,7 +2015,8 @@ function wireDrag() {
     endDrag(drag.on);
   });
   document.addEventListener("pointercancel", () => { heldId = null; endBand(false); endDrag(false); });
-  grid.addEventListener("lostpointercapture", () => { if (drag && drag.on) endDrag(false); });
+  grid.addEventListener("lostpointercapture", () => { if (drag && drag.on) endDrag(false); if (band && band.on) endBand(false); });
+  window.addEventListener("blur", () => { endBand(false); endDrag(false); }); // a release in another window never arrives
 
   function trackBand(e) {
     if (band.dead) return;

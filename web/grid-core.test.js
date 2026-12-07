@@ -145,6 +145,8 @@ test('group_spot_keeps_the_layout', () => {
   assert.deepStrictEqual(G.groupSpot([{ row: 1, col: 1, w: 1, h: 1 }, { row: 2, col: 3, w: 1, h: 1 }], shapes, 5), { row: 1, col: 3 });
   assert.deepStrictEqual(G.groupSpot([{ row: 1, col: 1, w: 3, h: 1 }], shapes, 3), { row: 2, col: 1 });
   assert.strictEqual(G.groupSpot([], [{ row: 1, col: 1, w: 1, h: 1 }, { row: 1, col: 4, w: 1, h: 1 }], 3), null, 'wider than the page');
+  // the per-key fallback: a hole the flow skipped (beside r1c1, above a full-width row 2) is the first free cell
+  assert.deepStrictEqual(G.groupSpot([{ row: 1, col: 1, w: 1, h: 1 }, { row: 2, col: 1, w: 2, h: 1 }], [{ row: 1, col: 1, w: 1, h: 1 }], 2), { row: 1, col: 2 });
 });
 
 test('rows_stop_at_100_as_in_rust', () => {
