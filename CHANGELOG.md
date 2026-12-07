@@ -10,7 +10,9 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
-## [0.22.0] - Unreleased
+## [0.22.0] - 2026-12-08
+
+Release candidate: v0.22.0-rc.1.
 
 ### Added
 
