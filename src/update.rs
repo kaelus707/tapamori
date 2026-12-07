@@ -115,6 +115,8 @@ const MAX_EXE: usize = 64 * 1024 * 1024;
 const DAMAGED: &str = "The download was damaged. Nothing was changed.";
 const NOT_DOWNLOADED: &str = "Could not download the update.";
 const NOT_REPLACED: &str = "Could not replace tapamori.exe. Nothing was changed.";
+const NOT_RESTORED: &str = "Could not replace tapamori.exe. Rename tapamori.exe.old back to tapamori.exe.";
+const NO_WRITE: &str = "Tapamori cannot write to its folder. Move tapamori.exe to a folder you can write to.";
 
 /// The EXE and `.sha256` URLs, when the release has both under the download prefix (or loopback in debug).
 pub fn installable(release: &Release) -> Option<(String, String)> {
@@ -133,9 +135,16 @@ pub fn installable(release: &Release) -> Option<(String, String)> {
     Some((url(EXE_ASSET)?, url(SHA_ASSET)?))
 }
 
-/// `<64 hex>  tapamori.exe`, as `sha256sum` writes it.
-pub fn parse_sha_line(line: &str) -> Option<[u8; 32]> {
-    let hex = line.split_whitespace().next()?;
+/// One line `<64 hex>  tapamori.exe`, as `sha256sum` writes it; blank lines are ignored.
+pub fn parse_sha_line(text: &str) -> Option<[u8; 32]> {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let (line, None) = (lines.next()?, lines.next()) else {
+        return None;
+    };
+    let mut tokens = line.split_whitespace();
+    let (hex, Some(EXE_ASSET), None) = (tokens.next()?, tokens.next(), tokens.next()) else {
+        return None;
+    };
     if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
@@ -197,7 +206,8 @@ fn download_and_swap(
         .and_then(parse_sha_line)
         .ok_or_else(|| failed("unreadable .sha256".into()))?;
     let new = exe.with_file_name(NEW_FILE);
-    download(&exe_url, &new, MAX_EXE).map_err(failed)?;
+    download(&exe_url, &new, MAX_EXE)
+        .map_err(|error| if error == NO_WRITE { error } else { failed(error) })?;
     if !verified(&new, &expected) {
         let _ = fs::remove_file(&new);
         return Err(DAMAGED.into());
@@ -232,9 +242,19 @@ pub fn swap_and_restart(
     new: &Path,
     spawn: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<(), String> {
+    swap_with(exe, new, spawn, &|from, to| fs::rename(from, to))
+}
+
+/// `swap_and_restart` with the rename injectable, so tests can make the restore fail.
+fn swap_with(
+    exe: &Path,
+    new: &Path,
+    spawn: &dyn Fn(&Path) -> io::Result<()>,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
     let old = exe.with_file_name(OLD_FILE);
     // Windows lets a running EXE be renamed, not deleted; rename replaces a stale `.old`.
-    if let Err(error) = fs::rename(exe, &old) {
+    if let Err(error) = rename(exe, &old) {
         logln!("[update] could not rename {}: {error}", exe.display());
         let _ = fs::remove_file(new);
         return Err(NOT_REPLACED.into());
@@ -242,13 +262,15 @@ pub fn swap_and_restart(
     let undo = |error: String, message: &str| -> Result<(), String> {
         logln!("[update] {error}");
         // Replaces the new EXE, if it was already moved in.
-        if let Err(error) = fs::rename(&old, exe) {
+        if let Err(error) = rename(&old, exe) {
+            // Keep both files: `.old` is the only copy of the working EXE.
             logln!("[update] could not restore {}: {error}", exe.display());
+            return Err(NOT_RESTORED.into());
         }
         let _ = fs::remove_file(new);
         Err(message.into())
     };
-    if let Err(error) = fs::rename(new, exe) {
+    if let Err(error) = rename(new, exe) {
         return undo(format!("could not move the new EXE in: {error}"), NOT_REPLACED);
     }
     if let Err(error) = spawn(exe) {
@@ -551,7 +573,10 @@ pub fn request(
 /// Streams a release asset to a new owner-only `dest`, which is removed again on any failure.
 pub fn download(url: &str, dest: &Path, max: usize) -> Result<(), String> {
     let result = crate::acl::create(dest)
-        .map_err(|error| format!("could not create {}: {error}", dest.display()))
+        .map_err(|error| {
+            logln!("[update] could not create {}: {error}", dest.display());
+            NO_WRITE.to_owned()
+        })
         .and_then(|mut file| get(url, max, &mut file));
     if result.is_err() {
         let _ = fs::remove_file(dest);
@@ -752,7 +777,7 @@ mod tests {
         io::{BufRead, BufReader, Write},
         net::{TcpListener, TcpStream},
         os::windows::fs::OpenOptionsExt,
-        path::Path,
+        path::{Path, PathBuf},
         sync::mpsc,
         thread::{self, JoinHandle},
         time::Instant,
@@ -1231,6 +1256,7 @@ mod tests {
         let expected: [u8; 32] = std::array::from_fn(|i| [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef][i % 8]);
         assert_eq!(parse_sha_line(&format!("{hex}  tapamori.exe\n")), Some(expected));
         assert_eq!(parse_sha_line(&format!("{}  tapamori.exe\r\n", hex.to_uppercase())), Some(expected));
+        assert_eq!(parse_sha_line(&format!("\n{hex}  tapamori.exe\n\n")), Some(expected));
         for line in [
             String::new(),
             "abc  tapamori.exe".into(),
@@ -1238,6 +1264,10 @@ mod tests {
             format!("{}g  tapamori.exe", &hex[..63]),
             format!("+{}  tapamori.exe", &hex[..63]),
             format!("{hex}0  tapamori.exe"),
+            hex.clone(),
+            format!("{hex}  other.exe"),
+            format!("{hex}  tapamori.exe extra"),
+            format!("{hex}  tapamori.exe\n{hex}  tapamori.exe\n"),
         ] {
             assert_eq!(parse_sha_line(&line), None, "{line:?}");
         }
@@ -1262,6 +1292,89 @@ mod tests {
             download("https://example.com/x", &dir.join("x"), 10),
             Err("update URL is not allowed".into())
         );
+        assert_eq!(
+            download(&format!("{base}/a"), &dir.join("no-such-folder").join("a"), 10),
+            Err(NO_WRITE.into())
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_reports_an_unwritable_folder() {
+        let _guard = INSTALL_TEST_LOCK.lock().unwrap();
+        let dir = temp_dir();
+        let base = file_server(vec![
+            ("/tapamori.exe", b"MZnew".to_vec()),
+            ("/tapamori.exe.sha256", sha_line(b"MZnew")),
+        ]);
+        assert_eq!(
+            install(&release_at(&base), &dir.join("gone").join("tapamori.exe"), &no_spawn),
+            Err("Tapamori cannot write to its folder. Move tapamori.exe to a folder you can write to.".into())
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `fs::rename`, except for the listed (from, to) pairs, which fail.
+    fn rename_failing(fail: Vec<(PathBuf, PathBuf)>) -> impl Fn(&Path, &Path) -> std::io::Result<()> {
+        move |from, to| {
+            if fail.iter().any(|(f, t)| f == from && t == to) {
+                Err(std::io::Error::other("injected"))
+            } else {
+                fs::rename(from, to)
+            }
+        }
+    }
+
+    #[test]
+    fn swap_keeps_old_and_new_when_the_restore_fails() {
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        let new = dir.join("tapamori.exe.new");
+        let old = dir.join("tapamori.exe.old");
+        fs::write(&exe, b"MZold").unwrap();
+        fs::write(&new, b"MZnew").unwrap();
+        let rename = rename_failing(vec![(new.clone(), exe.clone()), (old.clone(), exe.clone())]);
+        assert_eq!(
+            swap_with(&exe, &new, &no_spawn, &rename),
+            Err("Could not replace tapamori.exe. Rename tapamori.exe.old back to tapamori.exe.".into())
+        );
+        assert_eq!(fs::read(&old).unwrap(), b"MZold");
+        assert_eq!(fs::read(&new).unwrap(), b"MZnew");
+        assert!(!exe.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn swap_restores_when_moving_in_fails() {
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        let new = dir.join("tapamori.exe.new");
+        fs::write(&exe, b"MZold").unwrap();
+        fs::write(&new, b"MZnew").unwrap();
+        let rename = rename_failing(vec![(new.clone(), exe.clone())]);
+        assert_eq!(
+            swap_with(&exe, &new, &no_spawn, &rename),
+            Err("Could not replace tapamori.exe. Nothing was changed.".into())
+        );
+        assert_untouched(&dir, &exe);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn spawn_failure_with_a_failed_restore_says_so() {
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        let new = dir.join("tapamori.exe.new");
+        let old = dir.join("tapamori.exe.old");
+        fs::write(&exe, b"MZold").unwrap();
+        fs::write(&new, b"MZnew").unwrap();
+        let rename = rename_failing(vec![(old.clone(), exe.clone())]);
+        let spawn = |_: &Path| Err(std::io::Error::other("no"));
+        assert_eq!(
+            swap_with(&exe, &new, &spawn, &rename),
+            Err("Could not replace tapamori.exe. Rename tapamori.exe.old back to tapamori.exe.".into())
+        );
+        assert_eq!(fs::read(&old).unwrap(), b"MZold");
         fs::remove_dir_all(&dir).unwrap();
     }
 

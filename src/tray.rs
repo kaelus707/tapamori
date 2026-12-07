@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     mem::size_of,
     ptr::null_mut,
-    sync::atomic::{AtomicPtr, Ordering},
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
 };
 use windows::{
     core::{w, Error, PCWSTR},
@@ -48,12 +48,19 @@ const ICON_RETRY_INTERVAL_MS: u32 = 2_000;
 
 /// The running tray window, for `request_quit` from other threads.
 static WINDOW: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Quits through the tray's own Quit path (icon removed, pairing flushed); false when no tray runs.
-pub fn request_quit() -> bool {
-    let hwnd = WINDOW.load(Ordering::Acquire);
-    !hwnd.is_null()
-        && unsafe { PostMessageW(Some(HWND(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+/// Quits through the tray's own Quit path (icon removed, pairing flushed), now or as soon as the tray runs.
+pub fn request_quit() {
+    QUIT_REQUESTED.store(true, Ordering::SeqCst);
+    post_quit();
+}
+
+fn post_quit() {
+    let hwnd = WINDOW.load(Ordering::SeqCst);
+    if !hwnd.is_null() {
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,7 +192,11 @@ pub fn run(
         }
     }
     state.try_add_icon(false);
-    WINDOW.store(hwnd.0, Ordering::Release);
+    WINDOW.store(hwnd.0, Ordering::SeqCst);
+    // A quit requested before the window existed; a second WM_CLOSE is ignored once the icon is gone.
+    if QUIT_REQUESTED.load(Ordering::SeqCst) {
+        post_quit();
+    }
     state.message_loop()
 }
 
@@ -328,7 +339,7 @@ impl TrayState<'_> {
 
 impl Drop for TrayState<'_> {
     fn drop(&mut self) {
-        WINDOW.store(null_mut(), Ordering::Release);
+        WINDOW.store(null_mut(), Ordering::SeqCst);
         unsafe { SetWindowLongPtrW(self.icon.hWnd, GWLP_USERDATA, 0) };
         self.remove_icon();
         let _ = unsafe { DestroyWindow(self.icon.hWnd) };

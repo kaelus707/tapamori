@@ -57,11 +57,8 @@ impl System for WinSystem {
         update::install(release, &self.exe, &|exe| {
             std::process::Command::new(exe).arg("--after-update").spawn().map(drop)
         })?;
-        if !tray::request_quit() {
-            // Without a tray loop there is no pairing to flush; exiting frees the lock and the port.
-            logln!("[update] no tray to quit through; exiting");
-            std::process::exit(0);
-        }
+        // The tray's Quit flushes pairing; exiting then frees the lock and the port for the new process.
+        tray::request_quit();
         Ok(())
     }
 }
