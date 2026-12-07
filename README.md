@@ -231,7 +231,7 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `url` | Open a link in the default browser. | `target` (required) | no |
 | `multi` | Run a list of steps in order (a macro). | `steps` (required) | no |
 | `volume_up`, `volume_down` | Media keys. They show the current volume. | | yes, on by default |
-| `mute`, `play_pause` | Media keys. They light up while muted or playing. | | yes |
+| `mute`, `play_pause` | Media keys. `mute` is red while the PC is muted and green while its sound is on. `play_pause` lights up while playing and then reads Pause with the pause symbol, else Play. | | yes |
 | `next`, `previous` | Media keys. | | yes |
 | `volume` | A slider (full width by default) that sets the system volume directly, with a quieter and a louder button at its ends (5 % per tap, repeating while held) and the percentage above the knob. Its `label` is read by screen readers; `icon`, `symbol` and `image` are not shown. | | no |
 | `lock` | Lock the PC. | | yes |
@@ -247,8 +247,8 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `obs_transition` | In studio mode, move the preview to program. Fails outside studio mode. | | no |
 | `obs_screenshot` | Save a PNG of the program scene in OBS's recording folder, named `Tapamori yyyy-mm-dd hh-mm-ss.png`. | | no |
 | `discord_mute`, `discord_deafen` | Press Discord's Toggle Mute or Toggle Deafen shortcut. See Discord. | `keys` (optional, default `ctrl+shift+f13` / `ctrl+shift+f14`) | no |
-| `discord_sound` | Mute or unmute Discord's voice audio on the PC. Lights up while muted. See Discord. | | no |
-| `mic_mute` | Mute or unmute the PC's microphones for every app. Lights up while muted. See Discord. | | no |
+| `discord_sound` | Mute or unmute all of Discord's audio on the PC. Red while muted, green while on. See Discord. | | no |
+| `mic_mute` | Mute or unmute the PC's microphones for every app. Red while muted, green while on. See Discord. | | no |
 | `now_playing` | Show the current media title. See Live tiles. | | no |
 | `player` | A media player (full width by default) for Spotify or any player on the PC. See Media player. | `layout` (`compact` or `cover`, optional) | no |
 | `stat` | Show CPU, RAM or the clock. See Live tiles. | `stat` (`cpu`, `ram` or `clock`, required) | no |
@@ -428,9 +428,9 @@ Changes to this section apply without restarting Tapamori. Set it in the app's S
 
 ### Discord
 
-- **Mute** and **Deafen** press a keyboard shortcut, by default `Ctrl+Shift+F13` (Toggle Mute) and `Ctrl+Shift+F14` (Toggle Deafen). No real keyboard has these keys, so they reach no other program. Set them up once in Discord: `User Settings -> Keybinds`, add a keybind for **Toggle Mute**, click the key field and press the Mute button on the iPad; do the same for **Toggle Deafen** with the Deafen button. Discord then reacts while any window has focus, also in a game or in OBS. To use other keys, enter them in the button's `keys` and record those in Discord. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus. Tapamori cannot read Discord's mute state, so these buttons do not light up.
-- **Discord sound** mutes Discord's audio in the Windows volume mixer, so you hear nothing from the call while Discord itself stays unchanged. Tapamori looks on every output device and picks the audio Windows reports as Discord's active one, so notification sounds may go quiet too. The button lights up while muted. When Discord plays no audio, a press shows "Discord is not playing audio". The mute stays in Windows, also after Tapamori or Discord closes, until you press the button again or unmute Discord in the Windows volume mixer.
-- **Microphone** (`mic_mute`) mutes the PC's default microphone in Windows, for every app at once: Discord, OBS, games. When Windows has a different default communications microphone (for calls), that one is muted too. Windows offers no microphone mute for Discord alone; use Mute for that. The button lights up while all of them are muted. Without a microphone a press shows "No microphone found".
+- **Mute** and **Deafen** press a keyboard shortcut, by default `Ctrl+Shift+F13` (Toggle Mute) and `Ctrl+Shift+F14` (Toggle Deafen). No real keyboard has these keys, so they reach no other program. Set them up once in Discord: `User Settings -> Keybinds`, add a keybind for **Toggle Mute**, click the key field and press the Mute button on the iPad; do the same for **Toggle Deafen** with the Deafen button. Discord then reacts while any window has focus, also in a game or in OBS. To use other keys, enter them in the button's `keys` and record those in Discord. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus. Tapamori cannot read Discord's mute state, so these buttons stay neutral.
+- **Discord sound** mutes all of Discord's audio in the Windows volume mixer (the call, notifications and soundboard), on every output device, while Discord itself stays unchanged. It is red while muted and green while Discord can be heard. When Discord plays no audio, a press shows "Discord is not playing audio". The mute stays in Windows, also after Tapamori or Discord closes, until you press the button again or unmute Discord in the Windows volume mixer.
+- **Microphone** (`mic_mute`) mutes the PC's default microphone in Windows, for every app at once: Discord, OBS, games. When Windows has a different default communications microphone (for calls), that one is muted too. Windows offers no microphone mute for Discord alone; use Mute for that. The button is red while all of them are muted and green otherwise. Without a microphone a press shows "No microphone found".
 
 ```toml
 [[button]]

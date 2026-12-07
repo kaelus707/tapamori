@@ -291,8 +291,14 @@ function paintKey(el) {
   if (k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'play_pause' || k === 'now_playing') {
     // A now_playing key with a session follows that session; play_pause follows Windows' current one, as its key does.
     var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'mic_mute' ? s.mic_muted : k === 'now_playing' && s.media ? s.media.playing : s.playing;
-    el.classList.toggle('is-on', on === true);
-    if (on == null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
+    var fill = k === 'mute' || k === 'discord_sound' || k === 'mic_mute';
+    // A mute key is red while muted and green while the sound or microphone is on; unknown stays neutral.
+    el.classList.toggle('is-on', on === true && !fill);
+    el.classList.toggle('st-muted', fill && on === true);
+    el.classList.toggle('st-live', fill && on === false);
+    // Play/Pause names what a press does instead, so it is not also a pressed toggle.
+    if (on == null || k === 'play_pause') el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
+    if (k === 'play_pause') paintPlayPause(el, on);
     if (k === 'now_playing') paintMedia(el, s);
   } else if (k === 'stat') {
     paintTile(el, s.stats);
@@ -323,6 +329,12 @@ function paintVolume(sl) {
   // OPTIMISTIC_MS passed (until then the sent value is the best known one, also as the arrow-key baseline).
   if (sl.value !== null && !busy(sl) && (sl.release || !liveState)) sl.value = null;
   paintSlider(sl);
+}
+
+// Pause while playing, Play otherwise; with no state the button's own label and symbol.
+function paintPlayPause(el, playing) {
+  el.lbl.textContent = playing == null ? el.label : playing ? 'Pause' : 'Play';
+  if (el.sym) setSym(el.sym, playing == null ? el.baseSym : playing ? 'pause' : 'play');
 }
 
 // With a title or artist the key shows them instead of its face; otherwise its normal face and "Nothing playing".
@@ -639,6 +651,7 @@ function face(el, b) {
     ic = span(f, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon);
     ic.setAttribute('aria-hidden', 'true');
   }
+  if (b.symbol && !b.image) { el.sym = ic; el.baseSym = b.symbol; } // play_pause swaps it (paintPlayPause)
   if (b.image) {
     el.imagePath = b.image;
     var cached = images[b.image];
@@ -649,7 +662,7 @@ function face(el, b) {
       attachImage(el, b.image, ic);
     }
   }
-  span(f, 'label', b.label);
+  el.lbl = span(f, 'label', b.label);
 }
 
 // An Iconoir symbol from the sprite; its strokes take the text color.

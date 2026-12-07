@@ -1279,5 +1279,22 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   .toast { transform: translate(-50%, 0); }
 }
 
+/* Mute keys (mute, mic_mute, discord_sound): red while muted, green while the sound or microphone is on, in every
+   design. White ink reads 4.5:1 on both; the muted one also shows its dot, so the state is not color alone. Last in the
+   file and doubled .key, so it outranks the designs' face and hover rules; a flash of ok or error still wins. */
+:root { --st-muted: #c62828; --st-live: #2e7d32; }
+:root .key.key.st-muted:not(.is-ok):not(.is-err) > .face { background: var(--st-muted); color: #fff; }
+:root .key.key.st-live:not(.is-ok):not(.is-err) > .face { background: var(--st-live); color: #fff; }
+:root .key.key.st-muted:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img),
+:root .key.key.st-live:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img),
+:root .key.key.st-muted:not(.is-ok):not(.is-err) .label,
+:root .key.key.st-live:not(.is-ok):not(.is-err) .label { color: #fff; }
+.key.st-muted > .face::after, .key.st-live > .face::after { opacity: 0; }
+.key.st-muted > .face::before, .key.st-live > .face::before { opacity: 0; }
+.key.st-muted .dot { opacity: 1; background: #fff; }
+/* iPad's glyph square would clash with the fill: it turns a white tint. */
+:root[data-theme="ipad"] .key.st-muted:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img),
+:root[data-theme="ipad"] .key.st-live:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img) { background: rgba(255, 255, 255, .22); }
+
 /* Not display:none or visibility:hidden: iOS pauses hidden videos. */
 .keepawake { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
