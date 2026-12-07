@@ -240,8 +240,11 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `lock` | Lock the PC. | | yes |
 | `page` | Switch to another page. | `target` (page name, required) | no |
 | `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
-| `obs_record`, `obs_stream` | Toggle recording or streaming in OBS. | | no |
+| `obs_record`, `obs_stream` | Toggle recording or streaming in OBS. While active, the button shows the elapsed time (`m:ss`, from one hour `h:mm:ss`) in place of its label; a paused recording shows its frozen time. | | no |
 | `obs_mute` | Mute or unmute an OBS audio source. | `target` (source name, required) | no |
+| `obs_volume` | A slider (full width by default, at least 2x1, one row high) for the volume of one OBS audio source. It follows OBS's own fader, so it matches the mixer: the value above the knob reads like OBS (`-8.4 dB`, `-inf dB` at the bottom), the top is 0 dB, and the buttons at the ends step 5 points. Dimmed while OBS is not connected. Not a macro step. | `target` (audio source name, required) | no |
+| `obs_source` | Show or hide a source in a scene. Lit while it is shown. A source inside a group is not found. | `target` (source name) and `scene` (scene name), both required | no |
+| `obs_filter` | Turn a filter of a source or scene on or off. Lit while it is on. | `target` (source or scene name) and `filter` (filter name), both required | no |
 | `obs_record_pause` | Pause or resume the recording. Fails while OBS is not recording. | | no |
 | `obs_replay` | Start or stop the replay buffer. | | no |
 | `obs_replay_save` | Save the replay buffer. Fails while the buffer is off. | | no |
@@ -252,6 +255,7 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `discord_mute`, `discord_deafen` | Press Discord's Toggle Mute or Toggle Deafen shortcut. See Discord. | `keys` (optional, default `ctrl+shift+f13` / `ctrl+shift+f14`) | no |
 | `discord_sound` | Mute or unmute all of Discord's audio on the PC. Red while muted, green while on. See Discord. | | no |
 | `mic_mute` | Mute or unmute the PC's microphones for every app. Red while muted, green while on. See Discord. | | no |
+| `audio_output` | Make a playback device the Windows default for apps, media and calls. `target` is the device's name as Windows shows it (exact, upper and lower case do not matter). Lit while it is the default. A missing device shows "No audio output named ...". Works as a macro step; the editor lists the active devices. | `target` (required) | no |
 | `now_playing` | Show the current media title. See Live tiles. | | no |
 | `player` | A media player (full width by default) for Spotify or any player on the PC. See Media player. | `layout` (`compact` or `cover`, optional) | no |
 | `stat` | Show CPU, RAM or the clock. See Live tiles. | `stat` (`cpu`, `ram` or `clock`, required) | no |
@@ -308,7 +312,7 @@ text = "We are live!\n"
 **`multi`**
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
-- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock`, the OBS actions, the Discord actions and `mic_mute`. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `symbol`, `image` or `color`. A `volume_up` step fires once.
+- Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock`, the OBS actions, the Discord actions, `mic_mute` and `audio_output`. `lock` may only be the last step. `multi`, `page`, `volume`, `now_playing`, `player` and `stat` are not allowed as steps, and steps take no `repeat`, `label`, `symbol`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
@@ -409,15 +413,32 @@ target = "Game"
 label = "Mic"
 action = "obs_mute"
 target = "Mic/Aux"
+
+[[page.button]]
+label = "Mic level"
+action = "obs_volume"
+target = "Mic/Aux"
+
+[[page.button]]
+label = "Camera"
+action = "obs_source"
+target = "Camera"
+scene = "Game"
+
+[[page.button]]
+label = "Blur"
+action = "obs_filter"
+target = "Camera"
+filter = "Blur"
 ```
 
 **OBS** (version 28 or newer): start OBS once, then open the app's Settings and choose **Set up OBS** under Integrations. Tapamori turns on OBS's WebSocket server with a password if needed and fills in `[obs]` for you. It changes OBS's settings only when you choose that button. If the server had to be turned on, restart OBS once. If OBS's server already runs without a password, Tapamori leaves OBS as it is and asks you to turn on authentication in OBS.
 
 To set it up by hand instead: in OBS open `Tools -> WebSocket Server Settings`, tick `Enable WebSocket server`, then use `Show Connect Info` and copy the password into `[obs] password`. Port 4455 is the default. Leave `password` out if OBS has no authentication.
 
-While OBS is connected, the editor offers its scenes and audio sources as a list for `obs_scene` and `obs_mute`. You can still type any name.
+While OBS is connected, the editor offers its scenes, audio sources, the sources of a scene and the filters of a source as lists for `obs_scene`, `obs_mute`, `obs_volume`, `obs_source` and `obs_filter`. You can still type any name.
 
-Buttons light up for the active scene and while recording, streaming, paused, the replay buffer, the virtual camera, studio mode or a mute is on. When OBS cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
+Buttons light up for the active scene and while recording, streaming, paused, the replay buffer, the virtual camera, studio mode, a mute, a shown source or an enabled filter is on. When OBS cannot be reached, its buttons are dimmed with a small offline dot. They stay pressable, and a press then shows the usual error feedback. When OBS refuses a request, the iPad shows "OBS rejected the request"; OBS's own explanation goes only to the log.
 
 OBS behaviours to know:
 
@@ -431,7 +452,22 @@ Changes to this section apply without restarting Tapamori. Set it in the app's S
 
 ### Discord
 
-- **Mute** and **Deafen** press a keyboard shortcut, by default `Ctrl+Shift+F13` (Toggle Mute) and `Ctrl+Shift+F14` (Toggle Deafen). No real keyboard has these keys, so they reach no other program. Set them up once in Discord: `User Settings -> Keybinds`, add a keybind for **Toggle Mute**, click the key field and press the Mute button on the iPad; do the same for **Toggle Deafen** with the Deafen button. Discord then reacts while any window has focus, also in a game or in OBS. To use other keys, enter them in the button's `keys` and record those in Discord. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus. Tapamori cannot read Discord's mute state, so these buttons stay neutral.
+- **Mute** and **Deafen** show and switch Discord's real state once you connect Tapamori to Discord (below). Red means on (muted or deafened), green means off, and a button with no state stays neutral. While deafened, Discord reports Mute as on too, and the Mute button shows that. Without the connection, or while Discord is closed, they press a keyboard shortcut instead, by default `Ctrl+Shift+F13` (Toggle Mute) and `Ctrl+Shift+F14` (Toggle Deafen). No real keyboard has these keys, so they reach no other program. Set them up once in Discord: `User Settings -> Keybinds`, add a keybind for **Toggle Mute**, click the key field and press the Mute button on the iPad; do the same for **Toggle Deafen** with the Deafen button. Discord then reacts while any window has focus, also in a game or in OBS. To use other keys, enter them in the button's `keys` and record those in Discord. Like hotkeys, they do not reach Discord while a window that runs as administrator has focus, and they stay neutral because Tapamori cannot read the state that way.
+- **Connect Discord** (Settings -> Integrations -> Discord) is a one-time setup:
+  1. Create an application at discord.com/developers.
+  2. Under OAuth2, add the redirect `http://localhost`.
+  3. Copy the Client ID and Client Secret into Settings -> Integrations -> Discord, and save.
+  4. Choose **Connect Discord**.
+  5. Approve the dialog that Discord shows (Tapamori waits up to two minutes).
+
+  The settings are a `[discord]` section with `client_id` (17 to 20 digits) and `client_secret`. Like the OBS password, the secret is stored in `tapamori.toml`, is never shown again (the field stays empty, an empty field keeps it, **Clear secret** removes it), and never reaches the iPad. Discord's login (access and refresh token) is stored in `tapamori-discord.json` next to the EXE, only readable by you, and is sent nowhere except to discord.com when it is renewed. Tapamori only talks to a Discord program that runs under the same Windows account. The status (Not set up, Choose Connect Discord, Discord is not running, Connected) shows in Settings and on the Overview.
+
+  ```toml
+  [discord]
+  client_id = "123456789012345678"
+  client_secret = "..."
+  ```
+
 - **Discord sound** mutes all of Discord's audio in the Windows volume mixer (the call, notifications and soundboard), on every output device, while Discord itself stays unchanged. It is red while muted and green while Discord can be heard. When Discord plays no audio, a press shows "Discord is not playing audio". The mute stays in Windows, also after Tapamori or Discord closes, until you press the button again or unmute Discord in the Windows volume mixer.
 - **Microphone** (`mic_mute`) mutes the PC's default microphone in Windows, for every app at once: Discord, OBS, games. When Windows has a different default communications microphone (for calls), that one is muted too. Windows offers no microphone mute for Discord alone; use Mute for that. The button is red while all of them are muted and green otherwise. Without a microphone a press shows "No microphone found".
 
@@ -526,29 +562,57 @@ In Safari on the iPad, tap Share, then **Add to Home Screen**. Tapamori then ope
 
 iPadOS gives the Home Screen app its own storage, so it asks for the pairing code once more and shows up in the Devices list as a separate device, "iPad (Home Screen)".
 
-While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari and as a Home Screen app. Safari does not allow this over plain HTTP in a reliable way, so it may not work on every iPad. If your iPad still goes to sleep, set Auto-Lock to Never in the iPad settings. Either way, keep the iPad on power: a screen that stays on drains the battery.
+While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari and as a Home Screen app. Over plain HTTP Safari does not allow this in a reliable way, so it may not work on every iPad; over the secure connection Safari's Wake Lock keeps the screen on (see Secure connection (HTTPS)). If your iPad still goes to sleep, set Auto-Lock to Never in the iPad settings. Either way, keep the iPad on power: a screen that stays on drains the battery.
+
+## Secure connection (HTTPS)
+
+Turn on **Encrypted connection (HTTPS)** in the app's Settings → Deck and save. It applies at once, without a restart. Tapamori then also speaks HTTPS on the same port, with a certificate from its own local certificate authority, "Tapamori Local CA (<PC name>)". The authority is made once and kept next to the EXE as `tapamori-ca.crt` and `tapamori-ca.key` (limited to your account, like the other data files), so each iPad installs it only once. It can only vouch for private network addresses (10.x, 172.16–31.x, 192.168.x, 100.64–127.x, 127.x), and `localhost`. If the key cannot be protected, the save shows an error and HTTPS stays off. In `tapamori.toml` the setting is `https = true` at the top; a hand edit applies at the next start.
+
+On each iPad, once:
+
+1. Open the deck address as before (`http://…`, or scan the QR code). Tapamori shows the setup page.
+2. **Download the certificate** and tap Allow.
+3. **Install it:** Settings → Profile Downloaded → Install.
+4. **Trust it:** Settings → General → About → Certificate Trust Settings → turn on "Tapamori Local CA".
+5. Back on the setup page, **Continue** becomes available once the iPad trusts the certificate. It opens the deck at `https://…` and brings the pairing along, so no new code is needed. The device key it brings along travelled over plain HTTP before, so on its first use over HTTPS the iPad gets a new key and the old one stops working; the plain address keeps no copy.
+
+While HTTPS is on, other devices get only the setup page over plain HTTP; the deck and its API answer only over HTTPS, so a device that keeps using plain HTTP is blocked, and an iPad still connected over plain HTTP loses its live connection at once. If Tapamori cannot make the certificate when it starts, HTTPS stays on and the deck stays blocked for other devices until it is fixed: the Overview shows "HTTPS could not start" with the reason, and saving the settings again makes the certificate. New iPads set up the certificate first and then pair over HTTPS.
+
+If you think someone could have recorded the old plain-HTTP traffic, choose New pairing code… once after turning HTTPS on. The app on the PC itself keeps working over `http://127.0.0.1`. The app's Overview and Connect list the `https://` addresses; the QR code keeps the `http://` address, which leads a new iPad to the setup page.
+
+**Home Screen app:** it keeps the old `http://` address, which now shows the setup page. Remove it from the Home Screen, open the deck at `https://…` in Safari and add it again. The new app asks for the pairing code once.
+
+**Wake Lock:** on the secure address Safari keeps the screen on while the deck is visible.
+
+**Turning HTTPS off again:** iPads that moved to `https://` lose the connection, because the deck then answers on plain HTTP only. On each iPad, open the `http://` address and enter the pairing code again. Then remove the old device entry in Devices.
 
 ## Updates
 
-Choose **Check for updates…** in the tray menu, or **Check for updates** in the app's Overview or Settings. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, the tray offers to open the download page in your browser, and the app shows a link to it. Tapamori never downloads or installs anything itself, and it never checks on its own: only when you click.
+Choose **Check for updates…** in the tray menu, or **Check for updates** in the app's Overview or Settings. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, the tray asks **Yes** (install it and restart Tapamori), **No** (open the download page in your browser) or **Cancel**, and the app shows a link to the release page and an **Install and restart** button.
+
+Installing downloads `tapamori.exe` and its `tapamori.exe.sha256` from the release, checks that the file matches the SHA-256 hash and is a Windows program, then swaps it in and starts the new version. If the download is damaged or anything fails, nothing is changed and you get a message. The old file stays next to the new one as `tapamori.exe.old` until the new Tapamori starts, then it deletes it. If the swap itself fails midway, rename `tapamori.exe.old` back to `tapamori.exe`. Tapamori must be in a folder you can write to. After the restart the app opens a new tab with "Updated to <version>" in the Overview. A release without the `.sha256` file is only offered as a download page.
+
+Tapamori still never checks on its own and contacts GitHub only when you click **Check for updates** (and then, if you choose to install, to download the two files).
 
 The check is one HTTPS request to `api.github.com`. The check looks at the release GitHub marks as latest. From 0.20.0 that is every new release, also a release candidate (`-rc.N`). See Privacy.
 
 ## Limits
 
-- The connection is plain HTTP and not encrypted. See Security.
+- The connection is plain HTTP and not encrypted unless you turn on HTTPS. See Secure connection (HTTPS) and Security.
 - Hotkeys and typed text do not reach windows that run as administrator, unless Tapamori runs as administrator too.
 - The volume slider does not show the Windows volume overlay.
 - Live values (volume, mute, play/pause) cover only the default output device.
 - The CPU tile counts only the first processor group, that is at most 64 logical CPUs. On a PC with more, the other CPUs are not counted.
 - Each device has at most 4 live connections, for example 4 open tabs. A fifth closes the oldest, and that tab shows no live values until it is reloaded or the deck changes.
-- Safari's Wake Lock needs HTTPS. Tapamori tries another way to keep the screen on while the deck is visible (see Home Screen), but if the iPad still goes to sleep, set Auto-Lock to Never and keep the iPad on power.
+- Safari's Wake Lock needs HTTPS. Without it, Tapamori tries another way to keep the screen on while the deck is visible (see Home Screen), but if the iPad still goes to sleep, set Auto-Lock to Never and keep the iPad on power.
+- HTTPS covers the PC's private network addresses only (see Secure connection (HTTPS)); a public address on the PC is left out of the certificate.
 - Safari on iPadOS is the supported client. Other browsers may work but are not supported.
 
 ## Security
 
-- **Use a trusted network only.** The iPad talks to the PC over plain HTTP on your LAN. Anyone who can watch that traffic can take the pairing code or a device key and control the PC. Use Tapamori only on a network you trust, such as your home network.
-- **Keep Tapamori in your own folder.** Put the EXE in a folder that only you can write, for example under your user profile. Anyone who can write the folder can replace the EXE. From v0.9, Tapamori limits its data files (`tapamori.toml` and its backups, `tapamori-state.json`, `tapamori.log` and `tapamori.log.old`) to your account, SYSTEM and Administrators. It sets this when it writes a file and again at each start. The `images\` folder is not restricted. If a text editor saves `tapamori.toml` as a new file, the file takes the folder's permissions until Tapamori next starts. If other Windows users could read your Tapamori folder before v0.9, choose **New pairing code…** once after updating: it replaces device keys someone could have read, and you then pair your iPad again.
+- **Use a trusted network only.** By default the iPad talks to the PC over plain HTTP on your LAN. Anyone who can watch that traffic can take the pairing code or a device key and control the PC. Use Tapamori only on a network you trust, such as your home network. With HTTPS on (see Secure connection (HTTPS)) the deck's traffic and new pairings are encrypted, and a key moved over from plain HTTP is replaced on first use. Only the setup page and the certificate download stay on plain HTTP, and someone on the network could swap them, so the advice stands.
+- **The certificate authority's key.** `tapamori-ca.key` can sign certificates the iPads trust, but only for private addresses (10.x, 172.16–31.x, 192.168.x, 100.64–127.x, 127.x) and `localhost`. It is limited to your account like the other data files and never leaves the PC. To retire it, turn HTTPS off, delete `tapamori-ca.crt` and `tapamori-ca.key`, and remove the profile on each iPad (Settings → General → VPN & Device Management).
+- **Keep Tapamori in your own folder.** Put the EXE in a folder that only you can write, for example under your user profile. Anyone who can write the folder can replace the EXE. From v0.9, Tapamori limits its data files (`tapamori.toml` and its backups, `tapamori-state.json`, `tapamori.log` and `tapamori.log.old`, plus, as they came later, `tapamori-discord.json`, `tapamori-ca.crt` and `tapamori-ca.key`) to your account, SYSTEM and Administrators. It sets this when it writes a file and again at each start. The `images\` folder is not restricted. If a text editor saves `tapamori.toml` as a new file, the file takes the folder's permissions until Tapamori next starts. If other Windows users could read your Tapamori folder before v0.9, choose **New pairing code…** once after updating: it replaces device keys someone could have read, and you then pair your iPad again.
 - **Pairing lockout.** Wrong codes lock the device address they come from, and a device that keeps guessing only makes its own lock longer. Wrong codes from two or more addresses together, at most 5 counted per address, pause pairing for everyone and change the pairing code. So one device alone cannot lock you out; several working together can pause new pairings for a while. See Pairing.
 - **Live connections.** The deck's live connection accepts only Tapamori's own page: a request from another web page is refused. Each address may have at most 4 live connections that have not proven their pairing yet, and all addresses together 64.
 

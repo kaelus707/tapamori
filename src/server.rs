@@ -3,6 +3,7 @@ use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIM
 use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
+use crate::listener::{Certs, Peer};
 use crate::obs::{self, ObsCommand, ObsError, ObsReply};
 use crate::pairing::{self, same_secret, Change, PairResult, Pairing};
 use crate::{system::System, update};
@@ -11,7 +12,7 @@ use axum::{
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         rejection::{BytesRejection, JsonRejection},
-        ConnectInfo, DefaultBodyLimit, FromRequest, Path as UrlPath, Request, State,
+        ConnectInfo, DefaultBodyLimit, FromRequest, Path as UrlPath, Query, Request, State,
     },
     http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
@@ -49,13 +50,44 @@ pub struct AppState {
     pub editor_secret: String,
     pub images_dir: PathBuf,
     pub obs: obs::ObsHandle,
+    /// Discord's own RPC: mute and deafen through it while connected, the hotkeys otherwise.
+    pub discord_rpc: crate::discord_rpc::DiscordHandle,
+    /// Held while Connect Discord waits for approval; a second request gets 409.
+    pub discord_connect: Arc<tokio::sync::Mutex<()>>,
     /// Held while a macro runs; a second macro press gets 429 instead of waiting.
     pub macro_lock: Arc<tokio::sync::Mutex<()>>,
     /// What the poller reads; set from the deck so nothing is queried for tiles that are not shown.
     pub wants: Arc<crate::audio::Wants>,
     pub discord: Arc<dyn crate::discord::DiscordAudio>,
     pub mic: Arc<dyn crate::mic::MicAudio>,
+    pub output: Arc<dyn crate::output::OutputSwitch>,
     pub system: Arc<dyn System>,
+    /// HTTPS on now; the listener reads it for every TLS connection.
+    pub https: tokio::sync::watch::Sender<bool>,
+    /// The server certificate, made when HTTPS is first turned on (the CA lives next to tapamori.toml).
+    pub certs: Certs,
+    /// Why HTTPS is on without a certificate (startup could not make it); shown in the editor's status.
+    pub https_error: Mutex<Option<String>>,
+}
+
+/// Turns HTTPS on or off at once. On needs the CA and the server certificate; if they cannot be made
+/// (the key's ACL, a full disk), HTTPS stays on without them: fail closed, the LAN gets only the setup page and
+/// TLS handshakes are dropped until an editor save makes the certificate. The error is returned and kept.
+pub fn set_https(st: &AppState, on: bool) -> Result<(), String> {
+    let error = if on { ensure_certs(st).err().map(|e| format!("HTTPS could not start: {e}")) } else { None };
+    st.https.send_replace(on);
+    *st.https_error.lock().unwrap() = error.clone();
+    error.map_or(Ok(()), Err)
+}
+
+fn ensure_certs(st: &AppState) -> Result<(), String> {
+    let mut certs = st.certs.lock().unwrap();
+    if certs.is_none() {
+        let dir = st.config_path.parent().unwrap_or(Path::new("."));
+        let cache = crate::tls::cert_cache(dir)?;
+        *certs = Some(Arc::new(cache));
+    }
+    Ok(())
 }
 
 /// Hands the deck's `[obs]` to its handle; equal settings keep the connection,
@@ -65,6 +97,13 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
         url: o.url.clone(),
         password: o.password.clone(),
         inputs: deck.obs_inputs(),
+        items: deck.obs_items(),
+        filters: deck.obs_filters(),
+        volumes: deck.obs_volumes(),
+    }));
+    st.discord_rpc.configure(deck.discord.as_ref().and_then(|d| {
+        let secret = d.client_secret.clone().filter(|s| !s.is_empty())?;
+        Some(crate::discord_rpc::DiscordSettings { client_id: d.client_id.clone()?, client_secret: secret })
     }));
     let kinds = deck.stat_kinds();
     st.wants.set(
@@ -75,6 +114,7 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
     );
     st.wants.discord.store(deck.shows_discord_sound(), std::sync::atomic::Ordering::Relaxed);
     st.wants.mic.store(deck.shows_mic_mute(), std::sync::atomic::Ordering::Relaxed);
+    st.wants.output.store(deck.shows_audio_output(), std::sync::atomic::Ordering::Relaxed);
 }
 
 type Shared = Arc<AppState>;
@@ -151,7 +191,7 @@ struct PairReq {
     standalone: Option<serde_json::Value>,
 }
 
-async fn pair(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {
+async fn pair(State(st): State<Shared>, ConnectInfo(Peer { addr, .. }): ConnectInfo<Peer>, request: Request) -> Response {
     // A body that trickles in would hold the connection; the limit layer bounds only its size.
     let req = match tokio::time::timeout(PRE_AUTH_TIMEOUT, Json::<PairReq>::from_request(request, &st)).await {
         Ok(Ok(Json(req))) => req,
@@ -240,12 +280,15 @@ fn category(a: &Action) -> &'static str {
         | Action::MicMute => "media",
         Action::Launch { .. } | Action::Url { .. } => "app",
         Action::Hotkey { .. } | Action::Text { .. } | Action::Multi { .. } => "key",
-        Action::Lock | Action::Page { .. } => "system",
+        Action::Lock | Action::Page { .. } | Action::AudioOutput { .. } => "system",
         Action::Stat { .. } => "tile",
         Action::ObsScene { .. }
         | Action::ObsRecord
         | Action::ObsStream
         | Action::ObsMute { .. }
+        | Action::ObsVolume { .. }
+        | Action::ObsSource { .. }
+        | Action::ObsFilter { .. }
         | Action::ObsReplay
         | Action::ObsReplaySave
         | Action::ObsVirtualCam
@@ -310,6 +353,9 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Stat { .. } => Some("stat"),
                         Action::DiscordSound => Some("discord_sound"),
                         Action::MicMute => Some("mic_mute"),
+                        Action::DiscordMute { .. } => Some("discord_mute"),
+                        Action::DiscordDeafen { .. } => Some("discord_deafen"),
+                        Action::AudioOutput { .. } => Some("audio_output"),
                         _ => b.action.obs_kind(),
                     };
                     // "icon": "" only for decks still open from before 0.21, whose check requires a string icon.
@@ -322,8 +368,17 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Page { page } => button["page"] = json!(page),
                         Action::Player { layout } => button["layout"] = json!(layout.as_str()),
                         Action::Stat { stat } => button["stat"] = json!(stat.as_str()),
+                        Action::AudioOutput { device } => button["target"] = json!(device),
                         // The UI lights these by name from the live state.
-                        Action::ObsScene { scene: target } | Action::ObsMute { input: target } => button["target"] = json!(target),
+                        Action::ObsScene { scene: target } | Action::ObsMute { input: target } | Action::ObsVolume { input: target, .. } => button["target"] = json!(target),
+                        Action::ObsSource { scene, source } => {
+                            button["target"] = json!(source);
+                            button["scene"] = json!(scene);
+                        }
+                        Action::ObsFilter { source, filter } => {
+                            button["target"] = json!(source);
+                            button["filter"] = json!(filter);
+                        }
                         _ => {}
                     }
                     id += 1;
@@ -453,7 +508,14 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
                 return err(StatusCode::BAD_REQUEST, "Value must be a whole number from 0 to 100");
             }
         },
-        (Action::Volume { .. }, None) => {
+        (Action::ObsVolume { input, .. }, Some(value)) => match value.as_u64().filter(|v| *v <= 100) {
+            Some(level) => Action::ObsVolume { input, level: Some(level as u8) },
+            None => {
+                logln!("[press] rejected: invalid value {value} for {label}");
+                return err(StatusCode::BAD_REQUEST, "Value must be a whole number from 0 to 100");
+            }
+        },
+        (Action::Volume { .. } | Action::ObsVolume { .. }, None) => {
             logln!("[press] rejected: missing value for {label}");
             return err(StatusCode::BAD_REQUEST, "Missing value");
         }
@@ -586,11 +648,26 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     if action == Action::DiscordSound {
         return run_discord_sound(st).await.map(|_| ());
     }
+    let toggle = match action {
+        Action::DiscordMute { .. } => st.discord_rpc.current().map(|voice| (Some(!voice.mute), None)),
+        Action::DiscordDeafen { .. } => st.discord_rpc.current().map(|voice| (None, Some(!voice.deaf))),
+        _ => None,
+    };
+    if let Some((mute, deaf)) = toggle {
+        // The state follows from Discord's reply; a failed one falls back to the hotkey below.
+        match st.discord_rpc.set(mute, deaf).await {
+            Ok(_) => return Ok(()),
+            Err(e) => logln!("[discord] {e}; using the hotkey"),
+        }
+    }
     if action == Action::MicMute {
         return run_mic_mute(st).await.map(|_| ());
     }
     if let Action::AppVolume { level, target } = action {
         return run_player_command(st, PlayerCmd::AppVolume { level, target }).await;
+    }
+    if let Action::AudioOutput { device } = action {
+        return run_audio_output(st, device).await;
     }
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
@@ -624,6 +701,19 @@ async fn run_mic_mute(st: &AppState) -> Result<bool, Failure> {
     Ok(muted)
 }
 
+/// Makes the named device the Windows default off the async threads and publishes it at once.
+async fn run_audio_output(st: &AppState, device: String) -> Result<(), Failure> {
+    let output = st.output.clone();
+    let job = tokio::task::spawn_blocking(move || crate::output::switch(&*output, &device));
+    let name = match tokio::time::timeout(MEDIA_COMMAND_TIMEOUT, job).await {
+        Ok(Ok(result)) => result.map_err(|e| Failure::new(StatusCode::BAD_GATEWAY, &e))?,
+        Ok(Err(_)) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")),
+        Err(_) => return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "Windows did not switch the audio output in time")),
+    };
+    st.live.send_modify(|s| s.output = Some(name));
+    Ok(())
+}
+
 const CONFIG_CHANGED: &str = "The configuration changed; the macro stopped";
 
 /// OBS actions; the handle bounds its own wait, so nothing here adds a timeout.
@@ -633,6 +723,11 @@ async fn run_integration(st: &AppState, action: Action, approved: Option<&Integr
         Action::ObsRecord => ObsCommand::ToggleRecord,
         Action::ObsStream => ObsCommand::ToggleStream,
         Action::ObsMute { input } => ObsCommand::ToggleMute(input),
+        Action::ObsVolume { input, level: Some(level) } => {
+            ObsCommand::SetVolume { input, db: obs::def_to_db(f64::from(level) / 100.0).max(-100.0) }
+        }
+        Action::ObsSource { scene, source } => ObsCommand::ToggleSource { scene, source },
+        Action::ObsFilter { source, filter } => ObsCommand::ToggleFilter { source, filter },
         Action::ObsReplay => ObsCommand::ToggleReplay,
         Action::ObsReplaySave => ObsCommand::SaveReplay,
         Action::ObsVirtualCam => ObsCommand::ToggleVirtualCam,
@@ -798,24 +893,25 @@ impl Drop for PendingSlot {
 async fn live(
     State(st): State<Shared>,
     Extension(pending): Extension<PendingLive>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if !same_origin(&headers) {
+    if !same_origin(&headers, peer.tls) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(slot) = PendingSlot::take(&pending, addr.ip()) else {
+    let Some(slot) = PendingSlot::take(&pending, peer.addr.ip()) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     // The token message is ~80 bytes and nothing larger ever comes in; cap before auth.
     // The read buffer is allocated up front (128 KiB by default), so keep it small too.
-    ws.read_buffer_size(4096).max_frame_size(256).max_message_size(256).on_upgrade(move |socket| live_socket(st, socket, slot))
+    ws.read_buffer_size(4096).max_frame_size(256).max_message_size(256).on_upgrade(move |socket| live_socket(st, socket, slot, peer))
 }
 
 /// Live state push: first message is `{"token"}`, then the state now and on every change while the token stays valid.
-/// `slot` counts the socket as pending until its token message or the deadline.
-async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
+/// `slot` counts the socket as pending until its token message or the deadline. A plain socket from the LAN ends
+/// once HTTPS is on (4003), as the gate refuses its upgrade from then on.
+async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot, peer: Peer) {
     let token = match tokio::time::timeout(PRE_AUTH_TIMEOUT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<TokenMsg>(&text).ok().map(|m| m.token),
         _ => None,
@@ -834,8 +930,12 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
     let mut paired_alive = true;
     let mut live = st.live.subscribe();
     let mut obs = st.obs.subscribe();
+    let mut discord_rx = st.discord_rpc.subscribe();
+    let mut discord_alive = true;
     // A closed integration channel only switches its branch off; the socket keeps serving the rest.
     let mut obs_alive = true;
+    let plain_lan = !peer.tls && !peer.addr.ip().is_loopback();
+    let mut https = st.https.subscribe();
     let mut recheck = tokio::time::interval(LIVE_RECHECK);
     let mut send_state = true;
     let mut last_sent = String::new();
@@ -845,6 +945,11 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
         }
         if !st.pairing.lock().unwrap().live_ok(&token, id) {
             let close = CloseFrame { code: 4002, reason: "Too many connections".into() };
+            send_bounded(&mut socket, Message::Close(Some(close))).await;
+            return;
+        }
+        if plain_lan && *https.borrow_and_update() {
+            let close = CloseFrame { code: 4003, reason: "Use the secure connection".into() };
             send_bounded(&mut socket, Message::Close(Some(close))).await;
             return;
         }
@@ -870,11 +975,17 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
                 obs_alive = changed.is_ok();
                 send_state = obs_alive;
             }
+            changed = discord_rx.changed(), if discord_alive => {
+                discord_alive = changed.is_ok();
+                send_state = discord_alive;
+            }
             // An unpair or a new code: the check at the top of the loop closes the socket.
             changed = paired.changed(), if paired_alive => {
                 paired_alive = changed.is_ok();
                 send_state = false;
             }
+            // HTTPS turned on: the check at the top of the loop closes a plain LAN socket. The sender lives in `st`.
+            Ok(()) = https.changed(), if plain_lan => send_state = false,
             _ = recheck.tick() => send_state = false,
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
@@ -909,7 +1020,14 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
         let (scenes, inputs) = (deck.obs_scenes(), deck.obs_inputs());
         let muted: serde_json::Map<_, _> =
             o.inputs_muted.into_iter().filter(|(name, _)| inputs.contains(name)).map(|(name, m)| (name, json!(m))).collect();
-        json!({
+        let (item_pairs, filter_pairs) = (deck.obs_items(), deck.obs_filters());
+        let items: Vec<_> = o.items.into_iter().filter(|(pair, _)| item_pairs.contains(pair)).map(|((scene, source), on)| json!({ "scene": scene, "source": source, "on": on })).collect();
+        let filters: Vec<_> = o.filters.into_iter().filter(|(pair, _)| filter_pairs.contains(pair)).map(|((source, filter), on)| json!({ "source": source, "filter": filter, "on": on })).collect();
+        // JSON has no -inf: OBS's own floor of -100 stands for it.
+        let volume_inputs = deck.obs_volumes();
+        let volumes: serde_json::Map<_, _> =
+            o.volumes.into_iter().filter(|(name, _)| volume_inputs.contains(name)).map(|(name, db)| (name, json!(db.max(-100.0)))).collect();
+        let mut obs = json!({
             "scene": o.scene.filter(|scene| scenes.contains(scene)),
             "recording": o.recording,
             "streaming": o.streaming,
@@ -918,7 +1036,19 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "studio": o.studio,
             "record_paused": o.record_paused,
             "inputs_muted": muted,
-        })
+            "items": items,
+            "filters": filters,
+            "volumes": volumes,
+        });
+        // The elapsed time at send time; the deck counts on from it (a paused recording is already frozen).
+        let paused = o.record_paused == Some(true);
+        for (key, time, action) in [("record_ms", o.record_ms, Action::ObsRecord), ("stream_ms", o.stream_ms, Action::ObsStream)] {
+            if let Some((ms, at)) = time.filter(|_| deck.has_button(action.clone())) {
+                let counting = !(key == "record_ms" && paused);
+                obs[key] = json!(if counting { ms + at.elapsed().as_millis() as u64 } else { ms });
+            }
+        }
+        obs
     });
     let kinds = deck.stat_kinds();
     let media = s.media.as_ref().filter(|_| deck.shows_media()).map(|m| {
@@ -960,8 +1090,16 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     if deck.shows_discord_sound() {
         message["discord_sound"] = json!(s.discord_sound);
     }
+    if deck.shows_discord_voice() {
+        if let Some(voice) = st.discord_rpc.current() {
+            message["discord_voice"] = json!({ "mute": voice.mute, "deaf": voice.deaf });
+        }
+    }
     if deck.shows_mic_mute() {
         message["mic_muted"] = json!(s.mic_muted);
+    }
+    if deck.shows_audio_output() {
+        message["output"] = json!(s.output);
     }
     message.to_string()
 }
@@ -975,11 +1113,79 @@ async fn send_bounded(socket: &mut WebSocket, msg: Message) -> bool {
     matches!(tokio::time::timeout(LIVE_RECHECK, socket.send(msg)).await, Ok(Ok(())))
 }
 
-/// No `Origin`, or the one this `Host` serves: a page from elsewhere cannot use the browser's access.
-fn same_origin(headers: &HeaderMap) -> bool {
+/// No `Origin`, or the one this `Host` serves over this connection's scheme: a page from elsewhere (the plain
+/// HTTP page included, once on TLS) cannot use the browser's access.
+fn same_origin(headers: &HeaderMap, tls: bool) -> bool {
+    let scheme = if tls { "https" } else { "http" };
     headers.get(header::ORIGIN).is_none_or(|origin| {
-        headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("http://{host}").as_bytes())
+        headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|host| origin.as_bytes() == format!("{scheme}://{host}").as_bytes())
     })
+}
+
+const HTTPS_ONLY: &str = "Tapamori uses a secure connection now. Open the address again to set it up.";
+/// What plain HTTP from the LAN may still load while HTTPS is on: the setup page's files and the certificate.
+const SETUP_PATHS: [&str; 8] =
+    ["/secure.js", "/secure-core.js", "/app.css", "/icon.png", "/icon-192.png", "/icon-512.png", "/icons.svg", "/tapamori-ca.crt"];
+
+/// While HTTPS is on, plain HTTP from another device gets the setup page at `/` and 403 for the deck and its API.
+/// This PC (the editor) keeps plain HTTP.
+async fn https_gate(State(st): State<Shared>, ConnectInfo(peer): ConnectInfo<Peer>, request: Request, next: Next) -> Response {
+    if peer.tls || peer.addr.ip().is_loopback() || !*st.https.borrow() {
+        return next.run(request).await;
+    }
+    let path = request.uri().path();
+    if matches!(*request.method(), Method::GET | Method::HEAD) {
+        if path == "/" {
+            return (
+                [(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'")],
+                asset("text/html; charset=utf-8", include_bytes!("../web/secure.html")),
+            )
+                .into_response();
+        }
+        if SETUP_PATHS.contains(&path) {
+            return next.run(request).await;
+        }
+    }
+    err(StatusCode::FORBIDDEN, HTTPS_ONLY)
+}
+
+/// DER, which iOS offers to install as a profile.
+async fn ca_certificate(State(st): State<Shared>) -> Response {
+    let certs = st.certs.lock().unwrap().clone();
+    match certs {
+        Some(certs) => ([(header::CONTENT_TYPE, "application/x-x509-ca-cert")], certs.ca_der().to_vec()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A new token for this device, over TLS only: one handed over from the plain address went over the network
+/// in clear. The old token stops working; 401 for an unknown one, as on every authed route.
+async fn rotate_token(State(st): State<Shared>, ConnectInfo(peer): ConnectInfo<Peer>, headers: HeaderMap) -> Response {
+    if !peer.tls {
+        return err(StatusCode::FORBIDDEN, "Use the secure connection");
+    }
+    let Some(old) = bearer(&headers).filter(|t| token_ok(&st, t)) else {
+        return err(StatusCode::UNAUTHORIZED, "Not paired");
+    };
+    let result = st.pairing.lock().unwrap().rotate(old);
+    match result {
+        Ok(Some(token)) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": token }))).into_response(),
+        Ok(None) => err(StatusCode::UNAUTHORIZED, "Not paired"),
+        Err(e) => {
+            let message = format!("Could not save the new key: {e}");
+            logln!("[pair] {message}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, &message)
+        }
+    }
+}
+
+/// Answers only over TLS, and to the setup page on the plain address: a success means the iPad trusts the CA.
+async fn tls_check(ConnectInfo(peer): ConnectInfo<Peer>, headers: HeaderMap) -> Response {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    match host.filter(|_| peer.tls) {
+        Some(host) => (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_ORIGIN, format!("http://{host}"))]).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Only this PC: loopback peer and a loopback `Host` with our port (blocks DNS rebinding).
@@ -995,13 +1201,31 @@ fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
 
 async fn editor_connect(State(st): State<Shared>) -> Response {
     let code = st.pairing.lock().unwrap().code().to_owned();
-    ([(header::CACHE_CONTROL, "no-store")], Json(connect_info(&lan_urls(st.port), &code))).into_response()
+    let https = *st.https.borrow();
+    ([(header::CACHE_CONTROL, "no-store")], Json(connect_info(&lan_urls(st.port, "http"), https, &code))).into_response()
 }
 
-/// Pure so tests do not depend on the machine having a LAN address.
-fn connect_info(urls: &[String], code: &str) -> serde_json::Value {
+fn scheme(st: &AppState) -> &'static str {
+    if *st.https.borrow() { "https" } else { "http" }
+}
+
+/// Pure so tests do not depend on the machine having a LAN address. `urls` are `http://`; with HTTPS the list
+/// shows them as `https://`, while the QR code keeps `http://`, which leads a new iPad to the setup page.
+fn connect_info(urls: &[String], https: bool, code: &str) -> serde_json::Value {
     let qr = urls.first().map(|first| format!("data:image/svg+xml;base64,{}", STANDARD.encode(qr_svg(first))));
-    json!({ "code": code, "urls": urls, "qr": qr, "version": env!("CARGO_PKG_VERSION") })
+    let listed: Vec<String> =
+        urls.iter().map(|u| if https { u.replacen("http://", "https://", 1) } else { u.clone() }).collect();
+    json!({ "code": code, "urls": listed, "qr": qr, "version": env!("CARGO_PKG_VERSION") })
+}
+
+fn discord_status(st: &AppState) -> &'static str {
+    use crate::discord_rpc::DiscordStatus;
+    match st.discord_rpc.status() {
+        DiscordStatus::Off => "off",
+        DiscordStatus::NeedsConnect => "needs_connect",
+        DiscordStatus::NotRunning => "not_running",
+        DiscordStatus::Connected => "connected",
+    }
 }
 
 async fn editor_status(State(st): State<Shared>) -> Response {
@@ -1015,17 +1239,30 @@ async fn editor_status(State(st): State<Shared>) -> Response {
         "disconnected"
     };
     // Same side effects as an iPad poll, so a hand-edited tapamori.toml shows without a deck open.
-    let error = reload_config(&st, &mut st.deck.lock().unwrap());
+    let error = reload_config(&st, &mut st.deck.lock().unwrap()).or_else(|| st.https_error.lock().unwrap().clone());
     let status = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "port": st.port,
-        "urls": lan_urls(st.port),
+        "urls": lan_urls(st.port, scheme(&st)),
         "devices": { "total": devices.len(), "online": online },
         "obs": obs,
+        "discord": discord_status(&st),
         "error": error,
         "autostart": st.system.autostart(),
     });
     ([(header::CACHE_CONTROL, "no-store")], Json(status)).into_response()
+}
+
+/// Asks Discord to approve Tapamori; one at a time, since the dialog waits for the user.
+async fn editor_discord_connect(State(st): State<Shared>) -> Response {
+    let Ok(_running) = st.discord_connect.try_lock() else {
+        return err(StatusCode::CONFLICT, "Discord is already waiting for approval");
+    };
+    if let Err(e) = st.discord_rpc.connect().await {
+        logln!("[discord] connect failed: {e}");
+        return err(StatusCode::BAD_GATEWAY, &e);
+    }
+    Json(json!({ "status": discord_status(&st) })).into_response()
 }
 
 async fn editor_set_autostart(
@@ -1099,13 +1336,17 @@ async fn editor_check_update(State(st): State<Shared>) -> Response {
     };
     let outcome = tokio::task::spawn_blocking(move || {
         let _busy = busy;
-        st.system.check_update()
+        let outcome = st.system.check_update();
+        // Before `_busy` drops, so an install request cannot read the previous check.
+        update::remember(&outcome);
+        outcome
     })
     .await
     .unwrap_or_else(|error| update::Outcome::Failed(error.to_string()));
     let result = match outcome {
-        update::Outcome::Newer { latest, url } => {
-            json!({ "status": "newer", "latest": latest, "url": url })
+        update::Outcome::Newer { latest, url, release } => {
+            let installable = update::installable(&release).is_some();
+            json!({ "status": "newer", "latest": latest, "url": url, "installable": installable })
         }
         update::Outcome::Current | update::Outcome::NoRelease => json!({ "status": "current" }),
         update::Outcome::Failed(error) => {
@@ -1116,9 +1357,37 @@ async fn editor_check_update(State(st): State<Shared>) -> Response {
     Json(result).into_response()
 }
 
+/// Starts the install of the release the last check found; the answer does not wait for it.
+async fn editor_install_update(State(st): State<Shared>) -> Response {
+    let Some(busy) = update::try_begin() else {
+        return err(StatusCode::CONFLICT, "A check or install is already running");
+    };
+    let Some(release) = update::last_installable() else {
+        return err(StatusCode::BAD_REQUEST, "This release cannot be installed automatically");
+    };
+    update::mark_installing();
+    tokio::task::spawn_blocking(move || {
+        let _busy = busy;
+        // A failure is kept in update::install_state for the page to poll.
+        if let Err(error) = st.system.install_update(&release) {
+            logln!("[update] {error}");
+        }
+    });
+    StatusCode::ACCEPTED.into_response()
+}
+
+async fn editor_update_state() -> Response {
+    Json(match update::install_state() {
+        update::InstallState::Idle => json!({ "state": "idle" }),
+        update::InstallState::Installing => json!({ "state": "installing" }),
+        update::InstallState::Failed(error) => json!({ "state": "failed", "error": error }),
+    })
+    .into_response()
+}
+
 /// Editor page: only for this PC, never cached, never framed. It never carries the secret;
 /// loopback means this machine, not this user, so the tray hands it over in the URL fragment.
-async fn edit_page(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+async fn edit_page(State(st): State<Shared>, ConnectInfo(Peer { addr, .. }): ConnectInfo<Peer>, headers: HeaderMap) -> Response {
     if !local_request(st.port, &addr, &headers) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1135,13 +1404,13 @@ async fn edit_page(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Sock
 
 /// All of `/api/editor/*`: local request, the secret, and for writes a same-origin `Origin` if sent.
 /// Runs before any body is read; every failure is a bare 404.
-async fn editor_guard(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
+async fn editor_guard(State(st): State<Shared>, ConnectInfo(peer): ConnectInfo<Peer>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let secret_ok = headers
         .get("x-tapamori-editor")
         .is_some_and(|v| same_secret(v.as_bytes(), st.editor_secret.as_bytes()));
     let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::PATCH | Method::DELETE);
-    if !local_request(st.port, &addr, headers) || !secret_ok || (writes && !same_origin(headers)) {
+    if !local_request(st.port, &peer.addr, headers) || !secret_ok || (writes && !same_origin(headers, peer.tls)) {
         return StatusCode::NOT_FOUND.into_response();
     }
     next.run(request).await
@@ -1217,6 +1486,14 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         Ok(checked) => checked,
         Err(e) => return err(StatusCode::BAD_REQUEST, without_line(&e)),
     };
+    // The certificate first: if it cannot be made, nothing is saved and HTTPS stays as it was.
+    if new.https {
+        if let Err(e) = ensure_certs(&st) {
+            let e = format!("Could not set up HTTPS: {e}");
+            logln!("[editor] {e}");
+            return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+        }
+    }
     // Same rev as the read above, so the passwords kept from it are still the file's.
     let warning = match config::save_with_backup(&st.config_path, &toml, |current| rev_hex(current) == req.rev) {
         Ok(config::Saved::Done) => None,
@@ -1233,10 +1510,25 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
         }
     };
     let restart = new.port != st.config_port;
+    st.https.send_replace(new.https);
+    // On means the certificate exists now (made above); off needs none.
+    *st.https_error.lock().unwrap() = None;
     replace_deck(&st, &mut deck, new);
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
     Json(json!({ "rev": rev_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
+}
+
+async fn editor_audio_outputs(State(st): State<Shared>) -> Response {
+    let output = st.output.clone();
+    match tokio::task::spawn_blocking(move || output.outputs()).await {
+        Ok(Ok(mut names)) => {
+            names.sort();
+            Json(json!({ "names": names })).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, &e),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked"),
+    }
 }
 
 async fn editor_obs_names(st: Shared, command: ObsCommand) -> Response {
@@ -1247,6 +1539,14 @@ async fn editor_obs_names(st: Shared, command: ObsCommand) -> Response {
             let failure = obs_failure(error);
             err(failure.status, &failure.reply)
         }
+    }
+}
+
+/// A list that depends on one query parameter; a missing or empty one is a 400.
+async fn editor_obs_param(st: Shared, mut query: std::collections::HashMap<String, String>, name: &str, command: fn(String) -> ObsCommand) -> Response {
+    match query.remove(name).filter(|value| !value.is_empty()) {
+        Some(value) => editor_obs_names(st, command(value)).await,
+        None => err(StatusCode::BAD_REQUEST, &format!("Needs the `{name}` parameter")),
     }
 }
 
@@ -1652,10 +1952,17 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/open/log", post(editor_open_log))
         .route("/open/toml", post(editor_open_toml))
         .route("/update/check", post(editor_check_update))
+        .route("/update/install", post(editor_install_update))
+        .route("/update/state", get(editor_update_state))
         .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
+        .route("/audio/outputs", get(editor_audio_outputs))
         .route("/obs/scenes", get(|State(st)| editor_obs_names(st, ObsCommand::ListScenes)))
         .route("/obs/inputs", get(|State(st)| editor_obs_names(st, ObsCommand::ListInputs)))
-        .route("/obs/setup", post(editor_obs_setup).layer(Extension(obs_appdata)))
+        .route("/obs/sources", get(|State(st)| editor_obs_names(st, ObsCommand::ListSources)))
+        .route("/obs/items", get(|State(st), Query(q)| editor_obs_param(st, q, "scene", |scene| ObsCommand::ListItems { scene })))
+        .route("/obs/filters", get(|State(st), Query(q)| editor_obs_param(st, q, "source", |source| ObsCommand::ListFilters { source })))
+        .route("/discord/connect", post(editor_discord_connect))
+.route("/obs/setup", post(editor_obs_setup).layer(Extension(obs_appdata)))
         .method_not_allowed_fallback(|| async { StatusCode::NOT_FOUND })
         .route_layer(middleware::from_fn_with_state(state.clone(), editor_guard));
     Router::new()
@@ -1675,6 +1982,7 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/presets.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/presets.js")) }))
         .route("/player-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/player-core.js")) }))
         .route("/grid-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/grid-core.js")) }))
+        .route("/obs-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/obs-core.js")) }))
         .route("/keepawake.mp4", get(keepawake))
         .route("/editor.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/editor.css")) }))
         .route("/editor.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/editor.js")) }))
@@ -1686,6 +1994,12 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/api/image/{name}", get(get_image))
         .route("/api/cover/{rev}", get(get_cover))
         .route("/api/live", get(live).layer(Extension(PendingLive::default())))
+        .route("/secure.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/secure.js")) }))
+        .route("/secure-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/secure-core.js")) }))
+        .route("/tapamori-ca.crt", get(ca_certificate))
+        .route("/api/tls-check", get(tls_check))
+        .route("/api/token/rotate", post(rotate_token))
+        .layer(middleware::from_fn_with_state(state.clone(), https_gate))
         .with_state(state)
 }
 
@@ -1707,6 +2021,7 @@ mod tests {
         SetAutostart(bool),
         OpenFile(PathBuf, bool),
         CheckUpdate,
+        InstallUpdate(String),
     }
 
     #[derive(Default)]
@@ -1715,6 +2030,7 @@ mod tests {
         autostart_error: Mutex<Option<String>>,
         open_error: Mutex<Option<String>>,
         updates: Mutex<VecDeque<update::Outcome>>,
+        install_error: Mutex<Option<String>>,
         calls: Mutex<Vec<SystemCall>>,
         log_path: PathBuf,
     }
@@ -1756,6 +2072,14 @@ mod tests {
                 .pop_front()
                 .expect("scripted update result")
         }
+
+        fn install_update(&self, release: &update::Release) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(SystemCall::InstallUpdate(release.name.clone()));
+            self.install_error.lock().unwrap().clone().map_or(Ok(()), Err)
+        }
     }
 
     struct RecordingMedia {
@@ -1789,10 +2113,12 @@ mod tests {
         cfg: PathBuf,
         discord: Arc<crate::discord::FakeDiscord>,
         mic: Arc<crate::mic::FakeMic>,
+        output: Arc<crate::output::FakeOutput>,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
         // Keeps `send` working before any socket subscribes.
         _live_rx: tokio::sync::watch::Receiver<crate::audio::LiveState>,
         obs: obs::TestObs,
+        rpc: crate::discord_rpc::TestDiscord,
         system: Arc<FakeSystem>,
     }
 
@@ -1821,8 +2147,10 @@ mod tests {
         });
         let (live_tx, live_rx) = tokio::sync::watch::channel(crate::audio::LiveState::default());
         let (obs, test_obs) = obs::test_handle();
+        let (discord_rpc, test_rpc) = crate::discord_rpc::test_handle();
         let discord = Arc::new(crate::discord::FakeDiscord(Mutex::new(Some(false))));
         let mic = Arc::new(crate::mic::FakeMic(Mutex::new(vec![false, false])));
+        let output = Arc::new(crate::output::FakeOutput::new(&["B", "A"]));
         let system = Arc::new(FakeSystem {
             log_path: dir.join("fake.log"),
             ..Default::default()
@@ -1841,15 +2169,21 @@ mod tests {
             editor_secret: crate::pairing::random_hex(),
             images_dir: dir.join("images"),
             obs,
+            discord_rpc,
+            discord_connect: Default::default(),
             macro_lock: Default::default(),
             wants: Default::default(),
             discord: discord.clone(),
             mic: mic.clone(),
+            output: output.clone(),
             system: system.clone(),
+            https: tokio::sync::watch::channel(false).0,
+            certs: Default::default(),
+            https_error: Default::default(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app =
-            router(state.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
+            router(state.clone()).layer(MockConnectInfo(plain(LOCAL)));
         Fx {
             app,
             state,
@@ -1858,9 +2192,11 @@ mod tests {
             cfg,
             discord,
             mic,
+            output,
             live_tx,
             _live_rx: live_rx,
             obs: test_obs,
+            rpc: test_rpc,
             system,
         }
     }
@@ -2033,13 +2369,19 @@ mod tests {
             editor_secret: crate::pairing::random_hex(),
             images_dir: f.cfg.with_file_name("images"),
             obs: f.state.obs.clone(),
+            discord_rpc: f.state.discord_rpc.clone(),
+            discord_connect: Default::default(),
             macro_lock: Default::default(),
             wants: Default::default(),
             discord: f.state.discord.clone(),
             mic: f.state.mic.clone(),
+            output: f.state.output.clone(),
             system: f.system.clone(),
+            https: tokio::sync::watch::channel(false).0,
+            certs: Default::default(),
+            https_error: Default::default(),
         });
-        f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
+        f.app = router(st.clone()).layer(MockConnectInfo(plain(LOCAL)));
         f.state = st;
         let t = pair(&f).await;
         let rev = deck_rev(&f, &t).await;
@@ -2367,18 +2709,22 @@ mod tests {
     fn connect_info_has_qr_urls_and_code() {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let urls = ["http://192.168.2.112:7878".to_owned(), "http://10.0.0.5:7878".to_owned()];
-        let info = connect_info(&urls, "482913");
+        let info = connect_info(&urls, false, "482913");
         assert_eq!(info["code"], "482913");
         assert_eq!(info["urls"], json!(urls));
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         let qr = info["qr"].as_str().unwrap();
         let svg = STANDARD.decode(qr.strip_prefix("data:image/svg+xml;base64,").expect(qr)).unwrap();
         assert!(svg.starts_with(b"<svg"));
+        // With HTTPS the list shows the secure addresses; the QR code keeps http, which leads to the setup page.
+        let secure = connect_info(&urls, true, "482913");
+        assert_eq!(secure["urls"], json!(["https://192.168.2.112:7878", "https://10.0.0.5:7878"]));
+        assert_eq!(secure["qr"], info["qr"]);
     }
 
     #[test]
     fn connect_info_without_network() {
-        let info = connect_info(&[], "482913");
+        let info = connect_info(&[], false, "482913");
         assert_eq!(info["urls"], json!([]));
         assert_eq!(info["qr"], Value::Null);
         assert_eq!(info["code"], "482913");
@@ -2550,7 +2896,15 @@ mod tests {
 
     /// Sends from the given peer; returns status, headers and the body bytes.
     async fn send_raw(f: &Fx, peer: [u8; 4], req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let app = router(f.state.clone()).layer(MockConnectInfo(SocketAddr::from((peer, 5555))));
+        send_peer(f, plain(peer), req).await
+    }
+
+    fn plain(ip: [u8; 4]) -> Peer {
+        Peer { addr: SocketAddr::from((ip, 5555)), tls: false }
+    }
+
+    async fn send_peer(f: &Fx, peer: Peer, req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let app = router(f.state.clone()).layer(MockConnectInfo(peer));
         let res = app.oneshot(req).await.unwrap();
         let (parts, body) = res.into_parts();
         (parts.status, parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
@@ -2586,9 +2940,10 @@ mod tests {
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "port": 54321,
-                "urls": lan_urls(54321),
+                "urls": lan_urls(54321, "http"),
                 "devices": { "total": 2, "online": 1 },
                 "obs": "off",
+                "discord": "off",
                 "error": null,
                 "autostart": true,
             }),
@@ -2729,22 +3084,144 @@ mod tests {
         }
     }
 
+    /// A newer outcome; `installable` gives it the two assets (loopback URLs pass in tests).
+    fn newer_outcome(installable: bool) -> update::Outcome {
+        let asset = |name: &str| update::Asset {
+            name: name.into(),
+            url: format!("http://127.0.0.1:1/{name}"),
+        };
+        update::Outcome::Newer {
+            latest: "v0.16.0".into(),
+            url: "https://example.invalid/tapamori".into(),
+            release: update::Release {
+                version: update::parse_version("0.16.0").unwrap(),
+                name: "v0.16.0".into(),
+                url: String::new(),
+                assets: if installable {
+                    vec![asset("tapamori.exe"), asset("tapamori.exe.sha256")]
+                } else {
+                    vec![]
+                },
+            },
+        }
+    }
+
+    async fn post_update(f: &Fx, route: &str) -> (StatusCode, Value) {
+        let req = editor_req(f, "POST", route, None);
+        let (status, value, _, _) = send(f, LOCAL, req).await;
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn check_reports_installable() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let f = fx();
+        f.system
+            .updates
+            .lock()
+            .unwrap()
+            .extend([newer_outcome(true), newer_outcome(false)]);
+        for installable in [true, false] {
+            let (status, value) = post_update(&f, "/api/editor/update/check").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(value["installable"], json!(installable));
+        }
+    }
+
+    #[tokio::test]
+    async fn editor_install_returns_202_and_calls_system() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let f = fx();
+        f.system.updates.lock().unwrap().push_back(newer_outcome(true));
+        post_update(&f, "/api/editor/update/check").await;
+        let (status, _) = post_update(&f, "/api/editor/update/install").await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        // The install runs on a blocking thread after the answer.
+        for _ in 0..100 {
+            let called = f.system.calls.lock().unwrap().contains(&SystemCall::InstallUpdate("v0.16.0".into()));
+            // The gate frees when the blocking task ends; the next test needs it free.
+            if called && update::try_begin().is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("install_update was not called or never finished");
+    }
+
+    #[tokio::test]
+    async fn editor_install_409_while_busy() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let _busy = update::try_begin().unwrap();
+        let f = fx();
+        let (status, _) = post_update(&f, "/api/editor/update/install").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(f.system.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn editor_install_400_when_not_installable() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let f = fx();
+        f.system.updates.lock().unwrap().extend([newer_outcome(false), update::Outcome::Current]);
+        // A newer but not installable release, then no newer release at all.
+        for _ in 0..2 {
+            post_update(&f, "/api/editor/update/check").await;
+            let (status, value) = post_update(&f, "/api/editor/update/install").await;
+            assert_eq!(
+                (status, value),
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": "This release cannot be installed automatically" })
+                )
+            );
+        }
+        assert!(!f.system.calls.lock().unwrap().iter().any(|c| matches!(c, SystemCall::InstallUpdate(_))));
+        assert!(update::try_begin().is_some(), "a refused install frees the gate");
+    }
+
+    #[tokio::test]
+    async fn update_state_route_reports_a_real_failure_then_installing() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let _install = update::INSTALL_TEST_LOCK.lock().unwrap();
+        let f = fx();
+        // A real install against a loopback port nobody listens on fails at the download.
+        let release = match newer_outcome(true) {
+            update::Outcome::Newer { mut release, .. } => {
+                release.version = update::parse_version("99.0.0").unwrap();
+                release
+            }
+            _ => unreachable!(),
+        };
+        let exe = std::env::temp_dir().join(format!("tapamori-srv-{}.exe", rand::random::<u64>()));
+        let spawn = |_: &Path| -> std::io::Result<()> { panic!("spawned") };
+        assert!(update::install(&release, &exe, &spawn).is_err());
+        let state = || async {
+            let req = editor_req(&f, "GET", "/api/editor/update/state", None);
+            let (status, value, _, _) = send(&f, LOCAL, req).await;
+            assert_eq!(status, StatusCode::OK);
+            value
+        };
+        assert_eq!(
+            state().await,
+            json!({ "state": "failed", "error": "Could not download the update." })
+        );
+        update::mark_installing();
+        assert_eq!(state().await, json!({ "state": "installing" }));
+    }
+
     #[tokio::test]
     async fn update_check_maps_outcomes() {
         let _guard = update::CHECK_TEST_LOCK.lock().await;
         let f = fx();
         let url = "https://example.invalid/tapamori";
         f.system.updates.lock().unwrap().extend([
-            update::Outcome::Newer {
-                latest: "v0.16.0".into(),
-                url: url.into(),
-            },
+            newer_outcome(false),
             update::Outcome::Current,
             update::Outcome::NoRelease,
             update::Outcome::Failed("timeout".into()),
         ]);
         for expected in [
-            json!({ "status": "newer", "latest": "v0.16.0", "url": url }),
+            json!({ "status": "newer", "latest": "v0.16.0", "url": url, "installable": false }),
             json!({ "status": "current" }),
             json!({ "status": "current" }),
             json!({ "status": "failed", "error": "timeout" }),
@@ -3436,7 +3913,7 @@ mod tests {
     async fn serve(app: Router) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = app.into_make_service_with_connect_info::<SocketAddr>();
+        let app = app.into_make_service_with_connect_info::<Peer>();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     }
@@ -3964,6 +4441,256 @@ mod tests {
         live_json(next_msg(&mut ws).await);
     }
 
+    const LAN: [u8; 4] = [192, 168, 1, 9];
+    const HTTPS_ONLY: &str = "Tapamori uses a secure connection now. Open the address again to set it up.";
+
+    fn lan_get(uri: &str) -> Request<Body> {
+        Request::builder().uri(uri).header("host", "192.168.1.2:7995").body(Body::empty()).unwrap()
+    }
+
+    fn ws_get(uri: &str) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .header("host", "192.168.1.2:7995")
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn plain_http_lan_gets_only_setup_routes_when_https_on() {
+        let f = fx();
+        set_https(&f.state, true).unwrap();
+        let (s, _, _, body) = send(&f, LAN, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("data-tapamori-setup"), "{body}");
+        for uri in ["/secure.js", "/secure-core.js", "/app.css", "/icon.png", "/icon-192.png", "/icon-512.png", "/icons.svg"] {
+            let (s, _, _) = send_raw(&f, LAN, lan_get(uri)).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+        }
+        let (s, h, der) = send_raw(&f, LAN, lan_get("/tapamori-ca.crt")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h["content-type"], "application/x-x509-ca-cert");
+        let (_, ca) = x509_parser::parse_x509_certificate(&der).unwrap();
+        assert!(ca.is_ca());
+        for uri in ["/api/deck", "/app.js", "/manifest.webmanifest", "/edit", "/api/editor/status", "/api/tls-check"] {
+            let (s, v, _, _) = send(&f, LAN, lan_get(uri)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{uri}");
+            assert_eq!(v["error"], HTTPS_ONLY, "{uri}");
+        }
+        let pair = Request::builder().method("POST").uri("/api/pair").header("content-type", "application/json").body(Body::from(r#"{"code":"000000"}"#)).unwrap();
+        assert_eq!(send(&f, LAN, pair).await.0, StatusCode::FORBIDDEN);
+        let (s, v, _, _) = send(&f, LAN, ws_get("/api/live")).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(v["error"], HTTPS_ONLY);
+    }
+
+    #[tokio::test]
+    async fn loopback_plain_http_unchanged_when_https_on() {
+        let f = fx();
+        f.state.https.send_replace(true);
+        let port = f.state.port;
+        let page = Request::builder().uri("/edit").header("host", format!("127.0.0.1:{port}")).body(Body::empty()).unwrap();
+        let (s, _, _, body) = send(&f, LOCAL, page).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("/editor.js"));
+        let (s, _, _, body) = send(&f, LOCAL, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("/app.js") && !body.contains("data-tapamori-setup"));
+        assert_eq!(send(&f, LOCAL, lan_get("/api/deck")).await.0, StatusCode::UNAUTHORIZED);
+        let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn tls_peer_gets_everything_and_tls_check_has_cors() {
+        let f = fx();
+        f.state.https.send_replace(true);
+        let tls = Peer { addr: SocketAddr::from(([192, 168, 1, 2], 5555)), tls: true };
+        let (s, h, body) = send_peer(&f, tls, lan_get("/api/tls-check")).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(h["access-control-allow-origin"], "http://192.168.1.2:7995");
+        assert!(body.is_empty());
+        let (s, _, body) = send_peer(&f, tls, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains("/app.js") && body.contains("/secure-core.js") && !body.contains("data-tapamori-setup"));
+        assert_eq!(send_peer(&f, tls, lan_get("/app.js")).await.0, StatusCode::OK);
+        assert_eq!(send_peer(&f, tls, lan_get("/api/deck")).await.0, StatusCode::UNAUTHORIZED);
+        // Plain HTTP never answers the check, so the setup page only sees it through a trusted certificate.
+        assert_eq!(send(&f, LOCAL, lan_get("/api/tls-check")).await.0, StatusCode::NOT_FOUND);
+    }
+
+    fn authed(method: &str, uri: &str, token: &str) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "192.168.1.2:7995")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rotate_issues_new_token_keeps_device_and_revokes_old() {
+        let f = fx();
+        f.state.https.send_replace(true);
+        let old = pair(&f).await;
+        let before = f.state.pairing.lock().unwrap().devices();
+        let tls = Peer { addr: SocketAddr::from(([192, 168, 1, 2], 5555)), tls: true };
+        let (s, _, body) = send_peer(&f, tls, authed("POST", "/api/token/rotate", &old)).await;
+        assert_eq!(s, StatusCode::OK);
+        let new = serde_json::from_slice::<Value>(&body).unwrap()["token"].as_str().unwrap().to_owned();
+        assert!(new.len() == 64 && new.bytes().all(|b| b.is_ascii_hexdigit()) && new != old);
+        assert_eq!(send_peer(&f, tls, authed("GET", "/api/deck", &old)).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send_peer(&f, tls, authed("GET", "/api/deck", &new)).await.0, StatusCode::OK);
+        let after = f.state.pairing.lock().unwrap().devices();
+        assert_eq!(after.len(), 1);
+        assert_eq!((&after[0].id, &after[0].label, after[0].paired_at), (&before[0].id, &before[0].label, before[0].paired_at));
+        // Saved: a restart keeps the new token and not the old one.
+        let (reloaded, _) = Pairing::load_or_create(&f.cfg.with_file_name("state.json")).unwrap();
+        assert!(reloaded.is_paired(&new) && !reloaded.is_paired(&old));
+        // The old token is unknown now: 401, like every authed route.
+        assert_eq!(send_peer(&f, tls, authed("POST", "/api/token/rotate", &old)).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rotate_refused_over_plain_http() {
+        let f = fx();
+        let t = pair(&f).await;
+        for https in [false, true] {
+            f.state.https.send_replace(https);
+            for peer in [LOCAL, LAN] {
+                assert_eq!(send(&f, peer, authed("POST", "/api/token/rotate", &t)).await.0, StatusCode::FORBIDDEN, "{peer:?} https={https}");
+            }
+        }
+        assert!(f.state.pairing.lock().unwrap().is_paired(&t));
+    }
+
+    #[test]
+    fn same_origin_uses_connection_scheme() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "192.168.1.2:7995".parse().unwrap());
+        assert!(same_origin(&h, true) && same_origin(&h, false), "no Origin");
+        h.insert(header::ORIGIN, "http://192.168.1.2:7995".parse().unwrap());
+        assert!(!same_origin(&h, true));
+        assert!(same_origin(&h, false));
+        h.insert(header::ORIGIN, "https://192.168.1.2:7995".parse().unwrap());
+        assert!(same_origin(&h, true));
+        assert!(!same_origin(&h, false));
+    }
+
+    #[tokio::test]
+    async fn https_off_behaves_like_before() {
+        let f = fx();
+        assert!(!*f.state.https.borrow());
+        let (s, _, _, body) = send(&f, LAN, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("/app.js") && !body.contains("data-tapamori-setup"));
+        assert_eq!(send(&f, LAN, lan_get("/api/deck")).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(&f, LAN, lan_get("/app.js")).await.0, StatusCode::OK);
+        assert_eq!(send(&f, LAN, lan_get("/api/tls-check")).await.0, StatusCode::NOT_FOUND);
+        // No certificate yet: nothing to download.
+        assert_eq!(send(&f, LAN, lan_get("/tapamori-ca.crt")).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn editor_save_turns_https_on_and_off_live() {
+        let f = fx();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["https"] = json!(true);
+        let (s, saved) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{saved}");
+        assert_eq!(saved["restart"], false);
+        assert!(*f.state.https.borrow());
+        assert!(f.state.certs.lock().unwrap().is_some());
+        assert!(f.cfg.with_file_name("tapamori-ca.crt").exists());
+        assert!(std::fs::read_to_string(&f.cfg).unwrap().contains("https = true"));
+        assert_eq!(get_config(&f).await["config"]["https"], true);
+        config["https"] = json!(false);
+        let (s, _) = put_config(&f, &saved["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!*f.state.https.borrow());
+    }
+
+    #[tokio::test]
+    async fn editor_save_keeps_https_off_when_the_certificate_fails() {
+        let f = fx();
+        // A folder where the key file goes: the CA cannot be written.
+        std::fs::create_dir(f.cfg.with_file_name("tapamori-ca.key")).unwrap();
+        let before = std::fs::read(&f.cfg).unwrap();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["https"] = json!(true);
+        let (s, body) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(body["error"].as_str().unwrap().starts_with("Could not set up HTTPS"), "{body}");
+        assert!(!*f.state.https.borrow());
+        assert_eq!(std::fs::read(&f.cfg).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn turning_https_on_closes_plain_lan_live_sockets() {
+        let f = fx();
+        let t = pair(&f).await;
+        // A real socket whose router sees a LAN peer over plain HTTP.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lan_addr = listener.local_addr().unwrap();
+        let app = router(f.state.clone()).layer(MockConnectInfo(plain(LAN)));
+        tokio::spawn(async move { axum::serve(listener, app.into_make_service()).await.unwrap() });
+        let mut lan = live_connect(lan_addr, Some(&t)).await;
+        live_json(next_msg(&mut lan).await);
+        let mut local = live_connect(live_server(&f).await, Some(&t)).await;
+        live_json(next_msg(&mut local).await);
+        f.state.https.send_replace(true);
+        match next_msg(&mut lan).await {
+            WsMsg::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 4003),
+            other => panic!("expected close 4003, got {other:?}"),
+        }
+        // This PC's plain socket keeps its live state.
+        f.live_tx.send(crate::audio::LiveState { volume: Some(12), ..Default::default() }).unwrap();
+        assert_eq!(live_json(next_msg(&mut local).await)["volume"], 12);
+    }
+
+    #[tokio::test]
+    async fn https_on_without_certificate_fails_closed() {
+        let f = fx();
+        let key = f.cfg.with_file_name("tapamori-ca.key");
+        std::fs::create_dir(&key).unwrap();
+        let error = set_https(&f.state, true).unwrap_err();
+        assert!(error.starts_with("HTTPS could not start: "), "{error}");
+        assert!(*f.state.https.borrow() && f.state.certs.lock().unwrap().is_none());
+        // The LAN gets the setup page and nothing else.
+        let (s, _, _, body) = send(&f, LAN, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("data-tapamori-setup"), "{body}");
+        for uri in ["/api/deck", "/app.js", "/api/editor/status"] {
+            let (s, v, _, _) = send(&f, LAN, lan_get(uri)).await;
+            assert_eq!((s, &v["error"]), (StatusCode::FORBIDDEN, &json!(HTTPS_ONLY)), "{uri}");
+        }
+        let pair = Request::builder().method("POST").uri("/api/pair").header("content-type", "application/json").body(Body::from(r#"{"code":"000000"}"#)).unwrap();
+        assert_eq!(send(&f, LAN, pair).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&f, LAN, ws_get("/api/live")).await.0, StatusCode::FORBIDDEN);
+        // This PC's editor still works and shows why.
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["error"], json!(error));
+        // A save that can make the certificate turns TLS on and clears the error.
+        std::fs::remove_dir(&key).unwrap();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["https"] = json!(true);
+        let (s, saved) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{saved}");
+        assert!(f.state.certs.lock().unwrap().is_some());
+        let (_, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert!(v["error"].is_null(), "{v}");
+    }
+
     const INTEGRATION_TOML: &str = "[obs]\npassword = 'hunter2-obs'\n\
         [[page]]\nname='Main'\n\
         [[page.button]]\nlabel='Scene'\nicon='S'\naction='obs_scene'\ntarget='Spiel'\n\
@@ -4059,7 +4786,7 @@ mod tests {
             req.headers_mut().remove("x-tapamori-editor");
         }
         let app = router_with_obs_config(f.state.clone(), Some(f.cfg.with_file_name("appdata")))
-            .layer(MockConnectInfo(SocketAddr::from((LOCAL, 5555))));
+            .layer(MockConnectInfo(plain(LOCAL)));
         let response = app.oneshot(req).await.unwrap();
         let (parts, body) = response.into_parts();
         let bytes = body.collect().await.unwrap().to_bytes();
@@ -4116,6 +4843,9 @@ mod tests {
             url: fake.url.clone(),
             password: None,
             inputs: vec![],
+            items: vec![],
+            filters: vec![],
+            volumes: vec![],
         }));
         let _ = tokio::time::timeout(Duration::from_secs(2), state_rx.wait_for(|s| s.is_some()))
             .await
@@ -4571,6 +5301,7 @@ mod tests {
             studio: None,
             record_paused: Some(true),
             inputs_muted: [("Mic".to_owned(), true), ("Other".to_owned(), false)].into(),
+            ..obs::ObsState::default()
         })
     }
 
@@ -4593,7 +5324,8 @@ mod tests {
             v["obs"],
             json!({
                 "scene": "Spiel", "recording": true, "streaming": false, "inputs_muted": { "Mic": true },
-                "replay": true, "virtualcam": false, "studio": null, "record_paused": true
+                "replay": true, "virtualcam": false, "studio": null, "record_paused": true,
+                "items": [], "filters": [], "volumes": {}
             })
         );
 
@@ -4608,6 +5340,195 @@ mod tests {
         let v: Value = serde_json::from_str(&texts[2]).unwrap();
         assert_eq!(v["obs"], Value::Null);
         assert!(texts.iter().all(|t| !t.contains("Geheim") && !t.contains("Other")), "{texts:?}");
+    }
+
+    const ITEM_TOML: &str = "port = 0\n[obs]\n\
+        [[button]]\nlabel='Cam'\naction='obs_source'\ntarget='Cam'\nscene='Game'\n\
+        [[button]]\nlabel='Blur'\naction='obs_filter'\ntarget='Cam'\nfilter='Blur'\n";
+
+    #[tokio::test]
+    async fn deck_json_carries_scene_and_filter() {
+        let f = fx_with(ITEM_TOML, config::parse(ITEM_TOML).unwrap());
+        let t = pair(&f).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let buttons = all_buttons(&v);
+        assert_eq!((buttons[0]["kind"].clone(), buttons[1]["kind"].clone()), (json!("obs_source"), json!("obs_filter")));
+        assert_eq!((buttons[0]["target"].clone(), buttons[0]["scene"].clone()), (json!("Cam"), json!("Game")));
+        assert_eq!((buttons[1]["target"].clone(), buttons[1]["filter"].clone()), (json!("Cam"), json!("Blur")));
+        assert!(buttons[0].get("filter").is_none() && buttons[1].get("scene").is_none());
+        assert_eq!(buttons[0]["cat"], "plugin");
+    }
+
+    #[tokio::test]
+    async fn live_message_lists_only_deck_items_and_filters() {
+        let f = fx_with(ITEM_TOML, config::parse(ITEM_TOML).unwrap());
+        let t = pair(&f).await;
+        let pair_of = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        f.obs.state.send(Some(obs::ObsState {
+            items: [(pair_of("Game", "Cam"), true), (pair_of("Game", "Geheim"), true)].into(),
+            filters: [(pair_of("Cam", "Blur"), false), (pair_of("Cam", "Geheim"), true)].into(),
+            ..obs::ObsState::default()
+        })).unwrap();
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let text = live_text(next_msg(&mut ws).await);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["obs"]["items"], json!([{ "scene": "Game", "source": "Cam", "on": true }]));
+        assert_eq!(v["obs"]["filters"], json!([{ "source": "Cam", "filter": "Blur", "on": false }]));
+        assert!(!text.contains("Geheim"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn press_obs_source_and_filter_map_to_commands() {
+        let mut f = fx_with(ITEM_TOML, config::parse(ITEM_TOML).unwrap());
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        for (id, want) in [
+            ObsCommand::ToggleSource { scene: "Game".into(), source: "Cam".into() },
+            ObsCommand::ToggleFilter { source: "Cam".into(), filter: "Blur".into() },
+        ].into_iter().enumerate() {
+            let (s, v, cmd) = press_obs(&f, &mut commands, &t, &rev, id, Ok(())).await;
+            assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+            assert_eq!(cmd, want);
+        }
+    }
+
+    const VOLUME_TOML: &str = "port = 0\n[obs]\n[[button]]\nlabel='Mic'\naction='obs_volume'\ntarget='Mic/Aux'\n";
+
+    #[tokio::test]
+    async fn obs_volume_press_sets_input_volume_db() {
+        let mut f = fx_with(VOLUME_TOML, config::parse(VOLUME_TOML).unwrap());
+        let mut commands = take_commands(&mut f);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (_, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let button = &all_buttons(&v)[0];
+        assert_eq!((button["kind"].clone(), button["target"].clone(), button["cat"].clone()), (json!("obs_volume"), json!("Mic/Aux"), json!("plugin")));
+        assert_eq!((button["w"].clone(), button["h"].clone()), (v["pages"][0]["columns"].clone(), json!(1)));
+        for (value, db) in [(100, 0.0), (0, -100.0), (50, -18.739)] {
+            let body = json!({ "id": 0, "value": value }).to_string();
+            let ((s, v, _), cmd) = tokio::join!(press_with_revision(&f, Some(&t), &body, &rev), async {
+                let (cmd, _, reply) = tokio::time::timeout(Duration::from_secs(2), commands.recv()).await.expect("press reached OBS").expect("command");
+                let _ = reply.send(Ok(ObsReply::Done));
+                cmd
+            });
+            assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+            let ObsCommand::SetVolume { input, db: sent } = cmd else { panic!("{cmd:?}") };
+            assert_eq!(input, "Mic/Aux");
+            assert!((sent - db).abs() < 0.01, "{value}: {sent}");
+        }
+        for body in [json!({ "id": 0 }), json!({ "id": 0, "value": 101 }), json!({ "id": 0, "value": -1 }), json!({ "id": 0, "value": 4.5 }), json!({ "id": 0, "value": "5" }), json!({ "id": 0, "value": null })] {
+            let (s, v, _) = press_with_revision(&f, Some(&t), &body.to_string(), &rev).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+            assert!(v["error"].is_string(), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn live_message_lists_only_deck_volumes() {
+        let f = fx_with(VOLUME_TOML, config::parse(VOLUME_TOML).unwrap());
+        let t = pair(&f).await;
+        f.obs.state.send(Some(obs::ObsState {
+            volumes: [("Mic/Aux".to_owned(), -8.4), ("Geheim".to_owned(), -1.0), ("Quiet".to_owned(), f64::NEG_INFINITY)].into(),
+            ..obs::ObsState::default()
+        })).unwrap();
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let text = live_text(next_msg(&mut ws).await);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["obs"]["volumes"], json!({ "Mic/Aux": -8.4 }));
+        assert!(!text.contains("Geheim"), "{text}");
+    }
+
+    const RECORD_TOML: &str = "port = 0\n[obs]\n[[button]]\nlabel='Rec'\naction='obs_record'\n";
+
+    #[tokio::test]
+    async fn live_message_sends_record_ms_only_while_recording() {
+        let f = fx_with(RECORD_TOML, config::parse(RECORD_TOML).unwrap());
+        let t = pair(&f).await;
+        let at = tokio::time::Instant::now();
+        f.obs.state.send(Some(obs::ObsState { recording: true, record_ms: Some((5000, at)), stream_ms: Some((7000, at)), ..obs::ObsState::default() })).unwrap();
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let v: Value = serde_json::from_str(&live_text(next_msg(&mut ws).await)).unwrap();
+        let ms = v["obs"]["record_ms"].as_u64().expect("record_ms");
+        assert!((5000..8000).contains(&ms), "{ms}");
+        // No stream button: no stream time.
+        assert!(v["obs"].get("stream_ms").is_none(), "{v}");
+        // Paused: the frozen value as stored.
+        f.obs.state.send(Some(obs::ObsState { recording: true, record_paused: Some(true), record_ms: Some((5000, at)), ..obs::ObsState::default() })).unwrap();
+        // A message for the running time (it changes the text) may still be in flight: read until the paused one.
+        let mut v = Value::Null;
+        for _ in 0..5 {
+            v = serde_json::from_str(&live_text(next_msg(&mut ws).await)).unwrap();
+            if v["obs"]["record_paused"] == true { break; }
+        }
+        assert_eq!(v["obs"]["record_ms"], 5000);
+        f.obs.state.send(Some(obs::ObsState::default())).unwrap();
+        for _ in 0..5 {
+            v = serde_json::from_str(&live_text(next_msg(&mut ws).await)).unwrap();
+            if v["obs"]["recording"] == false { break; }
+        }
+        assert!(v["obs"].get("record_ms").is_none(), "{v}");
+    }
+
+    #[tokio::test]
+    async fn sync_hands_volumes_to_obs_and_obs_core_js_is_served() {
+        let f = fx_with(VOLUME_TOML, config::parse(VOLUME_TOML).unwrap());
+        assert_eq!(f.obs.settings.borrow().clone().expect("OBS settings").volumes, ["Mic/Aux"]);
+        let (s, h, body) = send_raw(&f, LOCAL, Request::builder().uri("/obs-core.js").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert!(String::from_utf8(body).unwrap().contains("var ObsCore"));
+    }
+
+    #[tokio::test]
+    async fn sync_hands_items_and_filters_to_obs() {
+        let f = fx_with(ITEM_TOML, config::parse(ITEM_TOML).unwrap());
+        let settings = f.obs.settings.borrow().clone().expect("OBS settings");
+        assert_eq!(settings.items, [("Game".to_owned(), "Cam".to_owned())]);
+        assert_eq!(settings.filters, [("Cam".to_owned(), "Blur".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn editor_obs_items_needs_scene_param() {
+        let f = obs_editor_fixture();
+        for path in ["/api/editor/obs/items", "/api/editor/obs/items?scene=", "/api/editor/obs/filters", "/api/editor/obs/filters?other=x"] {
+            let (status, data, _) = obs_editor_call(&f, "GET", path, true).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {data}");
+            assert!(data["error"].is_string(), "{data}");
+        }
+        assert_eq!(obs_editor_call(&f, "GET", "/api/editor/obs/items", false).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn editor_obs_lists_items_sources_and_filters_from_fake() {
+        let fake = obs::fake::start("127.0.0.1:0", None).await;
+        fake.set_item("Game", "Cam", Some(true));
+        fake.set_filter("Cam", "Blur", Some(true));
+        let mut f = obs_editor_fixture();
+        let state = Arc::get_mut({
+            f.app = Router::new();
+            &mut f.state
+        })
+        .expect("fixture owns the state");
+        state.obs = obs::spawn_with(obs::Timing::FAST);
+        let mut state_rx = f.state.obs.subscribe();
+        f.state.obs.configure(Some(obs::ObsSettings {
+            url: fake.url.clone(),
+            password: None,
+            inputs: vec![],
+            items: vec![],
+            filters: vec![],
+            volumes: vec![],
+        }));
+        let _ = tokio::time::timeout(Duration::from_secs(2), state_rx.wait_for(|s| s.is_some())).await.unwrap().unwrap();
+        for (path, names) in [
+            ("/api/editor/obs/items?scene=Game", json!(["Cam"])),
+            ("/api/editor/obs/filters?source=Cam", json!(["Blur"])),
+            ("/api/editor/obs/sources", json!(["Camera", "Mic", "Szene A", "Szene B"])),
+        ] {
+            let (status, data, _) = obs_editor_call(&f, "GET", path, true).await;
+            assert_eq!((status, data), (StatusCode::OK, json!({ "names": names })), "{path}");
+        }
     }
 
     #[tokio::test]
@@ -5446,7 +6367,7 @@ mod tests {
         let rev = deck_rev(&f, &t).await;
         let rec = spawn_press(&f, &t, &rev, 0);
         until(|| f.state.macro_lock.try_lock().is_err()).await;
-        f.state.obs.configure(Some(obs::ObsSettings { url: "ws://127.0.0.1:2".into(), password: None, inputs: vec![] }));
+        f.state.obs.configure(Some(obs::ObsSettings { url: "ws://127.0.0.1:2".into(), password: None, inputs: vec![], items: vec![], filters: vec![], volumes: vec![] }));
         let stopped = (StatusCode::CONFLICT, json!({ "error": "Step 2 of 2 failed: The configuration changed; the macro stopped" }));
         assert_eq!(rec.await.unwrap(), stopped);
         assert!(commands.try_recv().is_err(), "obs_record never reached OBS");
@@ -5716,7 +6637,7 @@ mod tests {
         let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         let b = &deck["pages"][0]["buttons"];
         assert_eq!((&b[2]["kind"], &b[2]["cat"]), (&json!("discord_sound"), &json!("media")));
-        assert_eq!((&b[0]["kind"], &b[0]["cat"]), (&Value::Null, &json!("media")));
+        assert_eq!((&b[0]["kind"], &b[0]["cat"]), (&json!("discord_mute"), &json!("media")));
         let rev = deck_rev(&f, &t).await;
         assert_eq!(press_id(&f, &t, &rev, 2).await, (StatusCode::OK, json!({ "ok": true, "discord_sound": true })));
         assert_eq!(f.state.live.borrow().discord_sound, Some(true));
@@ -5725,6 +6646,163 @@ mod tests {
         assert_eq!(press_id(&f, &t, &rev, 3).await, (StatusCode::OK, json!({ "ok": true })));
         assert_eq!(*f.discord.0.lock().unwrap(), Some(true));
         assert_eq!(calls(&f), [Action::DiscordMute { keys: crate::keys::parse_keys("ctrl+shift+f13").unwrap() }]);
+    }
+
+    const RPC_TOML: &str = "[discord]\nclient_id='123456789012345678'\nclient_secret='d-secret'\n";
+
+    fn fx_rpc() -> Fx {
+        let toml = format!("{RPC_TOML}{DISCORD_TOML}");
+        fx_tiles(&toml)
+    }
+
+    fn voice_state(mute: bool, deaf: bool) -> crate::discord_rpc::DiscordState {
+        use crate::discord_rpc::{DiscordState, DiscordStatus, Voice};
+        DiscordState { status: DiscordStatus::Connected, voice: Some(Voice { mute, deaf }) }
+    }
+
+    /// Presses `id`, answering the one RPC command it sends with `reply`; returns the press and what was sent.
+    async fn press_rpc(f: &mut Fx, id: usize, reply: Result<crate::discord_rpc::Voice, String>) -> ((StatusCode, Value), (Option<bool>, Option<bool>)) {
+        let mut commands = std::mem::replace(&mut f.rpc.commands, tokio::sync::mpsc::channel(1).1);
+        let t = pair(f).await;
+        let rev = deck_rev(f, &t).await;
+        let (press, sent) = tokio::join!(press_id(f, &t, &rev, id), async {
+            match tokio::time::timeout(Duration::from_secs(2), commands.recv()).await {
+                Ok(Some(crate::discord_rpc::Command::Set { mute, deaf, reply: tx })) => {
+                    let _ = tx.send(reply);
+                    (mute, deaf)
+                }
+                _ => panic!("the press did not reach Discord"),
+            }
+        });
+        f.rpc.commands = commands;
+        (press, sent)
+    }
+
+    #[tokio::test]
+    async fn press_uses_rpc_when_connected() {
+        use crate::discord_rpc::Voice;
+        let mut f = fx_rpc();
+        f.rpc.state.send(voice_state(false, true)).unwrap();
+        let (press, sent) = press_rpc(&mut f, 0, Ok(Voice { mute: true, deaf: true })).await;
+        assert_eq!(press, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(sent, (Some(true), None));
+        let (_, sent) = press_rpc(&mut f, 1, Ok(Voice { mute: true, deaf: false })).await;
+        assert_eq!(sent, (None, Some(false)), "deafen flips deaf");
+        assert!(calls(&f).is_empty(), "no hotkey while RPC works");
+    }
+
+    #[tokio::test]
+    async fn press_falls_back_to_hotkeys_when_rpc_down() {
+        let f = fx_rpc();
+        for status in [crate::discord_rpc::DiscordStatus::NotRunning, crate::discord_rpc::DiscordStatus::NeedsConnect] {
+            f.rpc.state.send(crate::discord_rpc::DiscordState { status, voice: None }).unwrap();
+            let t = pair(&f).await;
+            let rev = deck_rev(&f, &t).await;
+            assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true })));
+        }
+        assert_eq!(calls(&f).len(), 2);
+        assert!(matches!(calls(&f)[0], Action::DiscordMute { .. }));
+    }
+
+    #[tokio::test]
+    async fn press_falls_back_to_hotkeys_when_rpc_set_fails() {
+        let mut f = fx_rpc();
+        f.rpc.state.send(voice_state(false, false)).unwrap();
+        let (press, _) = press_rpc(&mut f, 0, Err("Discord is not connected".into())).await;
+        assert_eq!(press, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(calls(&f).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn live_has_discord_voice_only_when_connected_and_on_deck() {
+        let f = fx_rpc();
+        let t = pair(&f).await;
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        assert!(live_json(next_msg(&mut ws).await).get("discord_voice").is_none(), "not connected");
+        f.rpc.state.send(voice_state(true, false)).unwrap();
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!(v["discord_voice"], json!({ "mute": true, "deaf": false }));
+        f.rpc.state.send(voice_state(true, true)).unwrap();
+        assert_eq!(live_json(next_msg(&mut ws).await)["discord_voice"], json!({ "mute": true, "deaf": true }));
+
+        let toml = format!("{RPC_TOML}[[button]]\nlabel='S'\naction='discord_sound'\n");
+        let f = fx_tiles(&toml);
+        f.rpc.state.send(voice_state(true, false)).unwrap();
+        let t = pair(&f).await;
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        assert!(live_json(next_msg(&mut ws).await).get("discord_voice").is_none(), "no such button");
+    }
+
+    async fn status_json(f: &Fx) -> Value {
+        send(f, LOCAL, editor_req(f, "GET", "/api/editor/status", None)).await.1
+    }
+
+    async fn post_connect(f: &Fx) -> (StatusCode, Value) {
+        let (s, v, _, _) = send(f, LOCAL, editor_req(f, "POST", "/api/editor/discord/connect", None)).await;
+        (s, v)
+    }
+
+    async fn answer_connect(commands: &mut tokio::sync::mpsc::Receiver<crate::discord_rpc::Command>, result: Result<(), String>) {
+        match tokio::time::timeout(Duration::from_secs(2), commands.recv()).await {
+            Ok(Some(crate::discord_rpc::Command::Connect(tx))) => tx.send(result).unwrap(),
+            _ => panic!("no connect command"),
+        }
+    }
+
+    #[tokio::test]
+    async fn status_reports_discord_state() {
+        use crate::discord_rpc::{DiscordState, DiscordStatus};
+        let f = fx();
+        assert_eq!(status_json(&f).await["discord"], "off");
+        let f = fx_rpc();
+        for (status, text) in [
+            (DiscordStatus::Off, "off"),
+            (DiscordStatus::NeedsConnect, "needs_connect"),
+            (DiscordStatus::NotRunning, "not_running"),
+            (DiscordStatus::Connected, "connected"),
+        ] {
+            f.rpc.state.send(DiscordState { status, voice: None }).unwrap();
+            assert_eq!(status_json(&f).await["discord"], text);
+        }
+        assert_eq!(f.rpc.settings.borrow().as_ref().map(|s| s.client_id.as_str()), Some("123456789012345678"));
+    }
+
+    #[tokio::test]
+    async fn editor_get_config_never_returns_client_secret() {
+        let f = fx_rpc();
+        let (s, v, _, text) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!text.contains("d-secret"), "{text}");
+        assert_eq!(v["config"]["discord"]["secret_set"], true);
+        assert_eq!(v["config"]["discord"]["client_id"], "123456789012345678");
+        let (_, _, _, status) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert!(!status.contains("d-secret"));
+    }
+
+    #[tokio::test]
+    async fn discord_connect_endpoint_maps_results() {
+        let mut f = fx_rpc();
+        let mut commands = std::mem::replace(&mut f.rpc.commands, tokio::sync::mpsc::channel(1).1);
+        let (res, ()) = tokio::join!(post_connect(&f), answer_connect(&mut commands, Ok(())));
+        assert_eq!(res, (StatusCode::OK, json!({ "status": "off" })), "status of the handle after connect");
+        let (res, ()) = tokio::join!(post_connect(&f), answer_connect(&mut commands, Err("Discord is not running".into())));
+        assert_eq!(res, (StatusCode::BAD_GATEWAY, json!({ "error": "Discord is not running" })));
+        // A second request while one waits for approval.
+        let (first, second, ()) = tokio::join!(post_connect(&f), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            post_connect(&f).await
+        }, async {
+            let tx = match commands.recv().await {
+                Some(crate::discord_rpc::Command::Connect(tx)) => tx,
+                _ => panic!("no connect command"),
+            };
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let _ = tx.send(Ok(()));
+        });
+        assert_eq!(second.0, StatusCode::CONFLICT);
+        assert_eq!(first.0, StatusCode::OK);
+        let plain = fx();
+        assert_eq!(post_connect(&plain).await.0, StatusCode::BAD_GATEWAY, "without [discord] the handle says it is not set up");
     }
 
     #[tokio::test]
@@ -5778,6 +6856,51 @@ mod tests {
             let v = live_json(next_msg(&mut ws).await);
             assert_eq!(v.get("mic_muted"), shown.then_some(&json!(true)), "{toml}");
         }
+    }
+
+    const OUTPUT_TOML: &str = "[[button]]\nlabel='A'\naction='audio_output'\ntarget='a'\n\
+        [[button]]\nlabel='G'\naction='audio_output'\ntarget='Gone'\n\
+        [[button]]\nlabel='X'\naction='multi'\nsteps=[{action='audio_output', target='B'}]\n";
+
+    #[tokio::test]
+    async fn missing_output_device_errors() {
+        let f = fx_tiles(OUTPUT_TOML);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, v) = press_id(&f, &t, &rev, 1).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY);
+        assert!(v["error"].as_str().unwrap().contains("No audio output named Gone"), "{v}");
+        assert!(f.output.sets.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn press_sets_device_and_live_lights_it() {
+        let f = fx_tiles(OUTPUT_TOML);
+        let t = pair(&f).await;
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let b = &deck["pages"][0]["buttons"];
+        assert_eq!((&b[0]["kind"], &b[0]["cat"], &b[0]["target"]), (&json!("audio_output"), &json!("system"), &json!("a")));
+        let rev = deck_rev(&f, &t).await;
+        // The case of the config does not matter; the device's own name is used.
+        assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(*f.output.sets.lock().unwrap(), ["A"]);
+        assert_eq!(f.state.live.borrow().output.as_deref(), Some("A"));
+        assert!(calls(&f).is_empty(), "the runner never sees audio_output");
+        assert_eq!(press_id(&f, &t, &rev, 2).await, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(*f.output.sets.lock().unwrap(), ["A", "B"]);
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        assert_eq!(live_json(next_msg(&mut ws).await).get("output"), Some(&json!("B")));
+        let plain = fx_tiles(PLAIN_TOML);
+        assert!(!plain.state.wants.output.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(f.state.wants.output.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn editor_lists_outputs_sorted() {
+        let f = fx();
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/audio/outputs", None)).await;
+        assert_eq!((s, v), (StatusCode::OK, json!({ "names": ["A", "B"] })));
     }
 
     #[tokio::test]

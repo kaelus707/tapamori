@@ -82,6 +82,21 @@ pub enum Action {
     ObsMute {
         input: String,
     },
+    /// Slider for one audio input; `level` (0 to 100 on OBS's fader) is filled in by the server from the press, never from the TOML.
+    ObsVolume {
+        input: String,
+        level: Option<u8>,
+    },
+    /// Shows or hides `source` in `scene`.
+    ObsSource {
+        scene: String,
+        source: String,
+    },
+    /// Turns the `filter` of a source or scene on or off.
+    ObsFilter {
+        source: String,
+        filter: String,
+    },
     ObsReplay,
     ObsReplaySave,
     ObsVirtualCam,
@@ -100,6 +115,10 @@ pub enum Action {
     DiscordSound,
     /// The Windows mute of the default microphone, for every app.
     MicMute,
+    /// Makes the playback device with this friendly name the Windows default.
+    AudioOutput {
+        device: String,
+    },
     /// Typed on the PC like a keyboard.
     Text {
         text: String,
@@ -129,6 +148,9 @@ impl Action {
             Self::ObsRecord => "obs_record",
             Self::ObsStream => "obs_stream",
             Self::ObsMute { .. } => "obs_mute",
+            Self::ObsVolume { .. } => "obs_volume",
+            Self::ObsSource { .. } => "obs_source",
+            Self::ObsFilter { .. } => "obs_filter",
             Self::ObsReplay => "obs_replay",
             Self::ObsReplaySave => "obs_replay_save",
             Self::ObsVirtualCam => "obs_virtualcam",
@@ -251,6 +273,22 @@ impl fmt::Debug for ObsConfig {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub struct DiscordConfig {
+    /// Raw from the TOML; `None` until the user has entered it.
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+}
+
+impl fmt::Debug for DiscordConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscordConfig")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &hidden(&self.client_secret))
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Theme {
     /// The iPad look with plain icons in the button's color; 0.21 merged ipad and control into it.
@@ -291,16 +329,20 @@ impl Mode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deck {
     pub port: u16,
+    /// TLS on the same port too; plain HTTP from the LAN then only reaches the setup page.
+    pub https: bool,
     pub theme: Theme,
     pub mode: Mode,
     pub pages: Vec<Page>,
     pub obs: Option<ObsConfig>,
+    pub discord: Option<DiscordConfig>,
 }
 
 impl Deck {
     pub fn empty() -> Deck {
         Deck {
             port: 7878,
+            https: false,
             theme: Theme::default(),
             mode: Mode::default(),
             pages: vec![Page {
@@ -311,6 +353,7 @@ impl Deck {
                 cells: Vec::new(),
             }],
             obs: None,
+            discord: None,
         }
     }
 
@@ -318,6 +361,14 @@ impl Deck {
     pub fn obs_inputs(&self) -> Vec<String> {
         self.names(|action| match action {
             Action::ObsMute { input } => Some(input),
+            _ => None,
+        })
+    }
+
+    /// The `input` of every `obs_volume` button, sorted and without duplicates.
+    pub fn obs_volumes(&self) -> Vec<String> {
+        self.names(|action| match action {
+            Action::ObsVolume { input, .. } => Some(input),
             _ => None,
         })
     }
@@ -330,9 +381,47 @@ impl Deck {
         })
     }
 
+    /// The (scene, source) of every `obs_source` button, sorted and without duplicates.
+    pub fn obs_items(&self) -> Vec<(String, String)> {
+        self.pairs(|action| match action {
+            Action::ObsSource { scene, source } => Some((scene, source)),
+            _ => None,
+        })
+    }
+
+    /// The (source, filter) of every `obs_filter` button, sorted and without duplicates.
+    pub fn obs_filters(&self) -> Vec<(String, String)> {
+        self.pairs(|action| match action {
+            Action::ObsFilter { source, filter } => Some((source, filter)),
+            _ => None,
+        })
+    }
+
+    fn pairs<'a>(&'a self, pair: impl Fn(&'a Action) -> Option<(&'a String, &'a String)>) -> Vec<(String, String)> {
+        let mut pairs: Vec<_> = self.buttons().filter_map(|b| pair(&b.action)).map(|(a, b)| (a.clone(), b.clone())).collect();
+        pairs.sort();
+        pairs.dedup();
+        pairs
+    }
+
     /// True if any button (not a macro step) is `mic_mute`.
     pub fn shows_mic_mute(&self) -> bool {
         self.buttons().any(|b| b.action == Action::MicMute)
+    }
+
+    /// True if any button (not a macro step) is `discord_mute` or `discord_deafen`.
+    pub fn shows_discord_voice(&self) -> bool {
+        self.buttons().any(|b| matches!(b.action, Action::DiscordMute { .. } | Action::DiscordDeafen { .. }))
+    }
+
+    /// True if any button (not a macro step) is `audio_output`.
+    pub fn shows_audio_output(&self) -> bool {
+        self.buttons().any(|b| matches!(b.action, Action::AudioOutput { .. }))
+    }
+
+    /// True if any button (not a macro step) has this action.
+    pub fn has_button(&self, action: Action) -> bool {
+        self.buttons().any(|b| b.action == action)
     }
 
     /// True if any button (not a macro step) is `discord_sound`.
@@ -393,6 +482,8 @@ impl Deck {
 pub struct EditConfig {
     pub port: u16,
     pub columns: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub https: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,6 +491,33 @@ pub struct EditConfig {
     pub pages: Vec<EditPage>,
     #[serde(default)]
     pub obs: Option<EditObs>,
+    #[serde(default)]
+    pub discord: Option<EditDiscord>,
+}
+
+/// `[discord]` as the editor sees it; `client_secret` is write-only exactly like the OBS password.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditDiscord {
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub secret_set: bool,
+    #[serde(default)]
+    pub clear_secret: bool,
+}
+
+impl fmt::Debug for EditDiscord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditDiscord")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &hidden(&self.client_secret))
+            .field("secret_set", &self.secret_set)
+            .field("clear_secret", &self.clear_secret)
+            .finish()
+    }
 }
 
 /// `[obs]` as the editor sees it. `password` is write-only: `GET` sends `null` plus `password_set`,
@@ -439,6 +557,9 @@ pub fn redact_secrets(c: &mut EditConfig) {
     if let Some(o) = &mut c.obs {
         redact(&mut o.password, &mut o.password_set);
     }
+    if let Some(d) = &mut c.discord {
+        redact(&mut d.client_secret, &mut d.secret_set);
+    }
 }
 
 /// For `PUT`: `clear_password` deletes, a blank or missing password keeps the one in `old`
@@ -456,6 +577,10 @@ pub fn keep_secrets(new: &mut EditConfig, old: Option<&EditConfig>) {
     if let Some(o) = &mut new.obs {
         let old = old.and_then(|c| c.obs.as_ref()).and_then(|o| o.password.as_ref());
         settle(&mut o.password, &mut o.password_set, &mut o.clear_password, old);
+    }
+    if let Some(d) = &mut new.discord {
+        let old = old.and_then(|c| c.discord.as_ref()).and_then(|d| d.client_secret.as_ref());
+        settle(&mut d.client_secret, &mut d.secret_set, &mut d.clear_secret, old);
     }
 }
 
@@ -498,6 +623,11 @@ pub struct EditButton {
     pub stat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
+    /// An empty name from the editor means none.
+    #[serde(default, deserialize_with = "none_if_empty", skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    #[serde(default, deserialize_with = "none_if_empty", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -536,12 +666,17 @@ pub struct EditStep {
     pub keys: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, deserialize_with = "none_if_empty", skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    #[serde(default, deserialize_with = "none_if_empty", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawDeck {
     port: Option<u16>,
+    https: Option<bool>,
     columns: Option<Spanned<u32>>,
     theme: Option<Spanned<String>>,
     mode: Option<Spanned<String>>,
@@ -550,6 +685,7 @@ struct RawDeck {
     #[serde(default)]
     page: Vec<Spanned<RawPage>>,
     obs: Option<Spanned<RawObs>>,
+    discord: Option<Spanned<RawDiscord>>,
     /// Pre-0.12 files may still have `[adguard]`; it is ignored and dropped on save.
     #[allow(dead_code)]
     adguard: Option<toml::Value>,
@@ -560,6 +696,13 @@ struct RawDeck {
 struct RawObs {
     url: RawField,
     password: RawField,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDiscord {
+    client_id: RawField,
+    client_secret: RawField,
 }
 
 /// Untyped, so a toml type error cannot quote the value (it may be a secret); see `section_str`.
@@ -617,6 +760,8 @@ struct RawButton {
     // Untyped, so an invalid stat or layout gets the same error regardless of type.
     stat: RawField,
     layout: RawField,
+    scene: RawField,
+    filter: RawField,
     row: RawField,
     col: RawField,
     size: RawField,
@@ -696,13 +841,14 @@ fn check_url(
 #[derive(Deserialize)]
 struct SectionSpans {
     obs: Option<Spanned<IgnoredAny>>,
+    discord: Option<Spanned<IgnoredAny>>,
 }
 
 /// The integration section a toml error lies in, for a section that is not a table
 /// (`obs = "..."`): toml would quote the value, which may be a secret.
 fn error_section(src: &str, at: usize) -> Option<&'static str> {
     let spans: SectionSpans = toml::from_str(src).ok()?;
-    [("obs", spans.obs)]
+    [("obs", spans.obs), ("discord", spans.discord)]
         .into_iter()
         .find(|(_, span)| span.as_ref().is_some_and(|s| s.span().contains(&at)))
         .map(|(name, _)| name)
@@ -738,6 +884,7 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
 
     let mut deck = Deck::empty();
     deck.port = raw.port.unwrap_or(deck.port);
+    deck.https = raw.https.unwrap_or(false);
     if let Some(theme) = &raw.theme {
         deck.theme = match theme.get_ref().as_str() {
             // ipad and control (before 0.21) became default.
@@ -778,14 +925,36 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
         let url = raw_url.unwrap_or_else(|| "ws://127.0.0.1:4455".into());
         deck.obs = Some(ObsConfig { url, password });
     }
+    let mut edit_discord = None;
+    if let Some(discord) = raw.discord {
+        let discord = discord.into_inner();
+        let client_secret = section_str(src, discord.client_secret, "discord")?.map(Spanned::into_inner);
+        let client_id = section_str(src, discord.client_id, "discord")?;
+        if let Some(id) = &client_id {
+            let value = id.get_ref();
+            if !(17..=20).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(line_error(src, id.span(), "`client_id` must be the application's numeric ID".into()));
+            }
+        }
+        let client_id = client_id.map(Spanned::into_inner);
+        edit_discord = Some(EditDiscord {
+            client_id: client_id.clone(),
+            client_secret: client_secret.clone(),
+            secret_set: client_secret.is_some(),
+            clear_secret: false,
+        });
+        deck.discord = Some(DiscordConfig { client_id, client_secret });
+    }
     let columns = parse_columns(src, raw.columns.as_ref(), deck.pages[0].columns)?;
     let mut edit = EditConfig {
         port: deck.port,
         columns,
+        https: deck.https,
         theme: Some(deck.theme.as_str().to_owned()).filter(|t| *t != Theme::Default.as_str()),
         mode: raw.mode.map(Spanned::into_inner),
         pages: Vec::new(),
         obs: edit_obs,
+        discord: edit_discord,
     };
     let mut page_indices = HashMap::new();
     let obs = deck.obs.is_some();
@@ -949,6 +1118,12 @@ fn parse_action(
         }
         "discord_sound" => Action::DiscordSound,
         "mic_mute" => Action::MicMute,
+        "audio_output" => Action::AudioOutput {
+            device: target
+                .clone()
+                .filter(|target| !target.is_empty())
+                .ok_or_else(|| err(span.clone(), "`audio_output` needs `target`".into()))?,
+        },
         "volume_up" => Action::VolumeUp,
         "volume_down" => Action::VolumeDown,
         "mute" => Action::Mute,
@@ -970,7 +1145,7 @@ fn parse_action(
                 .ok_or_else(|| err(span.clone(), format!("unknown page `{target}`")))?;
             Action::Page { page }
         }
-        name @ ("obs_scene" | "obs_mute" | "obs_record" | "obs_stream" | "obs_replay"
+        name @ ("obs_scene" | "obs_mute" | "obs_volume" | "obs_source" | "obs_filter" | "obs_record" | "obs_stream" | "obs_replay"
         | "obs_replay_save" | "obs_virtualcam" | "obs_studio" | "obs_transition"
         | "obs_record_pause" | "obs_screenshot") => {
             if !ctx.obs {
@@ -984,9 +1159,23 @@ fn parse_action(
                     .filter(|target| !target.is_empty())
                     .ok_or_else(|| err(span.clone(), format!("`{name}` needs `target`")))
             };
+            let named = |field: &str, raw: &RawField| {
+                raw_string(src, &span, raw, field, prefix)?
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| err(span.clone(), format!("`{name}` needs `{field}`")))
+            };
             match name {
                 "obs_scene" => Action::ObsScene { scene: target()? },
                 "obs_mute" => Action::ObsMute { input: target()? },
+                "obs_volume" => Action::ObsVolume { input: target()?, level: None },
+                "obs_source" => Action::ObsSource {
+                    scene: named("scene", &b.scene)?,
+                    source: target()?,
+                },
+                "obs_filter" => Action::ObsFilter {
+                    source: target()?,
+                    filter: named("filter", &b.filter)?,
+                },
                 "obs_record" => Action::ObsRecord,
                 "obs_stream" => Action::ObsStream,
                 "obs_replay" => Action::ObsReplay,
@@ -1068,6 +1257,8 @@ fn parse_step(
         // A stat or player step says `cannot be a step` below instead.
         ("stat", s.stat.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "stat")),
         ("layout", s.layout.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "player")),
+        ("scene", s.scene.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "obs_source")),
+        ("filter", s.filter.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "obs_filter")),
     ];
     if let Some((name, _)) = forbidden.iter().find(|(_, present)| *present) {
         return Err(err(format!("steps do not take `{name}`")));
@@ -1080,6 +1271,8 @@ fn parse_step(
             args: raw_string(src, &span, &s.args, "args", &prefix)?,
             keys: s.keys.as_ref().map(|k| k.get_ref().clone()),
             text: raw_string(src, &span, &s.text, "text", &prefix)?,
+            scene: raw_string(src, &span, &s.scene, "scene", &prefix)?,
+            filter: raw_string(src, &span, &s.filter, "filter", &prefix)?,
         })
     };
     match (&s.action, &s.wait) {
@@ -1091,7 +1284,7 @@ fn parse_step(
                 .as_integer()
                 .filter(|ms| (1..=MAX_WAIT_MS).contains(ms))
                 .ok_or_else(|| err("`wait` must be 1 to 10000 ms".into()))?;
-            if s.target.is_some() || s.args.is_some() || s.keys.is_some() || s.text.is_some() {
+            if s.target.is_some() || s.args.is_some() || s.keys.is_some() || s.text.is_some() || s.scene.is_some() || s.filter.is_some() {
                 return Err(err("`wait` takes no other fields".into()));
             }
             let step = Step::Wait(std::time::Duration::from_millis(ms as u64));
@@ -1101,7 +1294,7 @@ fn parse_step(
             let name = act.get_ref();
             if matches!(
                 name.as_str(),
-                "multi" | "page" | "volume" | "now_playing" | "stat" | "player"
+                "multi" | "page" | "volume" | "obs_volume" | "now_playing" | "stat" | "player"
             ) {
                 return Err(err(format!("`{name}` cannot be a step")));
             }
@@ -1144,6 +1337,12 @@ fn parse_button(
     }
     if b.layout.is_some() && act.get_ref() != "player" {
         return Err(err(span, "only `player` takes `layout`".into()));
+    }
+    if b.scene.is_some() && act.get_ref() != "obs_source" {
+        return Err(err(span, "only `obs_source` takes `scene`".into()));
+    }
+    if b.filter.is_some() && act.get_ref() != "obs_filter" {
+        return Err(err(span, "only `obs_filter` takes `filter`".into()));
     }
     if multi && b.repeat.is_some() {
         return Err(err(span, "`multi` does not take `repeat`".into()));
@@ -1221,6 +1420,7 @@ fn parse_button(
                 | Action::DiscordDeafen { .. }
                 | Action::DiscordSound
                 | Action::MicMute
+                | Action::AudioOutput { .. }
         ))
     {
         return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
@@ -1259,6 +1459,8 @@ fn parse_button(
         text: raw_string(src, &span, &b.text, "text", "")?,
         stat: raw_string(src, &span, &b.stat, "stat", "")?,
         layout: raw_string(src, &span, &b.layout, "layout", "")?,
+        scene: raw_string(src, &span, &b.scene, "scene", "")?,
+        filter: raw_string(src, &span, &b.filter, "filter", "")?,
         row,
         col,
         size: raw_size,
@@ -1288,11 +1490,14 @@ pub const EDITOR_HEADER: &str = "\
 struct TomlOut<'a> {
     port: u16,
     columns: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    https: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     theme: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<&'a str>,
     obs: Option<TomlObs<'a>>,
+    discord: Option<TomlDiscord<'a>>,
     page: Vec<TomlPage<'a>>,
 }
 
@@ -1301,6 +1506,13 @@ struct TomlOut<'a> {
 struct TomlObs<'a> {
     url: Option<&'a str>,
     password: Option<&'a str>,
+}
+
+/// `[discord]` without the editor-only flags.
+#[derive(Serialize)]
+struct TomlDiscord<'a> {
+    client_id: Option<&'a str>,
+    client_secret: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -1317,11 +1529,16 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
     let out = TomlOut {
         port: c.port,
         columns: c.columns,
+        https: c.https,
         theme: c.theme.as_deref().filter(|theme| *theme != Theme::Default.as_str()),
         mode: c.mode.as_deref().filter(|mode| *mode != Mode::System.as_str()),
         obs: c.obs.as_ref().map(|o| TomlObs {
             url: o.url.as_deref(),
             password: o.password.as_deref(),
+        }),
+        discord: c.discord.as_ref().map(|d| TomlDiscord {
+            client_id: d.client_id.as_deref(),
+            client_secret: d.client_secret.as_deref(),
         }),
         page: c
             .pages
@@ -1538,6 +1755,20 @@ mod tests {
         assert!(!to_toml(&c).unwrap().contains("theme"));
         c.theme = Some("default".into()); assert!(!to_toml(&c).unwrap().contains("theme"));
         c.theme = Some("matte".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("theme = \"matte\"")); assert_eq!(parse(&t).unwrap().theme, Theme::Matte);
+    }
+    #[test] fn https_flag_round_trips_and_is_not_written_when_false() {
+        let mut c = parse_edit("[[button]]\nlabel='x'\naction='lock'\n").unwrap();
+        assert!(!c.https);
+        assert!(!parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().https);
+        assert!(!to_toml(&c).unwrap().contains("https"));
+        c.https = true;
+        let t = to_toml(&c).unwrap();
+        assert!(t.contains("\nhttps = true\n"), "{t}");
+        assert!(parse(&t).unwrap().https);
+        assert!(parse_edit(&t).unwrap().https);
+        let from_editor: EditConfig = serde_json::from_str(r#"{"port":7878,"columns":5,"https":true,"pages":[]}"#).unwrap();
+        assert!(from_editor.https);
+        assert!(parse("https = 'yes'\n").is_err());
     }
     #[test] fn edit_drops_the_old_apple_theme_names() {
         for t in ["ipad", "control", "default"] {
@@ -2039,6 +2270,60 @@ password = 'o-pw'
         assert!(!written.contains("password_set") && !written.contains("clear_password"), "{written}");
         assert!(written.contains("[obs]"), "{written}");
         assert!(!format!("{c:?}").contains("o-pw"), "Debug hides passwords");
+    }
+
+    const DISCORD_SECTION: &str = "[discord]
+client_id = '123456789012345678'
+client_secret = 'd-secret'
+";
+
+    #[test]
+    fn discord_section_parses_redacts_and_keeps_secret() {
+        let deck = parse(DISCORD_SECTION).unwrap();
+        let d = deck.discord.unwrap();
+        assert_eq!((d.client_id.as_deref(), d.client_secret.as_deref()), (Some("123456789012345678"), Some("d-secret")));
+        assert!(!format!("{d:?}").contains("d-secret"), "Debug hides the secret");
+        assert_eq!(parse("").unwrap().discord, None);
+
+        let mut c = parse_edit(DISCORD_SECTION).unwrap();
+        assert!(c.discord.as_ref().unwrap().secret_set);
+        assert!(!format!("{c:?}").contains("d-secret"));
+        let old = c.clone();
+        redact_secrets(&mut c);
+        let d = c.discord.clone().unwrap();
+        assert_eq!((d.client_secret, d.secret_set), (None, true));
+        assert_eq!(d.client_id.as_deref(), Some("123456789012345678"));
+
+        // An empty secret keeps the old one; a new one replaces it; clear removes it.
+        for (new, clear, want) in [(None, false, Some("d-secret")), (Some(""), false, Some("d-secret")), (Some("n"), false, Some("n")), (None, true, None)] {
+            let mut put = old.clone();
+            let d = put.discord.as_mut().unwrap();
+            d.client_secret = new.map(Into::into);
+            d.clear_secret = clear;
+            keep_secrets(&mut put, Some(&old));
+            let d = put.discord.unwrap();
+            assert_eq!(d.client_secret.as_deref(), want, "{new:?} {clear}");
+            assert!(!d.secret_set && !d.clear_secret);
+        }
+        let written = to_toml(&old).unwrap();
+        assert!(written.contains("[discord]") && written.contains("d-secret"), "{written}");
+        assert!(!written.contains("secret_set") && !written.contains("clear_secret"), "{written}");
+    }
+
+    #[test]
+    fn discord_client_id_must_be_numeric() {
+        for id in ["12345678901234567", "12345678901234567890"] {
+            parse(&format!("[discord]\nclient_id = '{id}'\n")).unwrap();
+        }
+        for id in ["1234567890123456", "123456789012345678901", "12345678901234567x", "", " 123456789012345678", "-12345678901234567"] {
+            let e = parse(&format!("[discord]\nclient_id = '{id}'\nclient_secret = 'hush'\n")).unwrap_err();
+            assert!(e.contains("`client_id` must be the application's numeric ID"), "{id:?}: {e}");
+            assert!(!e.contains("hush"), "{e}");
+        }
+        let e = parse("discord = 'hush-secret'\n").unwrap_err();
+        assert!(!e.contains("hush-secret"), "{e}");
+        let e = parse("[discord]\nclient_secret = 5\n").unwrap_err();
+        assert!(e.contains("[discord]"), "{e}");
     }
 
     #[test]
@@ -2688,6 +2973,59 @@ action = \"adguard_protection\"
     }
 
     #[test]
+    fn obs_source_and_filter_parse_and_round_trip() {
+        let src = "[obs]\n[[button]]\nlabel='Cam'\naction='obs_source'\ntarget='Cam'\nscene='Game'\n\
+                   [[button]]\nlabel='Blur'\naction='obs_filter'\ntarget='Cam'\nfilter='Blur'\n";
+        let deck = parse(src).unwrap();
+        assert_eq!(deck.button(0).unwrap().action, Action::ObsSource { scene: "Game".into(), source: "Cam".into() });
+        assert_eq!(deck.button(1).unwrap().action, Action::ObsFilter { source: "Cam".into(), filter: "Blur".into() });
+        let edit = parse_edit(src).unwrap();
+        let toml = to_toml(&edit).unwrap();
+        assert!(toml.contains("scene = \"Game\"") && toml.contains("filter = \"Blur\""), "{toml}");
+        assert_eq!(parse_edit(&toml).unwrap(), edit);
+        assert_eq!(parse(&toml).unwrap().pages, deck.pages);
+        assert_eq!(deck.obs_items(), [("Game".to_owned(), "Cam".to_owned())]);
+        assert_eq!(deck.obs_filters(), [("Cam".to_owned(), "Blur".to_owned())]);
+    }
+
+    #[test]
+    fn obs_volume_is_not_a_step_and_has_volume_size_rules() {
+        let slider = |fields: &str| one_button(&format!("action='obs_volume'\ntarget='Mic/Aux'\n{fields}"));
+        let d = slider("").unwrap();
+        let action = Action::ObsVolume { input: "Mic/Aux".into(), level: None };
+        assert_eq!(d.button(0).unwrap().action, action);
+        assert_eq!(action.obs_kind(), Some("obs_volume"));
+        assert_eq!(d.obs_volumes(), ["Mic/Aux"]);
+        let page = &d.pages[0];
+        assert_eq!((page.cells[0].w, page.cells[0].h), (page.columns, 1));
+        assert!(slider("size='1x1'\n").unwrap_err().contains("below the minimum of 2x1"));
+        assert!(slider("size='fullx2'\n").unwrap_err().contains("volume `size` height must be 1 row"));
+        assert!(slider("size='2x1'\n").is_ok());
+        assert!(slider("repeat=true\n").unwrap_err().ends_with("`obs_volume` does not take `repeat`"));
+        assert!(one_button("action='obs_volume'\n").unwrap_err().contains("`obs_volume` needs `target`"));
+        let e = steps_deck("{action='obs_volume', target='Mic'}").unwrap_err();
+        assert!(e.ends_with("step 1: `obs_volume` cannot be a step"), "{e}");
+        let edit = parse_edit(&format!("{SECTIONS}[[button]]\nlabel='x'\naction='obs_volume'\ntarget='Mic/Aux'\n")).unwrap();
+        assert_eq!(parse(&to_toml(&edit).unwrap()).unwrap().pages, d.pages);
+    }
+
+    #[test]
+    fn scene_and_filter_fields_only_on_their_action() {
+        let e = one_button("action='obs_scene'\ntarget='A'\nfilter='x'\n").unwrap_err();
+        assert!(e.contains("`filter`"), "{e}");
+        let e = one_button("action='obs_filter'\ntarget='A'\nfilter='x'\nscene='y'\n").unwrap_err();
+        assert!(e.contains("`scene`"), "{e}");
+        let e = one_button("action='obs_source'\ntarget='Cam'\n").unwrap_err();
+        assert!(e.contains("`scene`"), "{e}");
+        let e = one_button("action='obs_filter'\ntarget='Cam'\n").unwrap_err();
+        assert!(e.contains("`filter`"), "{e}");
+        let e = one_button("action='obs_source'\nscene='Game'\n").unwrap_err();
+        assert!(e.contains("`obs_source` needs `target`"), "{e}");
+        let e = steps_deck("{action='obs_scene', target='A', scene='x'}").unwrap_err();
+        assert!(e.contains("step 1: steps do not take `scene`"), "{e}");
+    }
+
+    #[test]
     fn discord_actions_parse_with_default_or_own_keys() {
         let d = parse(
             "[[button]]\nlabel='m'\naction='discord_mute'\n\
@@ -2760,6 +3098,23 @@ repeat=false
     }
 
     #[test]
+    fn audio_output_parses_needs_target_and_round_trips() {
+        let src = "[[button]]\nlabel='H'\naction='audio_output'\ntarget='Headphones (USB)'\n\
+                   [[button]]\nlabel='x'\naction='multi'\nsteps=[{action='audio_output', target='Speakers'}]\n";
+        let d = parse(src).unwrap();
+        let action = Action::AudioOutput { device: "Headphones (USB)".into() };
+        assert_eq!(d.button(0).unwrap().action, action);
+        assert_eq!(d.button(1).unwrap().action, Action::Multi { steps: vec![Step::Run(Action::AudioOutput { device: "Speakers".into() })] });
+        assert!(d.shows_audio_output());
+        assert!(!parse(&src.replace("[[button]]\nlabel='H'\naction='audio_output'\ntarget='Headphones (USB)'\n", "")).unwrap().shows_audio_output());
+        assert!(one_button("action='audio_output'\n").unwrap_err().contains("`audio_output` needs `target`"));
+        assert!(one_button("action='audio_output'\ntarget=''\n").unwrap_err().contains("`audio_output` needs `target`"));
+        assert!(one_button("action='audio_output'\ntarget='A'\nrepeat=true\n").unwrap_err().ends_with("`audio_output` does not take `repeat`"));
+        let toml = to_toml(&parse_edit(src).unwrap()).unwrap();
+        assert_eq!(parse(&toml).unwrap().pages, d.pages);
+    }
+
+    #[test]
     fn to_toml_omits_default_discord_keys() {
         let src = "[[button]]\nlabel='m'\naction='discord_mute'\nkeys='Ctrl+Shift+F13'\n\
                    [[button]]\nlabel='d'\naction='discord_deafen'\nkeys='ctrl + SHIFT + f14'\n\
@@ -2779,6 +3134,8 @@ repeat=false
             ("obs_record", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
             ("obs_stream", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
             ("obs_mute", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
+            ("obs_source", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
+            ("obs_filter", "obs", "[[button]]\nlabel='z'\naction='lock'\n"),
         ] {
             let e = parse(&format!(
                 "columns = 4\n\n[[button]]\nlabel='x'\naction='{action}'\ntarget='T'\n\n{other}"
@@ -2790,18 +3147,22 @@ repeat=false
 
     #[test]
     fn new_obs_actions_round_trip_as_buttons_and_macro_steps() {
-        for (name, action) in [
-            ("obs_replay", Action::ObsReplay),
-            ("obs_replay_save", Action::ObsReplaySave),
-            ("obs_virtualcam", Action::ObsVirtualCam),
-            ("obs_studio", Action::ObsStudio),
-            ("obs_transition", Action::ObsTransition),
-            ("obs_record_pause", Action::ObsRecordPause),
-            ("obs_screenshot", Action::ObsScreenshot),
+        for (name, fields, action) in [
+            ("obs_source", "target='Cam', scene='Game'", Action::ObsSource { scene: "Game".into(), source: "Cam".into() }),
+            ("obs_filter", "target='Cam', filter='Blur'", Action::ObsFilter { source: "Cam".into(), filter: "Blur".into() }),
+            ("obs_replay", "", Action::ObsReplay),
+            ("obs_replay_save", "", Action::ObsReplaySave),
+            ("obs_virtualcam", "", Action::ObsVirtualCam),
+            ("obs_studio", "", Action::ObsStudio),
+            ("obs_transition", "", Action::ObsTransition),
+            ("obs_record_pause", "", Action::ObsRecordPause),
+            ("obs_screenshot", "", Action::ObsScreenshot),
         ] {
+            let lines = fields.replace(", ", "\n");
+            let step = if fields.is_empty() { String::new() } else { format!(", {fields}") };
             let src = format!(
-                "[[button]]\nlabel='OBS'\naction='{name}'\n\
-                 [[button]]\nlabel='Macro'\naction='multi'\nsteps=[{{action='{name}'}}]\n"
+                "[[button]]\nlabel='OBS'\naction='{name}'\n{lines}\n\
+                 [[button]]\nlabel='Macro'\naction='multi'\nsteps=[{{action='{name}'{step}}}]\n"
             );
             assert!(parse(&src)
                 .unwrap_err()
@@ -2817,7 +3178,7 @@ repeat=false
                     steps: vec![Step::Run(action)]
                 }
             );
-            let repeat = format!("[obs]\n[[button]]\nlabel='OBS'\naction='{name}'\nrepeat=true");
+            let repeat = format!("[obs]\n[[button]]\nlabel='OBS'\naction='{name}'\n{lines}\nrepeat=true");
             assert!(parse(&repeat)
                 .unwrap_err()
                 .ends_with(&format!("`{name}` does not take `repeat`")));
@@ -3142,7 +3503,7 @@ action='now_playing'
             serde_json::from_str::<EditStep>(ok).unwrap();
         }
         assert!(serde_json::from_str::<EditStep>(r#"{"action":"mute","evil":1}"#).is_err());
-        let wait = EditStep { action: None, wait: Some(100), target: None, args: None, keys: None, text: None };
+        let wait = EditStep { action: None, wait: Some(100), target: None, args: None, keys: None, text: None, scene: None, filter: None };
         assert_eq!(serde_json::to_string(&wait).unwrap(), r#"{"wait":100}"#);
     }
 }

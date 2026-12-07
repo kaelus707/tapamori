@@ -3,6 +3,8 @@
 use std::{
     cell::{Cell, RefCell},
     mem::size_of,
+    ptr::null_mut,
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
 };
 use windows::{
     core::{w, Error, PCWSTR},
@@ -27,8 +29,8 @@ use windows::{
                 LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
                 RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
                 TrackPopupMenu, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON,
-                IDI_APPLICATION, IDYES, IMAGE_ICON, LR_SHARED, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
-                MB_SETFOREGROUND, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
+                IDI_APPLICATION, IDNO, IDYES, IMAGE_ICON, LR_SHARED, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
+                MB_SETFOREGROUND, MB_YESNO, MB_YESNOCANCEL, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
                 SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
                 TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL,
                 WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
@@ -43,6 +45,20 @@ const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_EVENT: u32 = WM_APP + 2;
 const ICON_RETRY_TIMER: usize = 1;
 const ICON_RETRY_INTERVAL_MS: u32 = 2_000;
+
+/// The running tray window, for `request_quit` from other threads.
+static WINDOW: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Quits through the tray's own Quit path (icon removed, pairing flushed), now or as soon as the tray
+/// loop is free again: a modal loop (menu, message box) swallows the wake-up but not the flag.
+pub fn request_quit() {
+    QUIT_REQUESTED.store(true, Ordering::SeqCst);
+    let hwnd = WINDOW.load(Ordering::SeqCst);
+    if !hwnd.is_null() {
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
@@ -173,6 +189,7 @@ pub fn run(
         }
     }
     state.try_add_icon(false);
+    WINDOW.store(hwnd.0, Ordering::SeqCst);
     state.message_loop()
 }
 
@@ -249,6 +266,12 @@ impl TrayState<'_> {
     fn message_loop(&self) -> Result<(), String> {
         let mut message = MSG::default();
         loop {
+            // Checked before every wait, so a request made before the loop or during a modal loop still quits.
+            if QUIT_REQUESTED.load(Ordering::SeqCst) {
+                self.remove_icon();
+                (self.on_command.borrow_mut())(Command::Quit);
+                return Ok(());
+            }
             match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
                 -1 => return Err(last_error("read a tray window message")),
                 0 => return Ok(()),
@@ -315,6 +338,7 @@ impl TrayState<'_> {
 
 impl Drop for TrayState<'_> {
     fn drop(&mut self) {
+        WINDOW.store(null_mut(), Ordering::SeqCst);
         unsafe { SetWindowLongPtrW(self.icon.hWnd, GWLP_USERDATA, 0) };
         self.remove_icon();
         let _ = unsafe { DestroyWindow(self.icon.hWnd) };
@@ -393,6 +417,24 @@ pub fn confirm(text: &str) -> bool {
             TITLE,
             MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
         ) == IDYES
+    }
+}
+
+/// Yes/No/Cancel: Some(true) for Yes, Some(false) for No, None for Cancel.
+pub fn confirm_cancel(text: &str) -> Option<bool> {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            TITLE,
+            MB_YESNOCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND,
+        )
+    };
+    match answer {
+        IDYES => Some(true),
+        IDNO => Some(false),
+        _ => None,
     }
 }
 

@@ -21,10 +21,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          exe=target/x86_64-pc-windows-msvc/release/tapamori.exe
+          dir=target/x86_64-pc-windows-msvc/release
+          # The in-app updater checks the download against this hash ("<hex>  tapamori.exe").
+          # Written explicitly: Git Bash's sha256sum would add a "*" binary marker before the name.
+          printf '%s  tapamori.exe\n' "$(sha256sum < "$dir/tapamori.exe" | cut -d' ' -f1)" > "$dir/tapamori.exe.sha256"
+          exe=$dir/tapamori.exe
+          sha=$dir/tapamori.exe.sha256
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$exe" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$exe" "$sha" --clobber
           else
             # Every release is the latest one, also with an -rc tag, so the update check and the download page find it.
-            gh release create "$GITHUB_REF_NAME" "$exe" --generate-notes --latest
+            gh release create "$GITHUB_REF_NAME" "$exe" "$sha" --generate-notes --latest
           fi

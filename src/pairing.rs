@@ -464,6 +464,23 @@ impl Pairing {
         }
     }
 
+    /// A fresh token for the device holding `old`, which stops working; the device record stays as it is.
+    /// `Ok(None)` for an unknown token; a failed save keeps the old token. Live sockets opened with the old
+    /// token are left alone: its next check fails and they close.
+    pub fn rotate(&mut self, old: &str) -> std::io::Result<Option<String>> {
+        let Some(index) = self.state.devices.iter().position(|device| same_secret(device.token.as_bytes(), old.as_bytes())) else {
+            return Ok(None);
+        };
+        let token = random_hex();
+        let mut state = self.state.clone();
+        let previous = std::mem::replace(&mut state.devices[index].token, token.clone());
+        for saved in state.tokens.iter_mut().filter(|saved| **saved == previous) {
+            *saved = token.clone();
+        }
+        self.save_changed(state, unix_now())?;
+        Ok(Some(token))
+    }
+
     pub fn remove(&mut self, id: &str) -> Change {
         let Some(index) = self.state.devices.iter().position(|device| device.id == id) else {
             return Change::NotFound;

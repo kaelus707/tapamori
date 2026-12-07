@@ -56,7 +56,7 @@ impl Size {
 
 pub fn kind_default(action: &Action) -> Size {
     match action {
-        Action::Volume { .. } => Size::Full(1),
+        Action::Volume { .. } | Action::ObsVolume { .. } => Size::Full(1),
         Action::Player {
             layout: PlayerLayout::Compact,
         } => Size::Full(2),
@@ -72,7 +72,7 @@ pub fn kind_default(action: &Action) -> Size {
 /// to the card on the deck). Mirrors mins() in web/grid-core.js.
 pub fn kind_mins(action: &Action, columns: u32) -> Vec<(u32, u32)> {
     let all: &[(u32, u32)] = match action {
-        Action::Volume { .. } => &[(2, 1)],
+        Action::Volume { .. } | Action::ObsVolume { .. } => &[(2, 1)],
         _ => &[(1, 1)],
     };
     let fit: Vec<_> = all.iter().copied().filter(|&(w, _)| w <= columns).collect();
@@ -111,7 +111,7 @@ pub fn place(columns: u32, buttons: &[Button]) -> Result<Vec<Cell>, (usize, Stri
                 list.join(" or ")
             )));
         }
-        if matches!(button.action, Action::Volume { .. }) && h != 1 {
+        if matches!(button.action, Action::Volume { .. } | Action::ObsVolume { .. }) && h != 1 {
             return Err(err("volume `size` height must be 1 row".into()));
         }
 

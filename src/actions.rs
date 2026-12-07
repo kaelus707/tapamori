@@ -77,6 +77,9 @@ pub fn run(action: &Action) -> Result<(), String> {
         | Action::ObsRecord
         | Action::ObsStream
         | Action::ObsMute { .. }
+        | Action::ObsVolume { .. }
+        | Action::ObsSource { .. }
+        | Action::ObsFilter { .. }
         | Action::ObsReplay
         | Action::ObsReplaySave
         | Action::ObsVirtualCam
@@ -113,7 +116,8 @@ pub fn run(action: &Action) -> Result<(), String> {
             .map_err(|reason| format!("Could not open the link ({reason})")),
         Action::Multi { .. } => Err("macros are run by the server".into()),
         Action::MicMute => Err("The microphone mute is handled by the server".into()),
-        Action::DiscordSound => Err("Discord sound is handled by the server".into()),
+        Action::AudioOutput { .. } => Err("The audio output is switched by the server".into()),
+        Action::DiscordSound =>Err("Discord sound is handled by the server".into()),
         Action::Player { .. } => Err("player buttons need a player command".into()),
         Action::Stat { .. } => Err("Display tiles do nothing".into()),
         Action::Lock => unsafe { LockWorkStation() }

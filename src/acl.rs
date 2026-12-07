@@ -59,6 +59,29 @@ fn truncate_checked(path: &Path, owner_ok: impl Fn(&File) -> io::Result<bool>) -
     Ok(file)
 }
 
+/// Reads a secret file only if it is a plain file (no link followed) owned by an account its DACL trusts, so a
+/// file another local account planted under the folder's ACL is refused.
+#[cfg(windows)]
+pub fn read_owned(path: &Path) -> io::Result<String> {
+    read_checked(path, windows_acl::owner_trusted)
+}
+
+#[cfg(windows)]
+fn read_checked(path: &Path, owner_ok: impl Fn(&File) -> io::Result<bool>) -> io::Result<String> {
+    use std::io::Read;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let mut file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !owner_ok(&file)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a plain file of this account"));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// Restricts a file that already exists; a missing file is fine.
 pub fn restrict_existing(path: &Path) {
     if let Err(error) = restrict_if_present(path) {
@@ -93,7 +116,7 @@ pub fn restrict(_path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub use windows_acl::restrict;
+pub use windows_acl::{restrict, same_user};
 
 #[cfg(windows)]
 mod windows_acl {
@@ -115,7 +138,7 @@ mod windows_acl {
                 DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR,
                 SECURITY_MAX_SID_SIZE, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
             },
-            System::Threading::{GetCurrentProcess, OpenProcessToken},
+            System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
         },
     };
 
@@ -167,12 +190,31 @@ mod windows_acl {
     }
 
     fn user_sid() -> io::Result<Vec<u8>> {
+        // SAFETY: the pseudo handle of the current process is always valid.
+        unsafe { process_user_sid(GetCurrentProcess()) }
+    }
+
+    /// Whether process `pid` runs as this process's Windows account.
+    pub fn same_user(pid: u32) -> bool {
+        // SAFETY: the process handle is checked, used for one token query and closed.
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let sid = process_user_sid(process);
+            let _ = CloseHandle(process);
+            sid.is_ok_and(|sid| user_sid().is_ok_and(|own| own == sid))
+        }
+    }
+
+    /// SAFETY: `process` must be a valid process handle with query access.
+    unsafe fn process_user_sid(process: HANDLE) -> io::Result<Vec<u8>> {
         // TOKEN_USER plus a SID of at most SECURITY_MAX_SID_SIZE bytes; u64 storage for the pointer's alignment.
         let mut buffer = [0u64; 16];
         let mut len = 0;
         unsafe {
             let mut token = HANDLE::default();
-            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+            OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
             let result = GetTokenInformation(
                 token,
                 TokenUser,
@@ -246,6 +288,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tapamori-acl-{}", rand::random::<u64>()));
         fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn read_checked_refuses_an_untrusted_owner() {
+        let dir = temp_dir();
+        let path = dir.join("key");
+        fs::write(&path, "secret").unwrap();
+        assert_eq!(read_checked(&path, |_| Ok(true)).unwrap(), "secret");
+        assert_eq!(read_checked(&path, |_| Ok(false)).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(read_owned(&path).unwrap(), "secret"); // our own file passes the real check
     }
 
     #[test]

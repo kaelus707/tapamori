@@ -5,6 +5,8 @@
 // The tray opens /edit?view=<section>#<secret>. Keep the secret in memory only and drop it from the address bar at once.
 const editorSecret = /^#[0-9a-f]{64}$/.test(location.hash) ? location.hash.slice(1) : "";
 const VIEWS = { overview: "Overview", buttons: "Buttons", connect: "Connect", devices: "Devices", settings: "Settings" };
+// Read before showView's replaceState rewrites the query.
+const justUpdated = new URLSearchParams(location.search).get("updated") === "1";
 let view = new URLSearchParams(location.search).get("view");
 if (!Object.hasOwn(VIEWS, view)) view = "overview";
 history.replaceState(null, "", "/edit?view=" + view);
@@ -15,29 +17,33 @@ const ACTIONS = {
   page: ["page"],
   text: ["text"], url: ["target"], multi: ["steps"],
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
-  obs_scene: ["target"], obs_mute: ["target"], obs_record: [], obs_stream: [],
+  obs_scene: ["target"], obs_mute: ["target"], obs_volume: ["target"], obs_source: ["target", "scene"], obs_filter: ["target", "filter"], obs_record: [], obs_stream: [],
   obs_replay: [], obs_replay_save: [], obs_virtualcam: [], obs_studio: [], obs_transition: [], obs_record_pause: [], obs_screenshot: [],
   now_playing: [], stat: ["stat"], player: [],
-  discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [], mic_mute: [],
+  discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [], mic_mute: [], audio_output: ["target"],
 };
 // Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
 const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+F13", discord_deafen: "Ctrl+Shift+F14" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_volume", "obs_source", "obs_filter", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute", "audio_output"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
   url: ["Link", "https://example.com"],
   obs_scene: ["Scene", "Scene name in OBS"],
   obs_mute: ["Audio source", "Audio source name in OBS"],
+  obs_volume: ["Audio source", "Audio source name in OBS"],
+  obs_source: ["Source", "Source name in OBS"],
+  obs_filter: ["Source", "Source or scene name in OBS"],
+  audio_output: ["Output device", "Device name as Windows shows it"],
 };
 // Steps have no presets, so "Own …" would read oddly there.
 const STEP_NAMES = {
   launch: "Launch a program, file or URL", hotkey: "Hotkey",
   discord_mute: "Discord: mute", discord_deafen: "Discord: deafen", discord_sound: "Discord: sound", mic_mute: "Mute microphone",
 };
-const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute",
-  "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
+const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_source", "obs_filter",
+  "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound", "mic_mute", "audio_output"];
 // Each key's category, derived from the action as on the deck (data-cat).
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
@@ -45,8 +51,17 @@ const CAT = {
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
 const catOf = (a) => CAT[a] || (a.startsWith("obs_") ? "plugin" : "system");
-// obs_scene and obs_mute offer OBS's names: the endpoint and the datalist for each.
-const OBS_LIST = { obs_scene: ["scenes", "obs-scenes"], obs_mute: ["inputs", "obs-inputs"] };
+// The OBS actions offer OBS's names: per field, its endpoint and datalist, and the field a list depends on, if any.
+const OBS_LISTS = {
+  obs_scene: [["target", "scenes", "obs-scenes"]],
+  obs_mute: [["target", "inputs", "obs-inputs"]],
+  obs_volume: [["target", "inputs", "obs-inputs"]],
+  obs_source: [["scene", "scenes", "obs-scenes"], ["target", "items", "obs-items", "scene"]],
+  obs_filter: [["target", "sources", "obs-sources"], ["filter", "filters", "obs-filters", "target"]],
+  audio_output: [["target", "audio/outputs", "audio-outputs"]], // not OBS: Windows' own devices
+};
+// The query parameter of a dependent list.
+const OBS_QUERY = { items: "scene", filters: "source" };
 const OBS_NO_LIST = "OBS is not connected, so there is no list. Type the name as OBS shows it.";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_TEXT = 500, MAX_STEPS = 20, MAX_WAIT = 10000;
@@ -62,6 +77,7 @@ const NOTICE = "Saving rewrites tapamori.toml. Comments are not kept; the previo
 const OFFLINE = "Tapamori is not running. Start it, then reload this page.";
 const EXPIRED = "This session has ended. Open Tapamori from the tray menu.";
 const OBS_TEXT = { connected: "Connected", disconnected: "Not connected", off: "Not set up" };
+const DISCORD_TEXT = { off: "Not set up", needs_connect: "Choose Connect Discord", not_running: "Discord is not running", connected: "Connected" };
 const POLL_MS = 5000;
 
 let cfg = null;   // EditConfig from the server
@@ -295,6 +311,12 @@ function actionProblem(k, c, names) {
   if (a.startsWith("obs_") && !c.obs) return "Set up OBS under Integrations first.";
   if (a === "obs_scene" && !k.target) return "Enter a scene name.";
   if (a === "obs_mute" && !k.target) return "Enter an audio source name.";
+  if (a === "obs_volume" && !k.target) return "Enter an audio source name.";
+  if (a === "obs_source" && !k.scene) return "Enter a scene name.";
+  if (a === "obs_source" && !k.target) return "Enter a source name.";
+  if (a === "obs_filter" && !k.target) return "Enter a source name.";
+  if (a === "obs_filter" && !k.filter) return "Enter a filter name.";
+  if (a === "audio_output" && !k.target) return "Enter an output device name.";
   if (a === "text") {
     const t = (k.text || "").replace(/\r\n/g, "\n");
     if (!t) return "Enter the text to type.";
@@ -332,6 +354,7 @@ function stepsProblem(k, c, names) {
 function check(c) {
   // URL findings show in Settings, at the Integrations field, instead of choosing a key.
   if (c.obs && c.obs.url && !c.obs.url.startsWith("ws://")) return { p: -1, b: -1, msg: "OBS URL must start with ws://.", dialog: true };
+  if (c.discord && c.discord.client_id && !/^\d{17,20}$/.test(c.discord.client_id)) return { p: -1, b: -1, msg: "Client ID must be the application's numeric ID (17 to 20 digits).", dialog: true, focus: "discord-id" };
   const names = [];
   for (let p = 0; p < c.pages.length; p++) {
     const pg = c.pages[p];
@@ -365,7 +388,7 @@ async function save() {
   if (found) {
     showBar(found.msg, "error");
     checkShown = true;
-    if (found.dialog) return openIntegrations(found.msg);
+    if (found.dialog) return openIntegrations(found.msg, found.focus);
     showView("buttons", true);
     sel = { p: found.p, b: found.b };
     group = null; // the form must show for the button to fix
@@ -419,7 +442,7 @@ function snap() {
   });
   const c = structuredClone({ cfg, links, fresh, ids, stash, sel });
   // Passwords are write-only and never history: a restore takes them from the form as it is then.
-  for (const [key] of SECTIONS) [c.cfg[key], c.stash[key]].forEach((sec) => { if (sec) { sec.password = null; sec.clear_password = false; } });
+  for (const [key] of SECTIONS) [c.cfg[key], c.stash[key]].forEach((sec) => { if (sec) { sec[SECRET[key].pw] = null; sec[SECRET[key].clear] = false; } });
   return c;
 }
 
@@ -444,8 +467,8 @@ function restore(from, to) {
   const leaving = undoBase, secrets = {};
   for (const [key] of SECTIONS) {
     // No section now, not even switched off: the last save wrote none, so no password is stored either.
-    const live = cfg[key] || stash[key] || { password: null, clear_password: false, password_set: false };
-    secrets[key] = { password: live.password, clear_password: live.clear_password, password_set: live.password_set };
+    const f = SECRET[key], live = cfg[key] || stash[key] || {};
+    secrets[key] = { [f.pw]: live[f.pw] ?? null, [f.clear]: !!live[f.clear], [f.set]: !!live[f.set] };
   }
   to.push(leaving);
   undoBase = from.pop();
@@ -527,7 +550,7 @@ function render() {
 /** The password intents a save sends, so its 200 settles only those. */
 function sentSecrets() {
   return SECTIONS.filter(([key]) => cfg[key])
-    .map(([key, id]) => ({ key, id, s: cfg[key], password: cfg[key].password, clear: cfg[key].clear_password }));
+    .map(([key, id]) => ({ key, id, s: cfg[key], password: cfg[key][SECRET[key].pw], clear: cfg[key][SECRET[key].clear] }));
 }
 
 /** The sent draft as the file now holds it: its password intents settled, as settleSecrets does to the live one. */
@@ -536,9 +559,10 @@ function settledJson(json, sent) {
   for (const { key, password, clear } of sent) {
     const sec = c[key];
     if (!sec) continue;
-    sec.password_set = clear ? false : (password ? true : sec.password_set);
-    sec.password = null;
-    sec.clear_password = false;
+    const f = SECRET[key];
+    sec[f.set] = clear ? false : (password ? true : sec[f.set]);
+    sec[f.pw] = null;
+    sec[f.clear] = false;
   }
   return JSON.stringify(c);
 }
@@ -547,18 +571,24 @@ function settledJson(json, sent) {
  *  A password typed or a Clear changed during the save is newer and stays to be sent. */
 function settleSecrets(sent) {
   for (const { key, id, s, password, clear } of sent) {
-    s.password_set = clear ? false : (password ? true : s.password_set);
-    if (s.password === password) {
-      s.password = null;
+    const f = SECRET[key];
+    s[f.set] = clear ? false : (password ? true : s[f.set]);
+    if (s[f.pw] === password) {
+      s[f.pw] = null;
       if (cfg[key] === s) $(id + "-pw").value = ""; // the field may belong to a section switched on anew
     }
-    if (s.clear_password === clear) s.clear_password = false;
+    if (s[f.clear] === clear) s[f.clear] = false;
   }
   stash = {}; // a stashed section no longer matches the file
   renderIntegrations();
 }
 
-const SECTIONS = [["obs", "obs"]];
+const SECTIONS = [["obs", "obs"], ["discord", "discord"]];
+/** Per section: the JSON names of its write-only secret and flags, and its main field (JSON name, input id suffix). */
+const SECRET = {
+  obs: { pw: "password", set: "password_set", clear: "clear_password", main: "url", input: "url" },
+  discord: { pw: "client_secret", set: "secret_set", clear: "clear_secret", main: "client_id", input: "id" },
+};
 
 function renderIntegrations() {
   if (!cfg) return;
@@ -567,21 +597,22 @@ function renderIntegrations() {
     $(id + "-on").checked = !!s;
     $(id + "-fields").hidden = !s;
     if (!s) continue;
-    setVal($(id + "-url"), s.url || "");
+    const f = SECRET[key];
+    setVal($(id + "-" + f.input), s[f.main] || "");
     const pw = $(id + "-pw");
-    if (s.password == null && document.activeElement !== pw) pw.value = "";
-    pw.placeholder = s.password_set ? "unchanged" : "";
-    pw.disabled = s.clear_password;
-    $(id + "-clear-row").hidden = !s.password_set;
-    $(id + "-clear").checked = s.clear_password;
+    if (s[f.pw] == null && document.activeElement !== pw) pw.value = "";
+    pw.placeholder = s[f.set] ? "unchanged" : "";
+    pw.disabled = s[f.clear];
+    $(id + "-clear-row").hidden = !s[f.set];
+    $(id + "-clear").checked = s[f.clear];
   }
 }
 
 /** A save refused for an Integrations finding shows it in Settings, at the field. */
-function openIntegrations(msg) {
+function openIntegrations(msg, focus = "obs-url") {
   showView("settings", true);
   $("int-msg").textContent = msg;
-  $("obs-url").focus();
+  $(focus).focus();
 }
 
 /** Setup writes OBS's WebSocket settings and Tapamori's [obs] on disk, so the editor saves first and reloads after. */
@@ -612,6 +643,25 @@ async function setupObs() {
   say(text, !!data.warning);
 }
 
+/** Asks Discord to approve Tapamori; it waits for the user in Discord, so the button says so. Needs the saved ID and secret. */
+async function connectDiscord() {
+  const btn = $("discord-connect"), msg = $("discord-msg");
+  const say = (text, err) => { msg.textContent = text; msg.classList.toggle("err", !!err); };
+  say("");
+  if (dirty) {
+    if (!(await ask("Connect Discord saves tapamori.toml. Save your changes first?", "Save", true))) return;
+    await save();
+    if (dirty) return say("Your changes are not saved, so Discord was not connected.", true);
+  }
+  btn.disabled = true;
+  btn.textContent = "Approve in Discord\u2026";
+  const { status, data } = await api("POST", "/api/editor/discord/connect");
+  btn.disabled = false;
+  btn.textContent = "Connect Discord";
+  if (status !== 200 || !data) say(failText(status, data), true);
+  loadStatus();
+}
+
 /** OBS answers the scene list; the actor may still be reconnecting with the new settings, so ask twice. */
 async function obsConnected() {
   for (let i = 0; i < 2; i++) {
@@ -624,8 +674,10 @@ async function obsConnected() {
 function wireIntegrations() {
   const fresh = {
     obs: () => ({ url: null, password: null, password_set: false, clear_password: false }),
+    discord: () => ({ client_id: null, client_secret: null, secret_set: false, clear_secret: false }),
   };
   $("obs-setup").onclick = setupObs;
+  $("discord-connect").onclick = connectDiscord;
   for (const [key, id] of SECTIONS) {
     $(id + "-on").addEventListener("change", (e) => {
       if (e.target.checked) cfg[key] = stash[key] || fresh[key]();
@@ -633,20 +685,21 @@ function wireIntegrations() {
       changed();
     });
     // The OBS url may be absent (default).
-    $(id + "-url").addEventListener("input", (e) => {
-      cfg[key].url = e.target.value || null;
-      $("int-msg").textContent = ""; // the URL finding is being fixed
+    $(id + "-" + SECRET[key].input).addEventListener("input", (e) => {
+      cfg[key][SECRET[key].main] = e.target.value || null;
+      $("int-msg").textContent = ""; // the finding is being fixed
       changed();
     });
     // Write-only: typing sets a new password, an empty field sends null (unchanged).
     $(id + "-pw").addEventListener("input", (e) => {
-      cfg[key].password = e.target.value || null;
+      cfg[key][SECRET[key].pw] = e.target.value || null;
       changed();
     });
     $(id + "-clear").addEventListener("change", (e) => {
       const s = cfg[key];
-      s.clear_password = e.target.checked;
-      if (s.clear_password) { s.password = null; $(id + "-pw").value = ""; }
+      const f = SECRET[key];
+      s[f.clear] = e.target.checked;
+      if (s[f.clear]) { s[f.pw] = null; $(id + "-pw").value = ""; }
       changed();
     });
   }
@@ -801,7 +854,7 @@ function showView(v, push) {
 }
 
 // Overview, Connect and Devices refresh on entry, then every 5 s while shown and the tab is visible.
-const POLLS = { overview: loadStatus, connect: loadConnect, devices: () => loadDevices(true) };
+const POLLS = { overview: loadStatus, settings: loadStatus, connect: loadConnect, devices: () => loadDevices(true) };
 let pollTimer = 0;
 function poll() {
   clearTimeout(pollTimer);
@@ -832,9 +885,11 @@ async function loadStatus() {
   const d = data.devices;
   $("ov-dev").textContent = d.total ? d.total + " paired · " + d.online + " online" : "No devices paired";
   $("ov-obs").textContent = OBS_TEXT[data.obs] || data.obs;
+  $("ov-discord").textContent = $("discord-status").textContent = DISCORD_TEXT[data.discord] || data.discord;
   $("ov-err-row").hidden = !data.error;
   $("ov-err").textContent = data.error || "";
   $("ov-ver").textContent = "v" + data.version;
+  $("ov-updated").textContent = justUpdated ? "Updated to v" + data.version : "";
 }
 
 async function loadConnect() {
@@ -878,6 +933,33 @@ async function checkUpdate(btn) {
     a.textContent = "Open the release page";
     out.append(" · ", a);
   }
+  if (data.installable) {
+    const b = document.createElement("button"), note = document.createElement("span");
+    b.type = "button";
+    b.className = "btn";
+    b.textContent = "Install and restart";
+    // The note is its own element, so the link and the button stay in the page.
+    const show = (err, text) => { note.textContent = text ? " " + text : ""; out.classList.toggle("err", err); };
+    b.onclick = () => installUpdate(b, show);
+    out.append(" · ", b, note);
+  }
+}
+
+/** Starts the install, then polls its state; the server stops answering while Tapamori restarts. */
+async function installUpdate(btn, show) {
+  btn.disabled = true;
+  show(false, "");
+  const { status, data } = await api("POST", "/api/editor/update/install");
+  if (status !== 202) { btn.disabled = false; return show(true, status === 409 ? "A check or install is already running" : failText(status, data)); }
+  show(false, "Installing… Tapamori opens again in a new tab.");
+  let silent = 0;
+  const timer = setInterval(async () => {
+    const r = await api("GET", "/api/editor/update/state");
+    if (r.status === 200 && r.data) {
+      silent = 0;
+      if (r.data.state === "failed") { clearInterval(timer); btn.disabled = false; show(true, r.data.error || "The update failed"); }
+    } else if (++silent >= 20) clearInterval(timer); // restarting: keep the installing text
+  }, 1000);
 }
 
 function sysMsg(text, err) {
@@ -940,10 +1022,11 @@ function renderTop() {
   const note = dirty ? "Unsaved changes" : "";
   if ($("dirty").textContent !== note) $("dirty").textContent = note; // a live region: rewriting the same text would announce it on every keystroke
   $("toml-note").hidden = !dirty;
-  $("port").disabled = $("columns").disabled = !cfg || loading;
+  $("port").disabled = $("columns").disabled = $("https").disabled = !cfg || loading;
   if (cfg) {
     setVal($("port"), String(cfg.port));
     setVal($("columns"), String(cfg.columns));
+    $("https").checked = !!cfg.https;
   }
   $("theme").disabled = $("theme-b").disabled = !cfg || loading;
   $("mode").disabled = $("mode-b").disabled = !cfg || loading;
@@ -1004,7 +1087,8 @@ function renderPages() {
 }
 
 const colsOf = (pg) => Math.max(1, Math.min(12, Math.round(pg.columns ?? cfg.columns) || 1));
-const kindOf = (k) => (k.action === "volume" ? "volume" : k.action === "player" ? (k.layout === "cover" ? "player:cover" : "player:compact") : "key");
+const isSlider = (k) => k.action === "volume" || k.action === "obs_volume"; // both lay out and draw as the volume slider
+const kindOf = (k) => (isSlider(k) ? "volume" : k.action === "player" ? (k.layout === "cover" ? "player:cover" : "player:compact") : "key");
 const specOf = (k) => ({ kind: kindOf(k), row: k.row, col: k.col, size: k.size });
 /** The cell of each key as the deck will lay it out. A draft the server would refuse still draws, from the kinds' defaults. */
 function cellsOf(pg, cols = colsOf(pg)) {
@@ -1056,7 +1140,7 @@ function renderGrid() {
     const el = document.createElement("button");
     el.type = "button";
     const player = k.action === "player";
-    el.className = "key" + (k.action === "volume" ? " slider" : "") + (player ? " player pl-" + (k.layout === "cover" ? "cover" : "compact") : "") + (ch.includes(i) ? " is-sel" : "");
+    el.className = "key" + (isSlider(k) ? " slider" : "") + (player ? " player pl-" + (k.layout === "cover" ? "cover" : "compact") : "") + (ch.includes(i) ? " is-sel" : "");
     el.setAttribute("aria-pressed", String(ch.includes(i)));
     placeKey(el, cells[i]);
     el.dataset.cat = catOf(k.action);
@@ -1451,13 +1535,15 @@ function renderForm() {
   $("f-target-name").textContent = targetName;
   $("f-target").placeholder = targetHint;
   setVal($("f-target"), k.target || "");
-  if (!OBS_LIST[k.action]) {
+  setVal($("f-scene"), k.scene || "");
+  setVal($("f-filter"), k.filter || "");
+  if (!OBS_LISTS[k.action]) {
     obsFor = null;
-    $("f-target").removeAttribute("list");
+    for (const id of ["f-target", "f-scene", "f-filter"]) $(id).removeAttribute("list");
     $("f-target-hint").hidden = true;
   } else if (!obsFor || obsFor[0] !== k || obsFor[1] !== k.action) {
     obsFor = [k, k.action];
-    obsNames(k.action, $("f-target"), $("f-target-hint"));
+    obsNames(k.action, k, formInputs(), $("f-target-hint"));
   }
   setVal($("f-args"), k.args || "");
   $("f-keys").placeholder = DISCORD_KEYS[k.action] || "ctrl+shift+m";
@@ -1503,16 +1589,29 @@ function renderForm() {
   $("f-repeat").checked = k.repeat ?? REPEAT_DEFAULT.includes(k.action);
 }
 
-/** Fills the datalist of an obs_scene or obs_mute field from OBS; free text still works. The hint says why a list is missing. */
-async function obsNames(action, input, hint) {
-  const [path, id] = OBS_LIST[action];
-  input.setAttribute("list", id);
-  const { status, data } = await api("GET", "/api/editor/obs/" + path);
-  if (input.getAttribute("list") !== id) return; // the field has moved on to another action
-  const names = status === 200 && data && Array.isArray(data.names) ? data.names.filter((n) => typeof n === "string") : null;
-  if (names) $(id).replaceChildren(...names.map((n) => new Option(n)));
-  hint.textContent = names ? "" : OBS_NO_LIST;
-  hint.hidden = !!names;
+const formInputs = () => ({ target: $("f-target"), scene: $("f-scene"), filter: $("f-filter") });
+
+/**
+ * Fills the datalists of an OBS action's fields from OBS; free text still works. `o` is the key or step that holds the values,
+ * `inputs` maps its fields to their inputs. `only` reloads just the lists that depend on that field.
+ * The hint says why the first list is missing; a dependent list that fails stays empty.
+ */
+async function obsNames(a, o, inputs, hint, only) {
+  for (const [field, path, id, from] of OBS_LISTS[a]) {
+    if (only && from !== only) continue;
+    const input = inputs[field];
+    input.setAttribute("list", id);
+    if (from && !o[from]) { $(id).replaceChildren(); continue; } // nothing to ask about yet
+    const query = from ? "?" + OBS_QUERY[path] + "=" + encodeURIComponent(o[from]) : "";
+    const { status, data } = await api("GET", "/api/editor/" + (path.startsWith("audio/") ? "" : "obs/") + path + query);
+    if (input.getAttribute("list") !== id) return; // the field has moved on to another action
+    const names = status === 200 && data && Array.isArray(data.names) ? data.names.filter((n) => typeof n === "string") : null;
+    $(id).replaceChildren(...(names || []).map((n) => new Option(n)));
+    if (!from) {
+      hint.textContent = names ? "" : a === "audio_output" ? "Windows did not list the outputs. Type the device name as Windows shows it." : OBS_NO_LIST;
+      hint.hidden = !!names;
+    }
+  }
 }
 
 const waitTotal = (steps) => steps.reduce((t, s) => t + (Number.isInteger(s.wait) ? s.wait : 0), 0);
@@ -1618,17 +1717,20 @@ function stepRow(k, s, i) {
     return li;
   }
   const fields = ACTIONS[a] || [];
+  const inputs = {};
+  if (fields.includes("scene")) field("Scene", (inputs.scene = textInput("scene", "Scene name in OBS")));
   if (fields.includes("target")) {
     const [name, hint] = TARGET_FIELD[a] || TARGET_FIELD.launch;
-    const inp = textInput("target", hint);
-    field(name, inp);
-    if (OBS_LIST[a]) {
-      const p = document.createElement("p");
-      p.className = "hint";
-      p.hidden = true;
-      li.append(p);
-      obsNames(a, inp, p);
-    }
+    field(name, (inputs.target = textInput("target", hint)));
+  }
+  if (fields.includes("filter")) field("Filter", (inputs.filter = textInput("filter", "Filter name in OBS")));
+  if (OBS_LISTS[a]) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.hidden = true;
+    li.append(p);
+    obsNames(a, s, inputs, p);
+    for (const [name, inp] of Object.entries(inputs)) inp.addEventListener("change", () => obsNames(a, s, inputs, p, name));
   }
   if (fields.includes("args")) field("Arguments", textInput("args"));
   if (fields.includes("keys")) {
@@ -1797,7 +1899,7 @@ async function chooseAction(tile) {
   }
   if (!guarded(page(), k, () => {
     linkOf.delete(k);
-    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
+    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, scene: null, filter: null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
   })) return;
   formPreset = null;
   formOwn = false;
@@ -2328,6 +2430,7 @@ function wire() {
     if (Number.isInteger(n) && n >= 0 && n <= 65535 && n !== cfg.port) { cfg.port = n; changed(); }
   });
   $("port").addEventListener("change", (e) => { e.target.value = String(cfg.port); });
+  $("https").addEventListener("change", (e) => { cfg.https = e.target.checked; changed(); });
   // Default columns: every page without its own columns must still fit.
   $("columns").addEventListener("input", (e) => {
     const n = e.target.valueAsNumber;
@@ -2412,6 +2515,15 @@ function wire() {
   });
   text("f-label", "label");
   text("f-target", "target");
+  text("f-scene", "scene");
+  text("f-filter", "filter");
+  // A list that depends on another field is asked again once that field is committed.
+  for (const field of ["scene", "target"]) {
+    $("f-" + field).addEventListener("change", () => {
+      const k = button();
+      if (k && OBS_LISTS[k.action]) obsNames(k.action, k, formInputs(), $("f-target-hint"), field);
+    });
+  }
   text("f-args", "args");
   text("f-keys", "keys");
   $("f-text").addEventListener("input", (e) => {

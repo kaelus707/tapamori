@@ -8,8 +8,23 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 ### Planned after 1.0
 
-- Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.22.0] - 2026-12-08
+
+Release candidate: v0.22.0-rc.1.
+
+### Added
+
+- Discord `discord_mute` and `discord_deafen` show and switch Discord's real state through Discord's local RPC, after a one-time **Connect Discord** in Settings (a `[discord]` section with `client_id` and `client_secret`, an application of your own at discord.com/developers). The keys are red while on and green while off. Without the connection, or while Discord is closed, they still press their hotkeys. The login is stored in `tapamori-discord.json`, and Tapamori only talks to a Discord program running under the same Windows account. The Overview shows the Discord status.
+- OBS `obs_source`: show or hide a source in a scene (`target` is the source, `scene` the scene), lit while it is shown. A source inside a group is not found.
+- OBS `obs_filter`: turn a filter of a source or scene on or off (`target` and `filter`), lit while it is on.
+- OBS `obs_volume`: a volume slider for one audio source (`target`), on OBS's own log fader so it matches the mixer, with the dB value above the knob. It takes the size rules of `volume`, is not a macro step and takes no `repeat`.
+- The OBS Record and Stream buttons show the elapsed time (`m:ss`, from one hour `h:mm:ss`) in place of their label while active. A paused recording shows its frozen time.
+- While OBS is connected, the editor lists the sources of the chosen scene, every source and scene, and the filters of the chosen source.
+- `audio_output`: a button that makes a named playback device the Windows default for all three roles (apps, media, calls), for example to switch between headphones and speakers. `target` is the device name; the button is lit while that device is the default. It is a macro step, the editor lists the active devices, and a missing device shows "No audio output named ...".
+- Install and restart: when a newer release has `tapamori.exe` and `tapamori.exe.sha256`, the tray asks Yes (install), No (open the download page) or Cancel, and the app shows **Install and restart**. Tapamori downloads both files, checks the SHA-256 hash and the `MZ` header, swaps the EXE (the old one stays as `tapamori.exe.old` and is deleted by the new process) and restarts, opening the Overview with "Updated to <version>". On a failure nothing is changed; if the swap cannot be undone the message says to rename `tapamori.exe.old` back. It still contacts GitHub only on a click. Releases now upload `tapamori.exe.sha256`.
+- Optional HTTPS: **Encrypted connection (HTTPS)** in Settings → Deck (`https = true`) serves the deck over TLS on the same port, with a certificate from a local certificate authority Tapamori makes once (`tapamori-ca.crt`, `tapamori-ca.key`; limited to private addresses, and `localhost`). It applies at save, without a restart. Plain HTTP from another device then shows a setup page that walks through installing and trusting the certificate and moves to `https://` with the pairing kept (the device key moved over is replaced on its first use over HTTPS, and the plain address keeps no copy); the deck and its API answer only over HTTPS, and a plain live connection still open is closed. If the certificate cannot be made at startup, the deck stays blocked for other devices and the Overview says "HTTPS could not start" until a save makes it. The PC's own app stays on `http://127.0.0.1`, the QR code keeps the `http://` address, and Overview and Connect list `https://` addresses. On the secure address Safari's Wake Lock keeps the iPad screen on.
 
 ## [0.21.0] - 2026-12-07
 
@@ -408,7 +423,9 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.22.0-rc.1...HEAD
+[0.22.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.22.0-rc.1
+[0.21.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.21.0-rc.1
 [0.20.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.20.0
 [0.19.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.19.0-rc.1
 [0.18.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.18.0-rc.1

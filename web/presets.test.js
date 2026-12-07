@@ -80,7 +80,7 @@ test('apply', () => {
   apply(button, 'calculator');
   assert.deepEqual(button, {
     action: 'launch', target: 'calc.exe', args: null, keys: null, text: null,
-    stat: null, steps: null, repeat: null, layout: null, symbol: 'calculator', label: 'Calculator',
+    stat: null, scene: null, filter: null, steps: null, repeat: null, layout: null, symbol: 'calculator', label: 'Calculator',
   });
 
   const withImage = { image: 'image.png', symbol: null };
@@ -142,6 +142,8 @@ test('describe', () => {
   assert.equal(describe({ action: 'mic_mute' }), 'Mutes or unmutes your microphone for every app');
   assert.equal(describe({ action: 'discord_sound' }), 'Mutes or unmutes Discord on the PC');
   assert.equal(describe({ action: 'text', text: 'hi' }), '');
+  assert.equal(describe({ action: 'obs_source', target: 'Cam', scene: 'Game' }), 'Shows or hides Cam in Game');
+  assert.equal(describe({ action: 'obs_filter', target: 'Cam', filter: 'Blur' }), 'Turns Blur on Cam on or off');
 });
 
 test('apply ignores an unknown preset ID', () => {
@@ -181,7 +183,7 @@ test('player presets round-trip and drop the fields a player rejects', () => {
     apply(button, id);
     assert.deepEqual(button, {
       label: 'Music', image: null, repeat: null, steps: null, action: 'player', target: null, args: null,
-      keys: null, text: null, stat: null, layout, symbol: 'music-double-note',
+      keys: null, text: null, stat: null, scene: null, filter: null, layout, symbol: 'music-double-note',
     });
     assert.equal(match(button), id);
     assert.equal(describe(button), 'Shows what the PC plays and controls it');

@@ -2,6 +2,7 @@
 'use strict';
 
 var TOKEN_KEY = 'tapamori.token';
+var ROTATE_KEY = 'tapamori.rotate';
 var REPEAT_MS = 150;
 var RECONNECT_MS = 3000;
 var HEARTBEAT_MS = 5000; // a stopped PC shows as offline without waiting for a tap
@@ -60,7 +61,19 @@ try { setTheme(localStorage.getItem(THEME_KEY)); setMode(localStorage.getItem(MO
 // addListener: iPadOS 13 has no addEventListener on a MediaQueryList.
 if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addListener(paintBar);
 
-var token = remember(function (s) { return s.getItem(TOKEN_KEY); });
+// The setup page hands this device's token over in the fragment (#t=), so the secure address needs no new pairing.
+// It is taken only when none is stored, and the fragment never stays in the address bar or the history.
+var handedToken = SecureCore.tokenFromHash(location.hash);
+if (location.hash && history.replaceState) history.replaceState(null, '', location.pathname + location.search);
+// A handed-over token crossed the network in clear, so it is replaced on the first deck load over https (rotateToken).
+var rotateFlag = null; // '1' while that replacement is due; kept under ROTATE_KEY so a failed one is retried
+var token = remember(function (s) {
+  var t = s.getItem(TOKEN_KEY);
+  if (!t && handedToken) { s.setItem(TOKEN_KEY, handedToken); s.setItem(ROTATE_KEY, '1'); t = handedToken; }
+  rotateFlag = s.getItem(ROTATE_KEY);
+  return t;
+});
+if (!token && handedToken) { token = handedToken; rotateFlag = '1'; } // blocked storage: for this page only
 var rev = '';         // revision of the rendered deck, sent with every press
 var beating = false;  // a heartbeat request is pending
 var session = 0;      // bumped on every token change; replies to an older session are ignored
@@ -87,7 +100,7 @@ var livePending = null; // a live page this deck does not have yet (another clie
 var livePage;         // last live `page` of this socket; undefined until its first message
 var swipe = null;     // the one swipe candidate: { pointerId, x0, y0 }
 var imageWait = {};  // key image path -> { ms, until }: backoff after a failed fetch, cleared by a success
-var INTEGRATION_KINDS = ['obs_scene', 'obs_record', 'obs_stream', 'obs_mute', 'obs_replay', 'obs_virtualcam', 'obs_studio', 'obs_record_pause'];
+var INTEGRATION_KINDS = ['obs_scene', 'obs_record', 'obs_stream', 'obs_mute', 'obs_source', 'obs_filter', 'obs_replay', 'obs_virtualcam', 'obs_studio', 'obs_record_pause'];
 // The newer OBS toggles and their live flag; a flag may be null while OBS has not said, or missing from an older PC.
 var OBS_FLAGS = { obs_replay: 'replay', obs_virtualcam: 'virtualcam', obs_studio: 'studio', obs_record_pause: 'record_paused' };
 var images = {};      // key image path (name?v=version) -> { src: blob URL | null, p: Promise }
@@ -158,10 +171,12 @@ function keepAwake(on, gesture) {
   wakeVideo.pause();
 }
 
+// Any new token (paired, replaced, or none) is not a handed-over one, so no replacement is due any more.
 function setToken(t) {
   token = t;
   session++;
-  remember(function (s) { if (t) s.setItem(TOKEN_KEY, t); else s.removeItem(TOKEN_KEY); });
+  rotateFlag = null;
+  remember(function (s) { if (t) s.setItem(TOKEN_KEY, t); else s.removeItem(TOKEN_KEY); s.removeItem(ROTATE_KEY); });
   stopPoll(); // a token change means the PC just answered
   liveClose();
 }
@@ -218,6 +233,8 @@ function setLive(s) {
     muted: bool(s.muted),
     discord_sound: bool(s.discord_sound),
     mic_muted: bool(s.mic_muted),
+    discord_voice: s.discord_voice && typeof s.discord_voice === 'object' ? { mute: bool(s.discord_voice.mute), deaf: bool(s.discord_voice.deaf) } : null,
+    output: typeof s.output === 'string' ? s.output : null,
     playing: bool(s.playing),
     page: typeof s.page === 'string' ? s.page : null,
     obs: liveObs(s.obs),
@@ -269,13 +286,62 @@ function liveObs(o) {
   var muted = Object.create(null); // no prototype: an input may be named __proto__ or constructor
   Object.keys(o.inputs_muted).forEach(function (k) { if (typeof o.inputs_muted[k] === 'boolean') muted[k] = o.inputs_muted[k]; });
   var flag = function (v) { return typeof v === 'boolean' ? v : null; };
-  return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted,
-    replay: flag(o.replay), virtualcam: flag(o.virtualcam), studio: flag(o.studio), record_paused: flag(o.record_paused) };
+  // Entries of an older PC may be missing; a malformed one is dropped.
+  var list = function (a, f1, f2) {
+    return Array.isArray(a) ? a.filter(function (e) { return e !== null && typeof e === 'object' && typeof e[f1] === 'string' && typeof e[f2] === 'string' && typeof e.on === 'boolean'; }) : [];
+  };
+  var volumes = Object.create(null); // dB per input; an older PC sends none
+  if (o.volumes !== null && typeof o.volumes === 'object') Object.keys(o.volumes).forEach(function (k) { if (typeof o.volumes[k] === 'number' && isFinite(o.volumes[k])) volumes[k] = o.volumes[k]; });
+  return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted, volumes: volumes,
+    items: list(o.items, 'scene', 'source'), filters: list(o.filters, 'source', 'filter'),
+    replay: flag(o.replay), virtualcam: flag(o.virtualcam), studio: flag(o.studio), record_paused: flag(o.record_paused),
+    record_t: elapsedFrom(o.record_ms, o.record_paused === true), stream_t: elapsedFrom(o.stream_ms, false) };
+}
+
+// An elapsed output time (ms at sending) with its receive time, so the deck counts on from it; null while the output is off.
+// A paused recording is frozen: the PC already sent the frozen value.
+function elapsedFrom(ms, frozen) {
+  return typeof ms === 'number' && isFinite(ms) && ms >= 0 ? { ms: ms, at: Date.now(), frozen: frozen } : null;
+}
+
+function elapsedNow(t) { return t.frozen ? t.ms : t.ms + Math.max(0, Date.now() - t.at); }
+
+// The time on an obs_record / obs_stream key's label while its output runs, else null.
+function keyElapsed(el) {
+  var o = liveState && liveState.obs, t = o && (el.kind === 'obs_record' ? o.record_t : el.kind === 'obs_stream' ? o.stream_t : null);
+  return t ? ObsCore.formatElapsed(elapsedNow(t)) : null;
+}
+
+// Counts the shown time once a second, only while a record or stream key with a running time is on screen.
+var obsTimer = 0;
+function obsClock() {
+  var keys = document.hidden || deck.hidden ? [] : Array.prototype.filter.call(grid.children, function (el) { return keyElapsed(el) !== null; });
+  if (keys.length && !obsTimer) {
+    obsTimer = setInterval(function () {
+      obsClock();
+      if (obsTimer) Array.prototype.forEach.call(grid.children, function (el) { if (el.kind === 'obs_record' || el.kind === 'obs_stream') paintElapsed(el); });
+    }, 1000);
+  } else if (!keys.length && obsTimer) {
+    clearInterval(obsTimer);
+    obsTimer = 0;
+  }
+}
+
+// The time in place of the label, the label kept in the aria-label; the label itself when the output is off.
+function paintElapsed(el) {
+  var text = keyElapsed(el);
+  el.lbl.textContent = text === null ? el.label : text;
+  if (text !== null) el.setAttribute('aria-label', el.label + ', ' + text);
 }
 
 // true / false = lit or not, null = integration offline (absent, unreachable, or unknown), undefined = neutral.
-function integrationOn(kind, target, s) {
+function integrationOn(kind, target, s, other) {
   if (!s.obs) return null;
+  if (kind === 'obs_source' || kind === 'obs_filter') { // other: the scene or the filter name
+    var found = null, list = kind === 'obs_source' ? s.obs.items : s.obs.filters;
+    list.forEach(function (e) { if (kind === 'obs_source' ? e.scene === other && e.source === target : e.source === target && e.filter === other) found = e; });
+    return found ? found.on : undefined; // not read yet (or the item is gone): neutral
+  }
   if (OBS_FLAGS[kind]) return s.obs[OBS_FLAGS[kind]] === null ? undefined : s.obs[OBS_FLAGS[kind]];
   if (kind === 'obs_scene') return s.obs.scene === target;
   if (kind === 'obs_record') return s.obs.recording;
@@ -283,15 +349,16 @@ function integrationOn(kind, target, s) {
   return s.obs.inputs_muted[target] === true;
 }
 
-function repaint() { Array.prototype.forEach.call(grid.children, paintKey); plClock(); }
+function repaint() { Array.prototype.forEach.call(grid.children, paintKey); clocks(); }
+function clocks() { plClock(); obsClock(); }
 
 // Shows the live state on a key that has one; unknown values and no socket look neutral.
 function paintKey(el) {
   var s = liveState || {}, k = el.kind;
-  if (k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'play_pause' || k === 'now_playing') {
+  if (k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'discord_mute' || k === 'discord_deafen' || k === 'play_pause' || k === 'now_playing') {
     // A now_playing key with a session follows that session; play_pause follows Windows' current one, as its key does.
-    var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'mic_mute' ? s.mic_muted : k === 'now_playing' && s.media ? s.media.playing : s.playing;
-    var fill = k === 'mute' || k === 'discord_sound' || k === 'mic_mute';
+    var on = k === 'mute' ? s.muted : k === 'discord_sound' ? s.discord_sound : k === 'mic_mute' ? s.mic_muted : k === 'discord_mute' ? (s.discord_voice ? s.discord_voice.mute : null) : k === 'discord_deafen' ? (s.discord_voice ? s.discord_voice.deaf : null) : k === 'now_playing' && s.media ? s.media.playing : s.playing;
+    var fill = k === 'mute' || k === 'discord_sound' || k === 'mic_mute' || k === 'discord_mute' || k === 'discord_deafen';
     // A mute key is red while muted and green while the sound or microphone is on; unknown stays neutral.
     el.classList.toggle('is-on', on === true && !fill);
     el.classList.toggle('st-muted', fill && on === true);
@@ -300,10 +367,16 @@ function paintKey(el) {
     if (on == null || k === 'play_pause') el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
     if (k === 'play_pause') paintPlayPause(el, on); // null also when Windows could not read it, so it stays neutral
     if (k === 'now_playing') paintMedia(el, s);
+  } else if (k === 'audio_output') {
+    // Lit while its device is the default output; unknown (no socket, or not read yet) stays neutral.
+    var def = s.output;
+    var lit = typeof def === 'string' ? def.toLowerCase() === String(el.target).toLowerCase() : null;
+    el.classList.toggle('is-on', lit === true);
+    if (lit === null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(lit));
   } else if (k === 'stat') {
     paintTile(el, s.stats);
   } else if (INTEGRATION_KINDS.indexOf(k) >= 0) {
-    var st = liveState ? integrationOn(k, el.target, liveState) : undefined; // undefined: no socket, neutral
+    var st = liveState ? integrationOn(k, el.target, liveState, k === 'obs_source' ? el.scene : el.filter) : undefined; // undefined: no socket, neutral
     el.classList.toggle('is-offline', st === null);
     el.classList.toggle('is-on', st === true);
     if (typeof st === 'boolean') { el.setAttribute('aria-pressed', String(st)); el.removeAttribute('aria-label'); }
@@ -311,6 +384,7 @@ function paintKey(el) {
       el.removeAttribute('aria-pressed');
       if (st === null) el.setAttribute('aria-label', el.label + ', offline'); else el.removeAttribute('aria-label');
     }
+    if (k === 'obs_record' || k === 'obs_stream') paintElapsed(el);
   } else if (k === 'volume_up' || k === 'volume_down') {
     var v = s.volume;
     el.level.hidden = v == null;
@@ -319,6 +393,12 @@ function paintKey(el) {
     el.setAttribute('aria-label', el.label + ', Volume ' + v + '%');
   } else if (k === 'volume') {
     paintVolume(el.sl);
+  } else if (k === 'obs_volume') {
+    // Without OBS (or a socket) there is no value to start a step from: dimmed like the OBS keys, and it takes no touch.
+    paintVolume(el.sl);
+    var known = shown(el.sl) != null;
+    able(el.sl.el, known); able(el.sl.down, known); able(el.sl.up, known);
+    el.classList.toggle('is-offline', !!liveState && !liveState.obs);
   } else if (k === 'player') {
     paintPlayer(el);
   }
@@ -412,7 +492,21 @@ async function poll() {
   else pollTimer = setTimeout(poll, RECONNECT_MS);
 }
 
+// One request at a time: a second one with the old token would get 401 and unpair. A failure keeps the token and
+// the flag for the next load; a 401 unpairs inside api(), as everywhere.
+var rotating = null;
+function rotateToken() {
+  if (!rotating && token && SecureCore.needsRotate(location.protocol, rotateFlag)) {
+    rotating = api('POST', '/api/token/rotate').then(function (r) {
+      rotating = null;
+      if (!stale(r) && r.status === 200 && SecureCore.validToken(r.data.token)) setToken(r.data.token);
+    });
+  }
+  return rotating || Promise.resolve();
+}
+
 async function loadDeck() {
+  await rotateToken();
   var r = await getDeck();
   if (stale(r) || r.superseded) return; // the newer request owns the result
   if (r.net) { goOffline(); return; }
@@ -430,7 +524,7 @@ async function getDeck() {
 
 // While the deck is on screen, check the PC is still there; redraw only when the deck changed.
 async function heartbeat() {
-  if (beating || pollTimer || !token || deck.hidden || document.hidden) return;
+  if (beating || rotating || pollTimer || !token || deck.hidden || document.hidden) return; // rotating: the old token is about to go
   beating = true;
   var r = await getDeck();
   beating = false;
@@ -463,7 +557,8 @@ function validDeck(d) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) &&
             typeof b.repeat === 'boolean' && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
-            (b.kind === 'obs_scene' || b.kind === 'obs_mute' ? str(b.target) : b.target === undefined) &&
+            (b.kind === 'obs_scene' || b.kind === 'obs_mute' || b.kind === 'obs_volume' || b.kind === 'obs_source' || b.kind === 'obs_filter' || b.kind === 'audio_output' ? str(b.target) : b.target === undefined) &&
+            (b.kind === 'obs_source' ? str(b.scene) : b.scene === undefined) && (b.kind === 'obs_filter' ? str(b.filter) : b.filter === undefined) &&
             (b.kind === 'stat' ? ['cpu', 'ram', 'clock'].indexOf(b.stat) >= 0 : b.stat === undefined) &&
             (b.kind === 'player' ? ['compact', 'cover'].indexOf(b.layout) >= 0 : b.layout === undefined) &&
             (b.kind !== 'page' || (Number.isInteger(b.page) && b.page >= 0 && b.page < d.pages.length));
@@ -527,7 +622,7 @@ function showPage(i, manual) {
   placed = p.buttons.map(function (b) { return { row: b.row, col: b.col, w: b.w, h: b.h }; });
   grid.textContent = '';
   p.buttons.forEach(function (b) {
-    var el = b.kind === 'volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : b.kind === 'player' ? makePlayer(b) : makeKey(b);
+    var el = b.kind === 'volume' || b.kind === 'obs_volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : b.kind === 'player' ? makePlayer(b) : makeKey(b);
     grid.appendChild(el);
     paintKey(el); // live state applies on every page
   });
@@ -543,7 +638,7 @@ function showPage(i, manual) {
   grid.classList.remove('slide-next', 'slide-prev');
   if (dir) { void grid.offsetWidth; grid.classList.add(dir > 0 ? 'slide-next' : 'slide-prev'); } // reflow restarts the animation
   layout();
-  plClock();
+  clocks();
 }
 
 function flip(dir) {
@@ -757,11 +852,13 @@ function makeKey(b) {
   btn.type = 'button';
   btn.className = 'key';
   btn.target = b.target;
+  btn.scene = b.scene;
+  btn.filter = b.filter;
   btn.keyId = b.id;
   btn.runKey = rev + ' ' + b.id;
   face(btn, b);
   if (b.kind === 'multi' && pendingMacro === btn.runKey) running(btn, true);
-  if (b.kind === 'mute' || b.kind === 'discord_sound' || b.kind === 'mic_mute' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn.face, 'dot').setAttribute('aria-hidden', 'true');
+  if (b.kind === 'mute' || b.kind === 'discord_sound' || b.kind === 'mic_mute' || b.kind === 'discord_mute' || b.kind === 'discord_deafen' || INTEGRATION_KINDS.indexOf(b.kind) >= 0) span(btn.face, 'dot').setAttribute('aria-hidden', 'true');
   if (b.kind === 'volume_up' || b.kind === 'volume_down') {
     btn.classList.add('has-level');
     btn.level = span(btn.face, 'level');
@@ -1143,6 +1240,7 @@ function makeSlider(b) {
   var bar = document.createElement('span');
   bar.className = 'sl-bar sl-pill';
   var sl = el.sl = { el: bar, box: el, id: b.id, value: null, release: false };
+  if (b.kind === 'obs_volume') sl.obs = b.target; // an OBS input: its value is the fader position of the live dB
   volButtons(f, bar, sl);
   bar.tabIndex = 0;
   bar.setAttribute('role', 'slider');
@@ -1236,17 +1334,28 @@ function valueAt(sl, e) {
 function shown(sl) {
   if (sl.value !== null && (!sl.app || sl.valueTarget === appTarget(sl))) return sl.value; // another app's value is not this one's
   if (!liveState) return null;
+  if (sl.obs !== undefined) { var db = obsDb(sl); return db === null ? null : Math.round(ObsCore.dbToDef(db) * 100); }
   return sl.app ? (liveState.media ? liveState.media.appVolume : null) : liveState.volume;
 }
 
+// The live dB of an OBS slider's input, or null (OBS offline or the input not read yet).
+function obsDb(sl) {
+  var db = liveState && liveState.obs ? liveState.obs.volumes[sl.obs] : undefined;
+  return typeof db === 'number' ? db : null;
+}
+
 function paintSlider(sl) {
-  var v = shown(sl);
+  var v = shown(sl), text = v + '%';
+  if (v != null && sl.obs !== undefined) { // its own value while being set, else OBS's exact dB
+    var live = sl.value === null ? obsDb(sl) : null;
+    text = ObsCore.label(live !== null ? live : ObsCore.defToDb(v / 100));
+  }
   sl.fill.hidden = v == null;
   sl.fill.style.width = v + '%';
   sl.pct.hidden = v == null;
-  if (v != null) { sl.pct.textContent = v + '%'; sl.pct.style.left = v + '%'; }
+  if (v != null) { sl.pct.textContent = text; sl.pct.style.left = v + '%'; }
   if (v == null) sl.el.removeAttribute('aria-valuenow'); else sl.el.setAttribute('aria-valuenow', v);
-  sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : v + '%');
+  sl.el.setAttribute('aria-valuetext', v == null ? 'Unknown' : text);
 }
 
 // This slider is being dragged, or a value of its own waits or is on the wire.
@@ -1293,7 +1402,8 @@ function slideTo(g, v) {
   if (g.halt || (g.sl.app && g.target === null)) return;
   clearTimeout(out.expire);
   // Replaces a value for the same target still waiting to go out.
-  out.want = out.want.filter(function (w) { return !w.g.sl.app !== !g.sl.app; });
+  var key = ObsCore.slideKey(g.sl, g.target);
+  out.want = out.want.filter(function (w) { return ObsCore.slideKey(w.g.sl, w.g.target) !== key; });
   out.want.push({ g: g, v: v });
   pump();
 }
@@ -1536,7 +1646,7 @@ window.addEventListener('resize', layout);
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) { endGesture(); endDrag(); swipe = null; }
   else if (token && !pollTimer) loadDeck();
-  plClock();
+  clocks();
   keepAwake(!document.hidden && !deck.hidden && !pollTimer);
 });
 // Without a wake lock the video may only start from a gesture on iOS.

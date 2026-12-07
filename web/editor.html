@@ -43,8 +43,9 @@
       <div><dt>Address</dt><dd><ul class="urls" id="ov-urls"></ul><p class="warn" id="ov-nonet" hidden>No network found. Connect this PC to your local network.</p><span class="sub" id="ov-port"></span></dd></div>
       <div><dt>Devices</dt><dd><span id="ov-dev"></span> <a href="?view=devices" data-view="devices">Manage</a></dd></div>
       <div><dt>OBS</dt><dd><span id="ov-obs"></span> <a href="?view=settings" data-view="settings">Settings</a></dd></div>
+<div><dt>Discord</dt><dd><span id="ov-discord"></span> <a href="?view=settings" data-view="settings">Settings</a></dd></div>
       <div id="ov-err-row" hidden><dt>Configuration error</dt><dd class="err" id="ov-err"></dd></div>
-      <div><dt>Version</dt><dd><span id="ov-ver"></span> <button class="btn upd" type="button" data-out="ov-upd">Check for updates</button><span class="upd-out" id="ov-upd" role="status"></span></dd></div>
+      <div><dt>Version</dt><dd><span id="ov-ver"></span> <span class="upd-out" id="ov-updated" role="status"></span> <button class="btn upd" type="button" data-out="ov-upd">Check for updates</button><span class="upd-out" id="ov-upd" role="status"></span></dd></div>
     </dl>
   </div>
   <div class="row quick">
@@ -99,8 +100,10 @@
         <h3 id="blk-action">Action</h3>
         <button class="btn sym-btn" id="f-action" type="button" aria-haspopup="dialog" aria-describedby="f-does"><span class="sr-only">Action: </span><span id="f-action-name"></span><span class="sym-act">Choose…</span></button>
       <p class="hint" id="f-does" aria-live="polite"></p>
+      <label class="field" data-field="scene">Scene <input id="f-scene" type="text" autocomplete="off" spellcheck="false" placeholder="Scene name in OBS"></label>
       <label class="field" data-field="target"><span id="f-target-name">Target</span> <input id="f-target" type="text" autocomplete="off" spellcheck="false" placeholder="C:\Program Files\App\app.exe"></label>
       <p class="hint" id="f-target-hint" hidden></p>
+      <label class="field" data-field="filter">Filter <input id="f-filter" type="text" autocomplete="off" spellcheck="false" placeholder="Filter name in OBS"></label>
       <label class="field" data-field="args">Arguments <input id="f-args" type="text" autocomplete="off" spellcheck="false"></label>
       <div class="field" data-field="keys">
         <label for="f-keys">Keys</label>
@@ -218,6 +221,8 @@
       <label class="field">Default columns <input id="columns" type="number" min="1" max="12" step="1" inputmode="numeric"></label>
       <label class="field">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric" aria-describedby="port-hint"></label>
       <p class="hint" id="port-hint">Applies after restarting Tapamori</p>
+      <label class="check"><input id="https" type="checkbox" role="switch" aria-describedby="https-hint"> Encrypted connection (HTTPS)</label>
+      <p class="hint" id="https-hint">iPads set up the certificate once from the deck address</p>
     </div>
   </section>
 
@@ -236,7 +241,26 @@
         <label class="check" id="obs-clear-row"><input id="obs-clear" type="checkbox"> Clear password</label>
       </div>
     </fieldset>
-    <p class="hint">The password is stored as plain text in tapamori.toml.</p>
+    <fieldset class="int">
+      <legend>Discord</legend>
+      <p class="hint">Shows and switches Discord's real mute and deafen. Without it, those buttons press their hotkeys.</p>
+      <label class="check"><input id="discord-on" type="checkbox"> Use Discord</label>
+      <div class="fields" id="discord-fields">
+        <label class="field">Client ID <input id="discord-id" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="123456789012345678"></label>
+        <label class="field">Client Secret <input id="discord-pw" type="password" autocomplete="new-password"></label>
+        <label class="check" id="discord-clear-row"><input id="discord-clear" type="checkbox"> Clear secret</label>
+        <button class="btn" id="discord-connect" type="button">Connect Discord</button>
+        <p class="setup-msg" id="discord-msg" role="status"></p>
+        <p class="hint">Status: <span id="discord-status" role="status">Not set up</span></p>
+        <ol class="hint">
+          <li>Create an application at discord.com/developers.</li>
+          <li>Under OAuth2, add the redirect http://localhost.</li>
+          <li>Copy the Client ID and Client Secret here, and save.</li>
+          <li>Choose Connect Discord and approve the dialog in Discord.</li>
+        </ol>
+      </div>
+    </fieldset>
+    <p class="hint">The passwords and the secret are stored as plain text in tapamori.toml.</p>
   </section>
   </div>
 
@@ -336,6 +360,10 @@
 
 <datalist id="obs-scenes"></datalist>
 <datalist id="obs-inputs"></datalist>
+<datalist id="audio-outputs"></datalist>
+<datalist id="obs-sources"></datalist>
+<datalist id="obs-items"></datalist>
+<datalist id="obs-filters"></datalist>
 
 <script src="/presets.js"></script>
 <script src="/grid-core.js"></script>

@@ -290,6 +290,9 @@ pub struct LiveState {
     /// Muted, unmuted, or no microphone; sent only to a deck with a `mic_mute` key.
     #[serde(skip)]
     pub mic_muted: Option<bool>,
+    /// Friendly name of the default playback device; sent only to a deck with an `audio_output` key.
+    #[serde(skip)]
+    pub output: Option<String>,
 }
 
 #[derive(Default)]
@@ -300,13 +303,14 @@ pub struct Wants {
     pub clock: AtomicBool,
     pub discord: AtomicBool,
     pub mic: AtomicBool,
+    pub output: AtomicBool,
     /// Open live sockets; Discord is only read while one is connected.
     pub decks: AtomicUsize,
 }
 
 /// A source's state (Discord's, the microphone's) about once a second (every 4th tick) while the deck has the key and a deck is connected;
 /// in between the last published value, so a press's fresh state is kept; otherwise `None`.
-fn live_poll(tick: u64, wanted: &AtomicBool, wants: &Wants, last: Option<bool>, read: impl FnOnce() -> Option<bool>) -> Option<bool> {
+fn live_poll<T>(tick: u64, wanted: &AtomicBool, wants: &Wants, last: Option<T>, read: impl FnOnce() -> Option<T>) -> Option<T> {
     if !wanted.load(Ordering::Relaxed) || wants.decks.load(Ordering::Relaxed) == 0 {
         None
     } else if tick % 4 == 0 {
@@ -1043,6 +1047,7 @@ pub fn spawn_poller(
     wants: Arc<Wants>,
     discord: Arc<dyn crate::discord::DiscordAudio>,
     mic: Arc<dyn crate::mic::MicAudio>,
+    output: Arc<dyn crate::output::OutputSwitch>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let apartment = MediaApartment::initialize();
@@ -1061,12 +1066,13 @@ pub fn spawn_poller(
             next.foreground = foreground_exe();
             // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
-            let (last_discord, last_mic) = {
+            let (last_discord, last_mic, last_output) = {
                 let live = tx.borrow();
-                (live.discord_sound, live.mic_muted)
+                (live.discord_sound, live.mic_muted, live.output.clone())
             };
             next.discord_sound = live_poll(tick, &wants.discord, &wants, last_discord, || discord.muted());
             next.mic_muted = live_poll(tick, &wants.mic, &wants, last_mic, || crate::mic::muted(&*mic));
+            next.output = live_poll(tick, &wants.output, &wants, last_output, || output.current());
             tick = tick.wrapping_add(1);
             // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
             tx.send_if_modified(|current| {
