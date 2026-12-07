@@ -1146,6 +1146,27 @@ async fn ca_certificate(State(st): State<Shared>) -> Response {
     }
 }
 
+/// A new token for this device, over TLS only: one handed over from the plain address went over the network
+/// in clear. The old token stops working; 401 for an unknown one, as on every authed route.
+async fn rotate_token(State(st): State<Shared>, ConnectInfo(peer): ConnectInfo<Peer>, headers: HeaderMap) -> Response {
+    if !peer.tls {
+        return err(StatusCode::FORBIDDEN, "Use the secure connection");
+    }
+    let Some(old) = bearer(&headers).filter(|t| token_ok(&st, t)) else {
+        return err(StatusCode::UNAUTHORIZED, "Not paired");
+    };
+    let result = st.pairing.lock().unwrap().rotate(old);
+    match result {
+        Ok(Some(token)) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": token }))).into_response(),
+        Ok(None) => err(StatusCode::UNAUTHORIZED, "Not paired"),
+        Err(e) => {
+            let message = format!("Could not save the new key: {e}");
+            logln!("[pair] {message}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, &message)
+        }
+    }
+}
+
 /// Answers only over TLS, and to the setup page on the plain address: a success means the iPad trusts the CA.
 async fn tls_check(ConnectInfo(peer): ConnectInfo<Peer>, headers: HeaderMap) -> Response {
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
@@ -1928,6 +1949,7 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/secure-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/secure-core.js")) }))
         .route("/tapamori-ca.crt", get(ca_certificate))
         .route("/api/tls-check", get(tls_check))
+        .route("/api/token/rotate", post(rotate_token))
         .layer(middleware::from_fn_with_state(state.clone(), https_gate))
         .with_state(state)
 }
@@ -4317,6 +4339,52 @@ mod tests {
         assert_eq!(send_peer(&f, tls, lan_get("/api/deck")).await.0, StatusCode::UNAUTHORIZED);
         // Plain HTTP never answers the check, so the setup page only sees it through a trusted certificate.
         assert_eq!(send(&f, LOCAL, lan_get("/api/tls-check")).await.0, StatusCode::NOT_FOUND);
+    }
+
+    fn authed(method: &str, uri: &str, token: &str) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "192.168.1.2:7995")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rotate_issues_new_token_keeps_device_and_revokes_old() {
+        let f = fx();
+        f.state.https.send_replace(true);
+        let old = pair(&f).await;
+        let before = f.state.pairing.lock().unwrap().devices();
+        let tls = Peer { addr: SocketAddr::from(([192, 168, 1, 2], 5555)), tls: true };
+        let (s, _, body) = send_peer(&f, tls, authed("POST", "/api/token/rotate", &old)).await;
+        assert_eq!(s, StatusCode::OK);
+        let new = serde_json::from_slice::<Value>(&body).unwrap()["token"].as_str().unwrap().to_owned();
+        assert!(new.len() == 64 && new.bytes().all(|b| b.is_ascii_hexdigit()) && new != old);
+        assert_eq!(send_peer(&f, tls, authed("GET", "/api/deck", &old)).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send_peer(&f, tls, authed("GET", "/api/deck", &new)).await.0, StatusCode::OK);
+        let after = f.state.pairing.lock().unwrap().devices();
+        assert_eq!(after.len(), 1);
+        assert_eq!((&after[0].id, &after[0].label, after[0].paired_at), (&before[0].id, &before[0].label, before[0].paired_at));
+        // Saved: a restart keeps the new token and not the old one.
+        let (reloaded, _) = Pairing::load_or_create(&f.cfg.with_file_name("state.json")).unwrap();
+        assert!(reloaded.is_paired(&new) && !reloaded.is_paired(&old));
+        // The old token is unknown now: 401, like every authed route.
+        assert_eq!(send_peer(&f, tls, authed("POST", "/api/token/rotate", &old)).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rotate_refused_over_plain_http() {
+        let f = fx();
+        let t = pair(&f).await;
+        for https in [false, true] {
+            f.state.https.send_replace(https);
+            for peer in [LOCAL, LAN] {
+                assert_eq!(send(&f, peer, authed("POST", "/api/token/rotate", &t)).await.0, StatusCode::FORBIDDEN, "{peer:?} https={https}");
+            }
+        }
+        assert!(f.state.pairing.lock().unwrap().is_paired(&t));
     }
 
     #[test]

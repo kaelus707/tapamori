@@ -38,6 +38,8 @@
   go.addEventListener('click', function () {
     var token = null;
     try { token = SecureCore.validToken(localStorage.getItem(TOKEN_KEY)); } catch (e) {}
+    // No copy stays on the plain address; the secure deck replaces the handed-over token on first use.
+    try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
     // The fragment never reaches a server; the secure deck stores it and removes it from the address.
     location.href = secure + (token ? '#t=' + token : '');
   });

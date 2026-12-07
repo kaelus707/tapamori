@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { tokenFromHash, validToken } = require('./secure-core.js');
+const { tokenFromHash, validToken, needsRotate } = require('./secure-core.js');
 
 const T = 'ab'.repeat(32);
 
@@ -13,6 +13,13 @@ test('tokenFromHash gives null for anything else', () => {
     't=' + T, '#t=' + T + '&x=1', '#t=' + 'g'.repeat(64), null, undefined]) {
     assert.equal(tokenFromHash(h), null, String(h));
   }
+});
+
+test('needsRotate only over https with the flag set', () => {
+  assert.equal(needsRotate('https:', '1'), true);
+  assert.equal(needsRotate('http:', '1'), false);
+  assert.equal(needsRotate('https:', null), false);
+  assert.equal(needsRotate('https:', '0'), false);
 });
 
 test('validToken passes only a stored 64 hex token on', () => {

@@ -15,7 +15,12 @@ var SecureCore = (function () {
     return typeof t === 'string' && TOKEN.test(t) ? t : null;
   }
 
-  return { tokenFromHash: tokenFromHash, validToken: validToken };
+  // A token handed over from the plain address crossed the network in clear: replace it once over https.
+  function needsRotate(protocol, flag) {
+    return protocol === 'https:' && flag === '1';
+  }
+
+  return { tokenFromHash: tokenFromHash, validToken: validToken, needsRotate: needsRotate };
 })();
 
 if (typeof module !== 'undefined') module.exports = SecureCore;

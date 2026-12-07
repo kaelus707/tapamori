@@ -2,6 +2,7 @@
 'use strict';
 
 var TOKEN_KEY = 'tapamori.token';
+var ROTATE_KEY = 'tapamori.rotate';
 var REPEAT_MS = 150;
 var RECONNECT_MS = 3000;
 var HEARTBEAT_MS = 5000; // a stopped PC shows as offline without waiting for a tap
@@ -64,11 +65,15 @@ if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addListener(p
 // It is taken only when none is stored, and the fragment never stays in the address bar or the history.
 var handedToken = SecureCore.tokenFromHash(location.hash);
 if (location.hash && history.replaceState) history.replaceState(null, '', location.pathname + location.search);
+// A handed-over token crossed the network in clear, so it is replaced on the first deck load over https (rotateToken).
+var rotateFlag = null; // '1' while that replacement is due; kept under ROTATE_KEY so a failed one is retried
 var token = remember(function (s) {
   var t = s.getItem(TOKEN_KEY);
-  if (!t && handedToken) { s.setItem(TOKEN_KEY, handedToken); t = handedToken; }
+  if (!t && handedToken) { s.setItem(TOKEN_KEY, handedToken); s.setItem(ROTATE_KEY, '1'); t = handedToken; }
+  rotateFlag = s.getItem(ROTATE_KEY);
   return t;
-}) || handedToken;
+});
+if (!token && handedToken) { token = handedToken; rotateFlag = '1'; } // blocked storage: for this page only
 var rev = '';         // revision of the rendered deck, sent with every press
 var beating = false;  // a heartbeat request is pending
 var session = 0;      // bumped on every token change; replies to an older session are ignored
@@ -166,10 +171,12 @@ function keepAwake(on, gesture) {
   wakeVideo.pause();
 }
 
+// Any new token (paired, replaced, or none) is not a handed-over one, so no replacement is due any more.
 function setToken(t) {
   token = t;
   session++;
-  remember(function (s) { if (t) s.setItem(TOKEN_KEY, t); else s.removeItem(TOKEN_KEY); });
+  rotateFlag = null;
+  remember(function (s) { if (t) s.setItem(TOKEN_KEY, t); else s.removeItem(TOKEN_KEY); s.removeItem(ROTATE_KEY); });
   stopPoll(); // a token change means the PC just answered
   liveClose();
 }
@@ -485,7 +492,21 @@ async function poll() {
   else pollTimer = setTimeout(poll, RECONNECT_MS);
 }
 
+// One request at a time: a second one with the old token would get 401 and unpair. A failure keeps the token and
+// the flag for the next load; a 401 unpairs inside api(), as everywhere.
+var rotating = null;
+function rotateToken() {
+  if (!rotating && token && SecureCore.needsRotate(location.protocol, rotateFlag)) {
+    rotating = api('POST', '/api/token/rotate').then(function (r) {
+      rotating = null;
+      if (!stale(r) && r.status === 200 && SecureCore.validToken(r.data.token)) setToken(r.data.token);
+    });
+  }
+  return rotating || Promise.resolve();
+}
+
 async function loadDeck() {
+  await rotateToken();
   var r = await getDeck();
   if (stale(r) || r.superseded) return; // the newer request owns the result
   if (r.net) { goOffline(); return; }
@@ -503,7 +524,7 @@ async function getDeck() {
 
 // While the deck is on screen, check the PC is still there; redraw only when the deck changed.
 async function heartbeat() {
-  if (beating || pollTimer || !token || deck.hidden || document.hidden) return;
+  if (beating || rotating || pollTimer || !token || deck.hidden || document.hidden) return; // rotating: the old token is about to go
   beating = true;
   var r = await getDeck();
   beating = false;
