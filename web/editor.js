@@ -102,6 +102,7 @@ let clip = null;
 let group = null;
 let band = null, cancelBand = null; // pointer drag from a free cell that draws the selection rectangle, see wireDrag
 let swallowClick = false; // the click that ends a drag or rectangle must not also select or add
+let heldId = null; // the pointer of a drag cancelled with Esc while still pressed: its release click is swallowed too
 let rec = null; // { b, input }: the Record button that waits for a key press
 let recEat = false; // the recorded key is still held: its repeats must not run as editor commands
 const thumbs = new Map(); // lowercased image name -> Promise<blob URL | null>
@@ -1964,6 +1965,7 @@ function wireDrag() {
     if (e.ctrlKey || e.metaKey || e.shiftKey) toggleKey(i); else selectKey(i);
   });
   grid.addEventListener("pointerdown", (e) => {
+    heldId = null; // a release that never came (outside the window) must not cost this press its click
     if (e.button !== 0 || (drag && drag.on) || band) return; // a press that never became a drag is replaced
     const multi = e.ctrlKey || e.metaKey || e.shiftKey;
     if (e.target.closest(".cell.is-free")) {
@@ -1991,11 +1993,17 @@ function wireDrag() {
     trackDrag(e.clientX, e.clientY);
   });
   document.addEventListener("pointerup", (e) => {
+    if (e.pointerId === heldId) {
+      heldId = null;
+      swallowClick = true;
+      setTimeout(() => { swallowClick = false; }, 0); // the click comes in the same task
+      return;
+    }
     if (band && e.pointerId === band.id) return endBand(true);
     if (!drag || e.pointerId !== drag.id) return;
     endDrag(drag.on);
   });
-  document.addEventListener("pointercancel", () => { endBand(false); endDrag(false); });
+  document.addEventListener("pointercancel", () => { heldId = null; endBand(false); endDrag(false); });
   grid.addEventListener("lostpointercapture", () => { if (drag && drag.on) endDrag(false); });
 
   function trackBand(e) {
@@ -2248,7 +2256,7 @@ function recordKey(e) {
 
 /** Shortcuts. Only Ctrl+S works while typing in a field. */
 function shortcut(e) {
-  if (e.key === "Escape" && drag && drag.on) { e.preventDefault(); endDrag(false); return; }
+  if (e.key === "Escape" && drag && drag.on) { e.preventDefault(); heldId = drag.id; endDrag(false); return; }
   if (e.key === "Escape" && pageDrag && pageDrag.on) { e.preventDefault(); endPageDrag(false); return; }
   if (e.key === "Escape" && band && band.on) { e.preventDefault(); cancelBand(); return; }
   if (!cfg) return;
