@@ -23,7 +23,8 @@ jobs:
         run: |
           dir=target/x86_64-pc-windows-msvc/release
           # The in-app updater checks the download against this hash ("<hex>  tapamori.exe").
-          (cd "$dir" && sha256sum tapamori.exe > tapamori.exe.sha256)
+          # Written explicitly: Git Bash's sha256sum would add a "*" binary marker before the name.
+          printf '%s  tapamori.exe\n' "$(sha256sum < "$dir/tapamori.exe" | cut -d' ' -f1)" > "$dir/tapamori.exe.sha256"
           exe=$dir/tapamori.exe
           sha=$dir/tapamori.exe.sha256
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then

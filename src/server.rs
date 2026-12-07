@@ -1324,11 +1324,13 @@ async fn editor_check_update(State(st): State<Shared>) -> Response {
     };
     let outcome = tokio::task::spawn_blocking(move || {
         let _busy = busy;
-        st.system.check_update()
+        let outcome = st.system.check_update();
+        // Before `_busy` drops, so an install request cannot read the previous check.
+        update::remember(&outcome);
+        outcome
     })
     .await
     .unwrap_or_else(|error| update::Outcome::Failed(error.to_string()));
-    update::remember(&outcome);
     let result = match outcome {
         update::Outcome::Newer { latest, url, release } => {
             let installable = update::installable(&release).is_some();
@@ -1351,6 +1353,7 @@ async fn editor_install_update(State(st): State<Shared>) -> Response {
     let Some(release) = update::last_installable() else {
         return err(StatusCode::BAD_REQUEST, "This release cannot be installed automatically");
     };
+    update::mark_installing();
     tokio::task::spawn_blocking(move || {
         let _busy = busy;
         // A failure is kept in update::install_state for the page to poll.
@@ -3118,12 +3121,14 @@ mod tests {
         assert_eq!(status, StatusCode::ACCEPTED);
         // The install runs on a blocking thread after the answer.
         for _ in 0..100 {
-            if f.system.calls.lock().unwrap().contains(&SystemCall::InstallUpdate("v0.16.0".into())) {
+            let called = f.system.calls.lock().unwrap().contains(&SystemCall::InstallUpdate("v0.16.0".into()));
+            // The gate frees when the blocking task ends; the next test needs it free.
+            if called && update::try_begin().is_some() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("install_update was not called");
+        panic!("install_update was not called or never finished");
     }
 
     #[tokio::test]
@@ -3158,12 +3163,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_state_route_reports_idle_or_a_failure() {
+    async fn update_state_route_reports_a_real_failure_then_installing() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let _install = update::INSTALL_TEST_LOCK.lock().unwrap();
         let f = fx();
-        let req = editor_req(&f, "GET", "/api/editor/update/state", None);
-        let (status, value, _, _) = send(&f, LOCAL, req).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(["idle", "installing", "failed"].contains(&value["state"].as_str().unwrap()));
+        // A real install against a loopback port nobody listens on fails at the download.
+        let release = match newer_outcome(true) {
+            update::Outcome::Newer { mut release, .. } => {
+                release.version = update::parse_version("99.0.0").unwrap();
+                release
+            }
+            _ => unreachable!(),
+        };
+        let exe = std::env::temp_dir().join(format!("tapamori-srv-{}.exe", rand::random::<u64>()));
+        let spawn = |_: &Path| -> std::io::Result<()> { panic!("spawned") };
+        assert!(update::install(&release, &exe, &spawn).is_err());
+        let state = || async {
+            let req = editor_req(&f, "GET", "/api/editor/update/state", None);
+            let (status, value, _, _) = send(&f, LOCAL, req).await;
+            assert_eq!(status, StatusCode::OK);
+            value
+        };
+        assert_eq!(
+            state().await,
+            json!({ "state": "failed", "error": "Could not download the update." })
+        );
+        update::mark_installing();
+        assert_eq!(state().await, json!({ "state": "installing" }));
     }
 
     #[tokio::test]

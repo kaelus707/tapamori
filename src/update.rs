@@ -142,9 +142,13 @@ pub fn parse_sha_line(text: &str) -> Option<[u8; 32]> {
         return None;
     };
     let mut tokens = line.split_whitespace();
-    let (hex, Some(EXE_ASSET), None) = (tokens.next()?, tokens.next(), tokens.next()) else {
+    // `sha256sum` marks binary mode with a `*` before the name.
+    let (hex, Some(name), None) = (tokens.next()?, tokens.next(), tokens.next()) else {
         return None;
     };
+    if name.strip_prefix('*').unwrap_or(name) != EXE_ASSET {
+        return None;
+    }
     if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
@@ -177,6 +181,11 @@ pub fn remember(outcome: &Outcome) {
 /// The remembered release, when it can be installed in place.
 pub fn last_installable() -> Option<Release> {
     LAST.lock().unwrap().clone().filter(|release| installable(release).is_some())
+}
+
+/// For a caller that queues `install`, so a poll in between cannot read the previous failure.
+pub fn mark_installing() {
+    *INSTALL.lock().unwrap() = InstallState::Installing;
 }
 
 pub fn install_state() -> InstallState {
@@ -425,6 +434,10 @@ static CHECKING: AtomicBool = AtomicBool::new(false);
 // Route tests and the update unit test share the process-wide gate.
 #[cfg(test)]
 pub(crate) static CHECK_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// Installs share the process-wide install state.
+#[cfg(test)]
+pub(crate) static INSTALL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct Busy;
 
@@ -1243,8 +1256,6 @@ mod tests {
         }
     }
 
-    // Installs share the process-wide install state.
-    static INSTALL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn no_spawn(_: &Path) -> std::io::Result<()> {
         panic!("spawned")
@@ -1311,6 +1322,9 @@ mod tests {
         assert_eq!(parse_sha_line(&format!("{hex}  tapamori.exe\n")), Some(expected));
         assert_eq!(parse_sha_line(&format!("{}  tapamori.exe\r\n", hex.to_uppercase())), Some(expected));
         assert_eq!(parse_sha_line(&format!("\n{hex}  tapamori.exe\n\n")), Some(expected));
+        assert_eq!(parse_sha_line(&format!("{hex} *tapamori.exe\n")), Some(expected), "binary-mode marker");
+        assert_eq!(parse_sha_line(&format!("{hex} **tapamori.exe\n")), None);
+        assert_eq!(parse_sha_line(&format!("{hex} *other.exe\n")), None);
         for line in [
             String::new(),
             "abc  tapamori.exe".into(),
