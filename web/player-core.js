@@ -103,9 +103,23 @@ var TapamoriPlayer = (function () {
     return out;
   }
 
+  // A player of any size: its content is laid out for w/s x h/s and drawn scaled by s, the largest s <= 1 at which that
+  // layout fits (need), so the deck's rows never grow for a player. Returns { s, w, h, stack } with the layout's size.
+  var MIN_SCALE = 0.1;
+  function fit(cover, w, h, part) {
+    var s = 1, W = w, H = h, stack = w < 500;
+    while (s > MIN_SCALE) {
+      W = w / s; H = h / s; stack = W < 500;
+      if (H >= need(cover, stack, W, part)) break;
+      s = Math.max(MIN_SCALE, s * 0.98);
+    }
+    W = w / s; H = h / s; stack = W < 500;
+    return { s: s, w: W, h: H, stack: stack };
+  }
+
   return {
     fmt: fmt, remaining: remaining, extrapolate: extrapolate, seekTarget: seekTarget, nextRepeat: nextRepeat,
-    valueText: valueText, keySeek: keySeek, need: need, shape: shape
+    valueText: valueText, keySeek: keySeek, need: need, shape: shape, fit: fit
   };
 }());
 

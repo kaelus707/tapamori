@@ -434,12 +434,13 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   container-type: inline-size;
   --cell-line: color-mix(in srgb, var(--text) 60%, transparent); /* the dashed outline of a free cell: 3:1 in every design and mode */
 }
-.cell { align-self: stretch; box-sizing: border-box; aspect-ratio: 1 / .92; border: 1.5px dashed var(--cell-line); border-radius: var(--radius); }
+.cell { align-self: stretch; box-sizing: border-box; width: 100%; aspect-ratio: 1 / .92; border: 1.5px dashed var(--cell-line); border-radius: var(--radius); }
 .cell.is-taken { border-color: transparent; }
 .cell.is-free { padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; } /* a click adds a key there */
 @media (hover: hover) { .cell.is-free:hover { border-color: var(--muted); background: var(--raise); } }
 .cell.is-target { border-style: solid; border-color: var(--accent-default); background: var(--accent-wash); }
 .cell.is-bad { border-style: solid; border-color: var(--err); background: color-mix(in srgb, var(--err) 16%, transparent); }
+.grid > .key { contain: size; } /* only the cells size the rows: a key's content never stretches its row or the cells beside it */
 .btn.add#b-add { margin-top: 14px; }
 .key {
   --accent: var(--own, var(--accent-default));
@@ -515,13 +516,26 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .key.slider .icon { font-size: 26px; }
 .key.slider .label { margin: 0 0 0 12px; font-size: 14px; -webkit-line-clamp: 1; }
 /* The player: sized by its cell like any key (full width, 2 rows Compact or 4 Cover by default). A placeholder: never a real title. */
-.key.player {
+/* As on the deck, a player of any size scales as a whole: .pl-in is laid out at the key's size / s and scaled by s
+   (fitPreviewPlayers in editor.js). */
+.key.player { padding: 0; overflow: hidden; text-align: left; }
+.key.player > .pl-in {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
   flex-direction: row;
+  align-items: safe center; /* overflow lands at the bottom, where fitPreviewPlayers measures it */
   justify-content: flex-start;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
   padding: 14px 20px;
-  text-align: left;
+  transform-origin: 0 0;
+  container-type: inline-size;
 }
-.key.pl-cover { flex-wrap: wrap; align-content: center; padding: 16px; }
+.pl-cover > .pl-in { flex-wrap: wrap; align-content: safe center; padding: 16px; }
 .pl-art { flex: none; display: flex; align-items: center; justify-content: center; height: 100%; max-height: 45cqi; aspect-ratio: 1; margin-right: 20px; /* a square, at most 45 % of the width */ border-radius: calc(var(--radius) * .6); background: color-mix(in srgb, currentColor 8%, transparent); }
 .pl-glyph { width: 28%; height: 28%; opacity: .6; }
 .pl-body { flex: 1 1 0; display: flex; flex-direction: column; justify-content: center; min-width: 0; }
@@ -543,13 +557,16 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .pl-compact .pl-vol { order: 4; margin-top: 10px; }
 /* A narrow Cover (2x3): the cover above the text, as on the deck. */
 @container (max-width: 260px) {
-  .pl-cover > .pl-art { width: 45%; height: auto; max-height: none; margin: 0 auto 10px; }
-  .pl-cover > .pl-body { flex: 0 0 100%; }
+  .pl-cover .pl-in > .pl-art { width: 45%; height: auto; max-height: none; margin: 0 auto 10px; }
+  .pl-cover .pl-in > .pl-body { flex: 0 0 100%; }
   .pl-cover .pl-play { margin: 0 8px; }
 }
-/* A tiny tile (2x3 on many columns in a small window): the cover, title and bar; no room for the controls. */
-@container (max-width: 120px) {
-  .pl-cover .pl-ctrls, .pl-cover .ph { display: none; }
+/* A narrow Compact: title, bar and controls under each other. */
+@container (max-width: 260px) {
+  .pl-compact .pl-body { flex-direction: column; align-items: stretch; }
+  .pl-compact .pl-meta { flex: none; margin-right: 0; }
+  .pl-compact .pl-ctrls { order: 2; margin-top: 8px; }
+  .pl-compact .pl-play { margin: 0 8px; }
 }
 /* Control Center: the chosen key turns white, where its white accent would vanish. */
 :root[data-theme="control"] .key.player.is-sel .pl-prog > .pl-fill { background: currentColor; }
@@ -1200,6 +1217,20 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   :root:not([data-mode="dark"])[data-theme="control"] { --face: #f6f5fa; --btn-bg: #e6e5ec; --panel: #f6f5fa; --field: #fff; --ground: #e9eaf0; }
 }
 } /* light copy end */
+
+/* 900 to 1279px: the sidebar is a rail of icons (their names as tooltips and for screen readers) and the pages and
+   form columns narrow, so the preview keeps room for 6 columns. */
+@media (min-width: 900px) and (max-width: 1279px) {
+  .app { grid-template-columns: 64px minmax(0, 1fr); }
+  .side { padding: 12px 8px; }
+  .brand { justify-content: center; padding: 0; }
+  .nav a { justify-content: center; padding: 0; }
+  .nav-t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+@media (min-width: 861px) and (max-width: 1279px) {
+  .layout { grid-template-columns: 200px minmax(0, 1fr) 300px; }
+  .preview-col { padding: 20px 16px; }
+}
 
 /* Below 900px the sidebar becomes a row of tabs over the header. */
 @media (max-width: 899px) {
