@@ -1289,8 +1289,8 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root .key.key.st-live:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img),
 :root .key.key.st-muted:not(.is-ok):not(.is-err) .label,
 :root .key.key.st-live:not(.is-ok):not(.is-err) .label { color: #fff; }
-.key.st-muted > .face::after, .key.st-live > .face::after { opacity: 0; }
-.key.st-muted > .face::before, .key.st-live > .face::before { opacity: 0; }
+.key.st-muted:not(.is-ok):not(.is-err) > .face::after, .key.st-live:not(.is-ok):not(.is-err) > .face::after { opacity: 0; }
+.key.st-muted:not(.is-ok):not(.is-err) > .face::before, .key.st-live:not(.is-ok):not(.is-err) > .face::before { opacity: 0; }
 .key.st-muted .dot { opacity: 1; background: #fff; }
 /* No press brightening on the fills, so white ink keeps 4.5:1 while held; the press still scales. */
 .key.st-muted, .key.st-live { --press-filter: none; }
