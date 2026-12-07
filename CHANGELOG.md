@@ -20,6 +20,7 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 - OBS `obs_volume`: a volume slider for one audio source (`target`), on OBS's own log fader so it matches the mixer, with the dB value above the knob. It takes the size rules of `volume`, is not a macro step and takes no `repeat`.
 - The OBS Record and Stream buttons show the elapsed time (`m:ss`, from one hour `h:mm:ss`) in place of their label while active. A paused recording shows its frozen time.
 - While OBS is connected, the editor lists the sources of the chosen scene, every source and scene, and the filters of the chosen source.
+- `audio_output`: a button that makes a named playback device the Windows default for all three roles (apps, media, calls), for example to switch between headphones and speakers. `target` is the device name; the button is lit while that device is the default. It is a macro step, the editor lists the active devices, and a missing device shows "No audio output named ...".
 
 ## [0.21.0] - 2026-12-07
 

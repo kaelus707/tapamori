@@ -218,6 +218,7 @@ function setLive(s) {
     muted: bool(s.muted),
     discord_sound: bool(s.discord_sound),
     mic_muted: bool(s.mic_muted),
+    output: typeof s.output === 'string' ? s.output : null,
     playing: bool(s.playing),
     page: typeof s.page === 'string' ? s.page : null,
     obs: liveObs(s.obs),
@@ -350,6 +351,12 @@ function paintKey(el) {
     if (on == null || k === 'play_pause') el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(on));
     if (k === 'play_pause') paintPlayPause(el, on); // null also when Windows could not read it, so it stays neutral
     if (k === 'now_playing') paintMedia(el, s);
+  } else if (k === 'audio_output') {
+    // Lit while its device is the default output; unknown (no socket, or not read yet) stays neutral.
+    var def = s.output;
+    var lit = typeof def === 'string' ? def.toLowerCase() === String(el.target).toLowerCase() : null;
+    el.classList.toggle('is-on', lit === true);
+    if (lit === null) el.removeAttribute('aria-pressed'); else el.setAttribute('aria-pressed', String(lit));
   } else if (k === 'stat') {
     paintTile(el, s.stats);
   } else if (INTEGRATION_KINDS.indexOf(k) >= 0) {
@@ -520,7 +527,7 @@ function validDeck(d) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) &&
             typeof b.repeat === 'boolean' && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
-            (b.kind === 'obs_scene' || b.kind === 'obs_mute' || b.kind === 'obs_volume' || b.kind === 'obs_source' || b.kind === 'obs_filter' ? str(b.target) : b.target === undefined) &&
+            (b.kind === 'obs_scene' || b.kind === 'obs_mute' || b.kind === 'obs_volume' || b.kind === 'obs_source' || b.kind === 'obs_filter' || b.kind === 'audio_output' ? str(b.target) : b.target === undefined) &&
             (b.kind === 'obs_source' ? str(b.scene) : b.scene === undefined) && (b.kind === 'obs_filter' ? str(b.filter) : b.filter === undefined) &&
             (b.kind === 'stat' ? ['cpu', 'ram', 'clock'].indexOf(b.stat) >= 0 : b.stat === undefined) &&
             (b.kind === 'player' ? ['compact', 'cover'].indexOf(b.layout) >= 0 : b.layout === undefined) &&

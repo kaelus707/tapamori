@@ -115,6 +115,10 @@ pub enum Action {
     DiscordSound,
     /// The Windows mute of the default microphone, for every app.
     MicMute,
+    /// Makes the playback device with this friendly name the Windows default.
+    AudioOutput {
+        device: String,
+    },
     /// Typed on the PC like a keyboard.
     Text {
         text: String,
@@ -382,6 +386,11 @@ impl Deck {
     /// True if any button (not a macro step) is `mic_mute`.
     pub fn shows_mic_mute(&self) -> bool {
         self.buttons().any(|b| b.action == Action::MicMute)
+    }
+
+    /// True if any button (not a macro step) is `audio_output`.
+    pub fn shows_audio_output(&self) -> bool {
+        self.buttons().any(|b| matches!(b.action, Action::AudioOutput { .. }))
     }
 
     /// True if any button (not a macro step) has this action.
@@ -1014,6 +1023,12 @@ fn parse_action(
         }
         "discord_sound" => Action::DiscordSound,
         "mic_mute" => Action::MicMute,
+        "audio_output" => Action::AudioOutput {
+            device: target
+                .clone()
+                .filter(|target| !target.is_empty())
+                .ok_or_else(|| err(span.clone(), "`audio_output` needs `target`".into()))?,
+        },
         "volume_up" => Action::VolumeUp,
         "volume_down" => Action::VolumeDown,
         "mute" => Action::Mute,
@@ -1310,6 +1325,7 @@ fn parse_button(
                 | Action::DiscordDeafen { .. }
                 | Action::DiscordSound
                 | Action::MicMute
+                | Action::AudioOutput { .. }
         ))
     {
         return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
@@ -2901,6 +2917,23 @@ repeat=false
         assert!(!parse("[[button]]\nlabel='x'\naction='multi'\nsteps=[{action='mic_mute'}]\n").unwrap().shows_mic_mute());
         let e = parse("[[button]]\nlabel='x'\naction='mic_mute'\nrepeat=true\n").unwrap_err();
         assert_eq!(e, "line 1: `mic_mute` does not take `repeat`");
+    }
+
+    #[test]
+    fn audio_output_parses_needs_target_and_round_trips() {
+        let src = "[[button]]\nlabel='H'\naction='audio_output'\ntarget='Headphones (USB)'\n\
+                   [[button]]\nlabel='x'\naction='multi'\nsteps=[{action='audio_output', target='Speakers'}]\n";
+        let d = parse(src).unwrap();
+        let action = Action::AudioOutput { device: "Headphones (USB)".into() };
+        assert_eq!(d.button(0).unwrap().action, action);
+        assert_eq!(d.button(1).unwrap().action, Action::Multi { steps: vec![Step::Run(Action::AudioOutput { device: "Speakers".into() })] });
+        assert!(d.shows_audio_output());
+        assert!(!parse(&src.replace("[[button]]\nlabel='H'\naction='audio_output'\ntarget='Headphones (USB)'\n", "")).unwrap().shows_audio_output());
+        assert!(one_button("action='audio_output'\n").unwrap_err().contains("`audio_output` needs `target`"));
+        assert!(one_button("action='audio_output'\ntarget=''\n").unwrap_err().contains("`audio_output` needs `target`"));
+        assert!(one_button("action='audio_output'\ntarget='A'\nrepeat=true\n").unwrap_err().ends_with("`audio_output` does not take `repeat`"));
+        let toml = to_toml(&parse_edit(src).unwrap()).unwrap();
+        assert_eq!(parse(&toml).unwrap().pages, d.pages);
     }
 
     #[test]

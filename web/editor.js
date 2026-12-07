@@ -18,12 +18,12 @@ const ACTIONS = {
   obs_scene: ["target"], obs_mute: ["target"], obs_volume: ["target"], obs_source: ["target", "scene"], obs_filter: ["target", "filter"], obs_record: [], obs_stream: [],
   obs_replay: [], obs_replay_save: [], obs_virtualcam: [], obs_studio: [], obs_transition: [], obs_record_pause: [], obs_screenshot: [],
   now_playing: [], stat: ["stat"], player: [],
-  discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [], mic_mute: [],
+  discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [], mic_mute: [], audio_output: ["target"],
 };
 // Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
 const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+F13", discord_deafen: "Ctrl+Shift+F14" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_volume", "obs_source", "obs_filter", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_volume", "obs_source", "obs_filter", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute", "audio_output"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
@@ -33,6 +33,7 @@ const TARGET_FIELD = {
   obs_volume: ["Audio source", "Audio source name in OBS"],
   obs_source: ["Source", "Source name in OBS"],
   obs_filter: ["Source", "Source or scene name in OBS"],
+  audio_output: ["Output device", "Device name as Windows shows it"],
 };
 // Steps have no presets, so "Own …" would read oddly there.
 const STEP_NAMES = {
@@ -40,7 +41,7 @@ const STEP_NAMES = {
   discord_mute: "Discord: mute", discord_deafen: "Discord: deafen", discord_sound: "Discord: sound", mic_mute: "Mute microphone",
 };
 const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_down", "mute", "play_pause", "next", "previous", "lock", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_source", "obs_filter",
-  "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound", "mic_mute"];
+  "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound", "mic_mute", "audio_output"];
 // Each key's category, derived from the action as on the deck (data-cat).
 const CAT = {
   play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
@@ -55,6 +56,7 @@ const OBS_LISTS = {
   obs_volume: [["target", "inputs", "obs-inputs"]],
   obs_source: [["scene", "scenes", "obs-scenes"], ["target", "items", "obs-items", "scene"]],
   obs_filter: [["target", "sources", "obs-sources"], ["filter", "filters", "obs-filters", "target"]],
+  audio_output: [["target", "audio/outputs", "audio-outputs"]], // not OBS: Windows' own devices
 };
 // The query parameter of a dependent list.
 const OBS_QUERY = { items: "scene", filters: "source" };
@@ -311,6 +313,7 @@ function actionProblem(k, c, names) {
   if (a === "obs_source" && !k.target) return "Enter a source name.";
   if (a === "obs_filter" && !k.target) return "Enter a source name.";
   if (a === "obs_filter" && !k.filter) return "Enter a filter name.";
+  if (a === "audio_output" && !k.target) return "Enter an output device name.";
   if (a === "text") {
     const t = (k.text || "").replace(/\r\n/g, "\n");
     if (!t) return "Enter the text to type.";
@@ -1536,12 +1539,12 @@ async function obsNames(a, o, inputs, hint, only) {
     input.setAttribute("list", id);
     if (from && !o[from]) { $(id).replaceChildren(); continue; } // nothing to ask about yet
     const query = from ? "?" + OBS_QUERY[path] + "=" + encodeURIComponent(o[from]) : "";
-    const { status, data } = await api("GET", "/api/editor/obs/" + path + query);
+    const { status, data } = await api("GET", "/api/editor/" + (path.startsWith("audio/") ? "" : "obs/") + path + query);
     if (input.getAttribute("list") !== id) return; // the field has moved on to another action
     const names = status === 200 && data && Array.isArray(data.names) ? data.names.filter((n) => typeof n === "string") : null;
     $(id).replaceChildren(...(names || []).map((n) => new Option(n)));
     if (!from) {
-      hint.textContent = names ? "" : OBS_NO_LIST;
+      hint.textContent = names ? "" : a === "audio_output" ? "Windows did not list the outputs. Type the device name as Windows shows it." : OBS_NO_LIST;
       hint.hidden = !!names;
     }
   }

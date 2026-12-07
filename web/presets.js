@@ -133,13 +133,13 @@ var TapamoriPresets = (function () {
     obs_replay: 'OBS: start or stop the replay buffer', obs_replay_save: 'OBS: save the replay',
     obs_virtualcam: 'OBS: start or stop the virtual camera', obs_studio: 'OBS: studio mode on or off',
     obs_transition: 'OBS: studio mode transition', obs_record_pause: 'OBS: pause or resume recording',
-    obs_screenshot: 'OBS: screenshot of the program'
+    obs_screenshot: 'OBS: screenshot of the program', audio_output: 'Audio output'
   };
   // Actions without a preset: one plain tile each, in its natural group.
   var PLAIN = [
     ['OBS', 'obs_scene', 'video-camera'], ['OBS', 'obs_record', 'play'], ['OBS', 'obs_stream', 'antenna-signal'],
     ['OBS', 'obs_mute', 'microphone-mute'], ['OBS', 'obs_volume', 'sound-min'], ['OBS', 'obs_source', 'eye'], ['OBS', 'obs_filter', 'light-bulb'], ['Live tiles', 'now_playing', 'music-note'], ['Live tiles', 'stat', 'cpu'],
-    ['Page', 'page', 'home-simple'], ['Custom', 'launch', 'app-window'], ['Custom', 'hotkey', 'list'],
+    ['System', 'audio_output', 'sound-high'], ['Page', 'page', 'home-simple'], ['Custom', 'launch', 'app-window'], ['Custom', 'hotkey', 'list'],
     ['Custom', 'text', 'text'], ['Custom', 'url', 'link'], ['Custom', 'multi', 'flash']
   ];
   var TILE_ORDER = ['Open', 'Shortcut', 'Media', 'System', 'OBS', 'Discord', 'Live tiles', 'Player', 'Page', 'Custom'];
@@ -220,6 +220,7 @@ var TapamoriPresets = (function () {
       case 'discord_mute': return 'Mutes or unmutes your microphone in Discord';
       case 'discord_deafen': return 'Deafens or undeafens you in Discord';
       case 'mic_mute': return 'Mutes or unmutes your microphone for every app';
+      case 'audio_output': return button.target ? 'Makes ' + button.target + ' the default audio output' : 'Makes an audio output the default';
       case 'discord_sound': return 'Mutes or unmutes Discord on the PC';
       case 'obs_volume': return button.target ? 'Shows a volume slider for ' + button.target + ' in OBS' : 'Shows a volume slider for an OBS audio source';
       case 'obs_source': return button.target && button.scene ? 'Shows or hides ' + button.target + ' in ' + button.scene : 'Shows or hides a source in a scene';

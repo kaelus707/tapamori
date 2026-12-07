@@ -793,6 +793,7 @@ dependencies = [
  "toml",
  "tower",
  "windows",
+ "windows-core",
  "winresource",
 ]
 

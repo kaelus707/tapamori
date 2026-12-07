@@ -55,6 +55,7 @@ pub struct AppState {
     pub wants: Arc<crate::audio::Wants>,
     pub discord: Arc<dyn crate::discord::DiscordAudio>,
     pub mic: Arc<dyn crate::mic::MicAudio>,
+    pub output: Arc<dyn crate::output::OutputSwitch>,
     pub system: Arc<dyn System>,
 }
 
@@ -78,6 +79,7 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
     );
     st.wants.discord.store(deck.shows_discord_sound(), std::sync::atomic::Ordering::Relaxed);
     st.wants.mic.store(deck.shows_mic_mute(), std::sync::atomic::Ordering::Relaxed);
+    st.wants.output.store(deck.shows_audio_output(), std::sync::atomic::Ordering::Relaxed);
 }
 
 type Shared = Arc<AppState>;
@@ -243,7 +245,7 @@ fn category(a: &Action) -> &'static str {
         | Action::MicMute => "media",
         Action::Launch { .. } | Action::Url { .. } => "app",
         Action::Hotkey { .. } | Action::Text { .. } | Action::Multi { .. } => "key",
-        Action::Lock | Action::Page { .. } => "system",
+        Action::Lock | Action::Page { .. } | Action::AudioOutput { .. } => "system",
         Action::Stat { .. } => "tile",
         Action::ObsScene { .. }
         | Action::ObsRecord
@@ -316,6 +318,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Stat { .. } => Some("stat"),
                         Action::DiscordSound => Some("discord_sound"),
                         Action::MicMute => Some("mic_mute"),
+                        Action::AudioOutput { .. } => Some("audio_output"),
                         _ => b.action.obs_kind(),
                     };
                     // "icon": "" only for decks still open from before 0.21, whose check requires a string icon.
@@ -328,6 +331,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Page { page } => button["page"] = json!(page),
                         Action::Player { layout } => button["layout"] = json!(layout.as_str()),
                         Action::Stat { stat } => button["stat"] = json!(stat.as_str()),
+                        Action::AudioOutput { device } => button["target"] = json!(device),
                         // The UI lights these by name from the live state.
                         Action::ObsScene { scene: target } | Action::ObsMute { input: target } | Action::ObsVolume { input: target, .. } => button["target"] = json!(target),
                         Action::ObsSource { scene, source } => {
@@ -613,6 +617,9 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     if let Action::AppVolume { level, target } = action {
         return run_player_command(st, PlayerCmd::AppVolume { level, target }).await;
     }
+    if let Action::AudioOutput { device } = action {
+        return run_audio_output(st, device).await;
+    }
     let runner = st.runner.clone();
     match tokio::task::spawn_blocking(move || runner(&action)).await {
         Ok(result) => result.map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, &e)),
@@ -643,6 +650,19 @@ async fn run_mic_mute(st: &AppState) -> Result<bool, Failure> {
         Err(_) => return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "The microphone did not answer in time")),
     };
     Ok(muted)
+}
+
+/// Makes the named device the Windows default off the async threads and publishes it at once.
+async fn run_audio_output(st: &AppState, device: String) -> Result<(), Failure> {
+    let output = st.output.clone();
+    let job = tokio::task::spawn_blocking(move || crate::output::switch(&*output, &device));
+    let name = match tokio::time::timeout(MEDIA_COMMAND_TIMEOUT, job).await {
+        Ok(Ok(result)) => result.map_err(|e| Failure::new(StatusCode::BAD_GATEWAY, &e))?,
+        Ok(Err(_)) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")),
+        Err(_) => return Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "Windows did not switch the audio output in time")),
+    };
+    st.live.send_modify(|s| s.output = Some(name));
+    Ok(())
 }
 
 const CONFIG_CHANGED: &str = "The configuration changed; the macro stopped";
@@ -1008,6 +1028,9 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     if deck.shows_mic_mute() {
         message["mic_muted"] = json!(s.mic_muted);
     }
+    if deck.shows_audio_output() {
+        message["output"] = json!(s.output);
+    }
     message.to_string()
 }
 
@@ -1282,6 +1305,18 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
     Json(json!({ "rev": rev_hex(toml.as_bytes()), "restart": restart, "warning": warning })).into_response()
+}
+
+async fn editor_audio_outputs(State(st): State<Shared>) -> Response {
+    let output = st.output.clone();
+    match tokio::task::spawn_blocking(move || output.outputs()).await {
+        Ok(Ok(mut names)) => {
+            names.sort();
+            Json(json!({ "names": names })).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, &e),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked"),
+    }
 }
 
 async fn editor_obs_names(st: Shared, command: ObsCommand) -> Response {
@@ -1706,6 +1741,7 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/open/toml", post(editor_open_toml))
         .route("/update/check", post(editor_check_update))
         .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
+        .route("/audio/outputs", get(editor_audio_outputs))
         .route("/obs/scenes", get(|State(st)| editor_obs_names(st, ObsCommand::ListScenes)))
         .route("/obs/inputs", get(|State(st)| editor_obs_names(st, ObsCommand::ListInputs)))
         .route("/obs/sources", get(|State(st)| editor_obs_names(st, ObsCommand::ListSources)))
@@ -1846,6 +1882,7 @@ mod tests {
         cfg: PathBuf,
         discord: Arc<crate::discord::FakeDiscord>,
         mic: Arc<crate::mic::FakeMic>,
+        output: Arc<crate::output::FakeOutput>,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
         // Keeps `send` working before any socket subscribes.
         _live_rx: tokio::sync::watch::Receiver<crate::audio::LiveState>,
@@ -1880,6 +1917,7 @@ mod tests {
         let (obs, test_obs) = obs::test_handle();
         let discord = Arc::new(crate::discord::FakeDiscord(Mutex::new(Some(false))));
         let mic = Arc::new(crate::mic::FakeMic(Mutex::new(vec![false, false])));
+        let output = Arc::new(crate::output::FakeOutput::new(&["B", "A"]));
         let system = Arc::new(FakeSystem {
             log_path: dir.join("fake.log"),
             ..Default::default()
@@ -1902,6 +1940,7 @@ mod tests {
             wants: Default::default(),
             discord: discord.clone(),
             mic: mic.clone(),
+            output: output.clone(),
             system: system.clone(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
@@ -1915,6 +1954,7 @@ mod tests {
             cfg,
             discord,
             mic,
+            output,
             live_tx,
             _live_rx: live_rx,
             obs: test_obs,
@@ -2094,6 +2134,7 @@ mod tests {
             wants: Default::default(),
             discord: f.state.discord.clone(),
             mic: f.state.mic.clone(),
+            output: f.state.output.clone(),
             system: f.system.clone(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))));
@@ -6029,6 +6070,51 @@ mod tests {
             let v = live_json(next_msg(&mut ws).await);
             assert_eq!(v.get("mic_muted"), shown.then_some(&json!(true)), "{toml}");
         }
+    }
+
+    const OUTPUT_TOML: &str = "[[button]]\nlabel='A'\naction='audio_output'\ntarget='a'\n\
+        [[button]]\nlabel='G'\naction='audio_output'\ntarget='Gone'\n\
+        [[button]]\nlabel='X'\naction='multi'\nsteps=[{action='audio_output', target='B'}]\n";
+
+    #[tokio::test]
+    async fn missing_output_device_errors() {
+        let f = fx_tiles(OUTPUT_TOML);
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        let (s, v) = press_id(&f, &t, &rev, 1).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY);
+        assert!(v["error"].as_str().unwrap().contains("No audio output named Gone"), "{v}");
+        assert!(f.output.sets.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn press_sets_device_and_live_lights_it() {
+        let f = fx_tiles(OUTPUT_TOML);
+        let t = pair(&f).await;
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        let b = &deck["pages"][0]["buttons"];
+        assert_eq!((&b[0]["kind"], &b[0]["cat"], &b[0]["target"]), (&json!("audio_output"), &json!("system"), &json!("a")));
+        let rev = deck_rev(&f, &t).await;
+        // The case of the config does not matter; the device's own name is used.
+        assert_eq!(press_id(&f, &t, &rev, 0).await, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(*f.output.sets.lock().unwrap(), ["A"]);
+        assert_eq!(f.state.live.borrow().output.as_deref(), Some("A"));
+        assert!(calls(&f).is_empty(), "the runner never sees audio_output");
+        assert_eq!(press_id(&f, &t, &rev, 2).await, (StatusCode::OK, json!({ "ok": true })));
+        assert_eq!(*f.output.sets.lock().unwrap(), ["A", "B"]);
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        assert_eq!(live_json(next_msg(&mut ws).await).get("output"), Some(&json!("B")));
+        let plain = fx_tiles(PLAIN_TOML);
+        assert!(!plain.state.wants.output.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(f.state.wants.output.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn editor_lists_outputs_sorted() {
+        let f = fx();
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/audio/outputs", None)).await;
+        assert_eq!((s, v), (StatusCode::OK, json!({ "names": ["A", "B"] })));
     }
 
     #[tokio::test]
