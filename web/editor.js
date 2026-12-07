@@ -1211,16 +1211,16 @@ function playerFace(el, k, label) {
 }
 
 /** As on the deck, a player of any size scales as a whole: its face is laid out at the key's size / s, for the largest s
- *  (down to 0.2) at which nothing overflows, and drawn scaled by s. */
+ *  (down to 0.1, as on the deck) at which nothing overflows, and drawn scaled by s. */
 function fitPreviewPlayers() {
   $("grid").querySelectorAll(".key.player > .pl-in").forEach((inner) => {
     const key = inner.parentElement, w = key.clientWidth, h = key.clientHeight;
     if (!w || !h) return; // hidden: the ResizeObserver runs this again once it shows
-    for (let s = 1; ; s = Math.max(0.2, s * 0.9)) {
+    for (let s = 1; ; s = Math.max(0.1, s * 0.9)) {
       inner.style.width = w / s + "px";
       inner.style.height = h / s + "px";
       inner.style.transform = s < 1 ? "scale(" + s + ")" : "";
-      if (s === 0.2 || (inner.scrollHeight <= inner.clientHeight + 1 && inner.scrollWidth <= inner.clientWidth + 1)) break;
+      if (s === 0.1 || (inner.scrollHeight <= inner.clientHeight + 1 && inner.scrollWidth <= inner.clientWidth + 1)) break;
     }
   });
 }
