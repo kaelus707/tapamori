@@ -240,7 +240,7 @@ In `tapamori.toml` this is `mode = "dark"` or `mode = "light"` at the top level.
 | `lock` | Lock the PC. | | yes |
 | `page` | Switch to another page. | `target` (page name, required) | no |
 | `obs_scene` | Switch OBS to a scene. | `target` (scene name, required) | no |
-| `obs_record`, `obs_stream` | Toggle recording or streaming in OBS. | | no |
+| `obs_record`, `obs_stream` | Toggle recording or streaming in OBS. While active, the button shows the elapsed time (`m:ss`, from one hour `h:mm:ss`) in place of its label; a paused recording shows its frozen time. | | no |
 | `obs_mute` | Mute or unmute an OBS audio source. | `target` (source name, required) | no |
 | `obs_volume` | A slider (full width by default, at least 2x1, one row high) for the volume of one OBS audio source. It follows OBS's own fader, so it matches the mixer: the value above the knob reads like OBS (`-8.4 dB`, `-inf dB` at the bottom), the top is 0 dB, and the buttons at the ends step 5 points. Dimmed while OBS is not connected. Not a macro step. | `target` (audio source name, required) | no |
 | `obs_source` | Show or hide a source in a scene. Lit while it is shown. A source inside a group is not found. | `target` (source name) and `scene` (scene name), both required | no |

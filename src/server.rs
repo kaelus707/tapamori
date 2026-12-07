@@ -942,7 +942,7 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
         let volume_inputs = deck.obs_volumes();
         let volumes: serde_json::Map<_, _> =
             o.volumes.into_iter().filter(|(name, _)| volume_inputs.contains(name)).map(|(name, db)| (name, json!(db.max(-100.0)))).collect();
-        json!({
+        let mut obs = json!({
             "scene": o.scene.filter(|scene| scenes.contains(scene)),
             "recording": o.recording,
             "streaming": o.streaming,
@@ -954,7 +954,16 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
             "items": items,
             "filters": filters,
             "volumes": volumes,
-        })
+        });
+        // The elapsed time at send time; the deck counts on from it (a paused recording is already frozen).
+        let paused = o.record_paused == Some(true);
+        for (key, time, action) in [("record_ms", o.record_ms, Action::ObsRecord), ("stream_ms", o.stream_ms, Action::ObsStream)] {
+            if let Some((ms, at)) = time.filter(|_| deck.has_button(action.clone())) {
+                let counting = !(key == "record_ms" && paused);
+                obs[key] = json!(if counting { ms + at.elapsed().as_millis() as u64 } else { ms });
+            }
+        }
+        obs
     });
     let kinds = deck.stat_kinds();
     let media = s.media.as_ref().filter(|_| deck.shows_media()).map(|m| {
@@ -4758,6 +4767,37 @@ mod tests {
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["obs"]["volumes"], json!({ "Mic/Aux": -8.4 }));
         assert!(!text.contains("Geheim"), "{text}");
+    }
+
+    const RECORD_TOML: &str = "port = 0\n[obs]\n[[button]]\nlabel='Rec'\naction='obs_record'\n";
+
+    #[tokio::test]
+    async fn live_message_sends_record_ms_only_while_recording() {
+        let f = fx_with(RECORD_TOML, config::parse(RECORD_TOML).unwrap());
+        let t = pair(&f).await;
+        let at = tokio::time::Instant::now();
+        f.obs.state.send(Some(obs::ObsState { recording: true, record_ms: Some((5000, at)), stream_ms: Some((7000, at)), ..obs::ObsState::default() })).unwrap();
+        let mut ws = live_connect(live_server(&f).await, Some(&t)).await;
+        let v: Value = serde_json::from_str(&live_text(next_msg(&mut ws).await)).unwrap();
+        let ms = v["obs"]["record_ms"].as_u64().expect("record_ms");
+        assert!((5000..8000).contains(&ms), "{ms}");
+        // No stream button: no stream time.
+        assert!(v["obs"].get("stream_ms").is_none(), "{v}");
+        // Paused: the frozen value as stored.
+        f.obs.state.send(Some(obs::ObsState { recording: true, record_paused: Some(true), record_ms: Some((5000, at)), ..obs::ObsState::default() })).unwrap();
+        // A message for the running time (it changes the text) may still be in flight: read until the paused one.
+        let mut v = Value::Null;
+        for _ in 0..5 {
+            v = serde_json::from_str(&live_text(next_msg(&mut ws).await)).unwrap();
+            if v["obs"]["record_paused"] == true { break; }
+        }
+        assert_eq!(v["obs"]["record_ms"], 5000);
+        f.obs.state.send(Some(obs::ObsState::default())).unwrap();
+        for _ in 0..5 {
+            v = serde_json::from_str(&live_text(next_msg(&mut ws).await)).unwrap();
+            if v["obs"]["recording"] == false { break; }
+        }
+        assert!(v["obs"].get("record_ms").is_none(), "{v}");
     }
 
     #[tokio::test]

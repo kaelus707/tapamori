@@ -24,7 +24,14 @@ var ObsCore = (function () {
     return db <= -100 ? '-inf dB' : db.toFixed(1) + ' dB';
   }
 
-  return { defToDb: defToDb, dbToDef: dbToDef, label: label };
+  // Elapsed milliseconds as m:ss, or h:mm:ss from one hour.
+  function formatElapsed(ms) {
+    var s = Math.floor(Math.max(0, ms) / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60;
+    var two = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h > 0 ? h + ':' + two(m) + ':' + two(r) : m + ':' + two(r);
+  }
+
+  return { defToDb: defToDb, dbToDef: dbToDef, label: label, formatElapsed: formatElapsed };
 })();
 
 if (typeof module !== 'undefined') module.exports = ObsCore;

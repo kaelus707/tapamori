@@ -60,6 +60,9 @@ pub struct ObsState {
     pub virtualcam: Option<bool>,
     pub studio: Option<bool>,
     pub record_paused: Option<bool>,
+    /// Elapsed output time in ms and when it was read; `None` while the output is off.
+    pub record_ms: Option<(u64, Instant)>,
+    pub stream_ms: Option<(u64, Instant)>,
     pub inputs_muted: BTreeMap<String, bool>,
     /// (scene, source) to whether the scene item is shown.
     pub items: BTreeMap<(String, String), bool>,
@@ -458,6 +461,7 @@ fn apply_query(state: &mut ObsState, q: &Query, response_data: &Value) {
         Query::Record => {
             if let Some(active) = response_data["outputActive"].as_bool() {
                 state.recording = active;
+                state.record_ms = timer_from(active, response_data);
             }
             if let Some(paused) = response_data["outputPaused"].as_bool() {
                 state.record_paused = Some(paused);
@@ -466,6 +470,7 @@ fn apply_query(state: &mut ObsState, q: &Query, response_data: &Value) {
         Query::Stream => {
             if let Some(active) = response_data["outputActive"].as_bool() {
                 state.streaming = active;
+                state.stream_ms = timer_from(active, response_data);
             }
         }
         Query::Replay => state.replay = response_data["outputActive"].as_bool(),
@@ -493,6 +498,10 @@ fn apply_query(state: &mut ObsState, q: &Query, response_data: &Value) {
             }
         }
     }
+}
+
+fn timer_from(active: bool, status: &Value) -> Option<(u64, Instant)> {
+    status["outputDuration"].as_u64().filter(|_| active).map(|ms| (ms, Instant::now()))
 }
 
 fn replace_if_changed<T: PartialEq>(current: &mut T, new: T) -> bool {
@@ -523,11 +532,26 @@ fn apply_event(state: &mut ObsState, d: &Value) -> bool {
                 active.is_some_and(|active| replace_if_changed(&mut state.recording, active));
             let pause_changed = paused
                 .is_some_and(|paused| replace_if_changed(&mut state.record_paused, Some(paused)));
+            let now = Instant::now();
+            if !state.recording {
+                state.record_ms = None;
+            } else if recording_changed {
+                state.record_ms = Some((0, now));
+            }
+            // Pause freezes the time, resume counts on from it.
+            if pause_changed {
+                let paused = state.record_paused == Some(true);
+                state.record_ms = state.record_ms.map(|(ms, at)| (if paused { ms + at.elapsed().as_millis() as u64 } else { ms }, now));
+            }
             recording_changed || pause_changed
         }
-        Some("StreamStateChanged") => data["outputActive"]
-            .as_bool()
-            .is_some_and(|active| replace_if_changed(&mut state.streaming, active)),
+        Some("StreamStateChanged") => data["outputActive"].as_bool().is_some_and(|active| {
+            let changed = replace_if_changed(&mut state.streaming, active);
+            if changed {
+                state.stream_ms = active.then(|| (0, Instant::now()));
+            }
+            changed
+        }),
         Some("ReplayBufferStateChanged") => data["outputActive"]
             .as_bool()
             .is_some_and(|active| replace_if_changed(&mut state.replay, Some(active))),
@@ -2031,6 +2055,8 @@ mod tests {
                 scene: Some("B".into()),
                 recording: true,
                 streaming: true,
+                record_ms: state.record_ms,
+                stream_ms: state.stream_ms,
                 inputs_muted: BTreeMap::from([("Mic".into(), true)]),
                 ..ObsState::default()
             }
@@ -2039,6 +2065,30 @@ mod tests {
             &mut state,
             &json!({"eventType": "ExitStarted"})
         ));
+    }
+
+    #[test]
+    fn record_time_from_status_and_frozen_while_paused() {
+        let record = |output_state: &str| {
+            json!({"eventType": "RecordStateChanged",
+                   "eventData": {"outputActive": output_state != "OBS_WEBSOCKET_OUTPUT_STOPPED", "outputState": output_state}})
+        };
+        let mut state = ObsState::default();
+        apply_query(&mut state, &Query::Record, &json!({"outputActive": true, "outputPaused": false, "outputDuration": 5000}));
+        assert_eq!(state.record_ms.map(|t| t.0), Some(5000));
+        assert!(apply_event(&mut state, &record("OBS_WEBSOCKET_OUTPUT_PAUSED")));
+        let frozen = state.record_ms.unwrap();
+        assert!(frozen.0 >= 5000);
+        // Paused: the stored time does not move, whatever the clock does.
+        assert_eq!(state.record_ms, Some(frozen));
+        assert!(apply_event(&mut state, &record("OBS_WEBSOCKET_OUTPUT_RESUMED")));
+        assert_eq!(state.record_ms.map(|t| t.0), Some(frozen.0));
+        assert!(apply_event(&mut state, &record("OBS_WEBSOCKET_OUTPUT_STOPPED")));
+        assert_eq!(state.record_ms, None);
+        apply_query(&mut state, &Query::Stream, &json!({"outputActive": true, "outputDuration": 90000}));
+        assert_eq!(state.stream_ms.map(|t| t.0), Some(90000));
+        apply_query(&mut state, &Query::Stream, &json!({"outputActive": false}));
+        assert_eq!(state.stream_ms, None);
     }
 
     #[test]

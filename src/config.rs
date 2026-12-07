@@ -384,6 +384,11 @@ impl Deck {
         self.buttons().any(|b| b.action == Action::MicMute)
     }
 
+    /// True if any button (not a macro step) has this action.
+    pub fn has_button(&self, action: Action) -> bool {
+        self.buttons().any(|b| b.action == action)
+    }
+
     /// True if any button (not a macro step) is `discord_sound`.
     pub fn shows_discord_sound(&self) -> bool {
         self.buttons().any(|b| b.action == Action::DiscordSound)

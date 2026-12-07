@@ -277,7 +277,44 @@ function liveObs(o) {
   if (o.volumes !== null && typeof o.volumes === 'object') Object.keys(o.volumes).forEach(function (k) { if (typeof o.volumes[k] === 'number' && isFinite(o.volumes[k])) volumes[k] = o.volumes[k]; });
   return { scene: o.scene, recording: o.recording, streaming: o.streaming, inputs_muted: muted, volumes: volumes,
     items: list(o.items, 'scene', 'source'), filters: list(o.filters, 'source', 'filter'),
-    replay: flag(o.replay), virtualcam: flag(o.virtualcam), studio: flag(o.studio), record_paused: flag(o.record_paused) };
+    replay: flag(o.replay), virtualcam: flag(o.virtualcam), studio: flag(o.studio), record_paused: flag(o.record_paused),
+    record_t: elapsedFrom(o.record_ms, o.record_paused === true), stream_t: elapsedFrom(o.stream_ms, false) };
+}
+
+// An elapsed output time (ms at sending) with its receive time, so the deck counts on from it; null while the output is off.
+// A paused recording is frozen: the PC already sent the frozen value.
+function elapsedFrom(ms, frozen) {
+  return typeof ms === 'number' && isFinite(ms) && ms >= 0 ? { ms: ms, at: Date.now(), frozen: frozen } : null;
+}
+
+function elapsedNow(t) { return t.frozen ? t.ms : t.ms + Math.max(0, Date.now() - t.at); }
+
+// The time on an obs_record / obs_stream key's label while its output runs, else null.
+function keyElapsed(el) {
+  var o = liveState && liveState.obs, t = o && (el.kind === 'obs_record' ? o.record_t : el.kind === 'obs_stream' ? o.stream_t : null);
+  return t ? ObsCore.formatElapsed(elapsedNow(t)) : null;
+}
+
+// Counts the shown time once a second, only while a record or stream key with a running time is on screen.
+var obsTimer = 0;
+function obsClock() {
+  var keys = document.hidden || deck.hidden ? [] : Array.prototype.filter.call(grid.children, function (el) { return keyElapsed(el) !== null; });
+  if (keys.length && !obsTimer) {
+    obsTimer = setInterval(function () {
+      obsClock();
+      if (obsTimer) Array.prototype.forEach.call(grid.children, function (el) { if (el.kind === 'obs_record' || el.kind === 'obs_stream') paintElapsed(el); });
+    }, 1000);
+  } else if (!keys.length && obsTimer) {
+    clearInterval(obsTimer);
+    obsTimer = 0;
+  }
+}
+
+// The time in place of the label, the label kept in the aria-label; the label itself when the output is off.
+function paintElapsed(el) {
+  var text = keyElapsed(el);
+  el.lbl.textContent = text === null ? el.label : text;
+  if (text !== null) el.setAttribute('aria-label', el.label + ', ' + text);
 }
 
 // true / false = lit or not, null = integration offline (absent, unreachable, or unknown), undefined = neutral.
@@ -295,7 +332,8 @@ function integrationOn(kind, target, s, other) {
   return s.obs.inputs_muted[target] === true;
 }
 
-function repaint() { Array.prototype.forEach.call(grid.children, paintKey); plClock(); }
+function repaint() { Array.prototype.forEach.call(grid.children, paintKey); clocks(); }
+function clocks() { plClock(); obsClock(); }
 
 // Shows the live state on a key that has one; unknown values and no socket look neutral.
 function paintKey(el) {
@@ -323,6 +361,7 @@ function paintKey(el) {
       el.removeAttribute('aria-pressed');
       if (st === null) el.setAttribute('aria-label', el.label + ', offline'); else el.removeAttribute('aria-label');
     }
+    if (k === 'obs_record' || k === 'obs_stream') paintElapsed(el);
   } else if (k === 'volume_up' || k === 'volume_down') {
     var v = s.volume;
     el.level.hidden = v == null;
@@ -562,7 +601,7 @@ function showPage(i, manual) {
   grid.classList.remove('slide-next', 'slide-prev');
   if (dir) { void grid.offsetWidth; grid.classList.add(dir > 0 ? 'slide-next' : 'slide-prev'); } // reflow restarts the animation
   layout();
-  plClock();
+  clocks();
 }
 
 function flip(dir) {
@@ -1569,7 +1608,7 @@ window.addEventListener('resize', layout);
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) { endGesture(); endDrag(); swipe = null; }
   else if (token && !pollTimer) loadDeck();
-  plClock();
+  clocks();
   keepAwake(!document.hidden && !deck.hidden && !pollTimer);
 });
 // Without a wake lock the video may only start from a gesture on iOS.
