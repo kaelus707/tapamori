@@ -1164,6 +1164,11 @@ function moveKeys(pg, idxs, dr, dc) {
   if (!cells) { showBar(DRAFT_MSG, "error"); return false; }
   if (!dr && !dc) return true;
   if (!TapamoriGrid.groupFits(cells, idxs, dr, dc, colsOf(pg))) return false;
+  // Pinning reaches every key: one that flows past row 100 would be pinned there, which the server refuses.
+  const next = pg.buttons.map(specOf);
+  TapamoriGrid.pin(next, cells);
+  idxs.forEach((i) => { next[i].row += dr; next[i].col += dc; });
+  if (!TapamoriGrid.place(colsOf(pg), next)) { showBar(ROWS_MSG, "error"); return false; }
   TapamoriGrid.pin(pg.buttons, cells); // the other keys stay where they are shown
   idxs.forEach((i) => { pg.buttons[i].row += dr; pg.buttons[i].col += dc; });
   if ($("bar-msg").textContent === FIT_MSG || $("bar-msg").textContent === ROWS_MSG) showBar("");
@@ -1303,7 +1308,14 @@ function pasteKeys(items) {
     return k;
   });
   const shapes = cells && TapamoriGrid.place(cols, ks.map((k, n) => Object.assign(specOf(k), { row: items[n].row, col: items[n].col })));
-  const spot = shapes && TapamoriGrid.groupSpot(cells, shapes, cols);
+  let spot = shapes && TapamoriGrid.groupSpot(cells, shapes, cols);
+  if (spot) {
+    // The whole page pinned with the copies must still place (no key flowing past row 100); else the fallback below.
+    const next = pg.buttons.map(specOf);
+    TapamoriGrid.pin(next, cells);
+    ks.forEach((k, n) => next.push(Object.assign(specOf(k), { row: shapes[n].row + spot.row - 1, col: shapes[n].col + spot.col - 1 })));
+    if (!TapamoriGrid.place(cols, next)) spot = null;
+  }
   if (spot) {
     TapamoriGrid.pin(pg.buttons, cells); // as a drag does: the other keys stay where they are shown
     ks.forEach((k, n) => { k.row = shapes[n].row + spot.row - 1; k.col = shapes[n].col + spot.col - 1; pg.buttons.push(k); });
@@ -2012,8 +2024,10 @@ function wireDrag() {
     swallowClick = true;
     setTimeout(() => { swallowClick = false; }, 0); // the click comes in the same task
     if (!drop || !cfg) return;
-    const pg = page(), a = cellAt(b.x, b.y, true), z = cellAt(b.cx, b.cy, true);
-    const hit = TapamoriGrid.within(cellsOf(pg), a.row, a.col, z.row, z.col).map((i) => pg.buttons[i]);
+    const pg = page(), els = keys();
+    // Against the keys as drawn: a corner in the gap between cells must not reach the key beside it.
+    const l = Math.min(b.x, b.cx), r = Math.max(b.x, b.cx), t = Math.min(b.y, b.cy), btm = Math.max(b.y, b.cy);
+    const hit = pg.buttons.filter((k, i) => { const e = els[i].getBoundingClientRect(); return e.left < r && e.right > l && e.top < btm && e.bottom > t; });
     const ks = b.add ? [...new Set(chosen().map((i) => pg.buttons[i]).concat(hit))] : hit;
     const of = ks.includes(button()) ? button() : ks[ks.length - 1];
     selectKey(of ? pg.buttons.indexOf(of) : -1, ks);

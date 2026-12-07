@@ -111,12 +111,23 @@ test('kind_change_that_breaks_a_pinned_page_is_detected_by_place', () => {
   assert.ok(G.place(5, [{ kind: 'volume' }]));
 });
 
-test('group_box_and_rectangle', () => {
-  const cells = [{ row: 1, col: 1, w: 2, h: 1 }, { row: 2, col: 4, w: 1, h: 2 }, { row: 5, col: 1, w: 1, h: 1 }];
-  assert.deepStrictEqual(G.box(cells.slice(0, 2)), { row: 1, col: 1, w: 4, h: 3 });
-  assert.deepStrictEqual(G.within(cells, 1, 2, 3, 4), [0, 1], 'a key touched by one cell counts');
-  assert.deepStrictEqual(G.within(cells, 3, 4, 1, 2), [0, 1], 'any two corners');
-  assert.deepStrictEqual(G.within(cells, 4, 2, 4, 5), [], 'free cells only');
+test('group_box', () => {
+  const cells = [{ row: 1, col: 1, w: 2, h: 1 }, { row: 2, col: 4, w: 1, h: 2 }];
+  assert.deepStrictEqual(G.box(cells), { row: 1, col: 1, w: 4, h: 3 });
+});
+
+test('moving_a_group_on_a_page_flowing_past_row_100_is_refused_by_place', () => {
+  // 501 unpinned keys: the last flows to row 101. Moving the key at row 100 into a free cell passes groupFits,
+  // but pinning the whole page (as the editor does) puts the last key at row 101, which place() refuses.
+  const buttons = [];
+  for (let i = 0; i < 501; i++) buttons.push({ kind: 'key' });
+  const cells = G.place(5, buttons);
+  cells.splice(499, 1); buttons.splice(499, 1); // a free cell at row 100, column 5
+  assert.ok(G.groupFits(cells, [495], 0, 4, 5), 'the move itself fits');
+  const next = buttons.map((b) => Object.assign({}, b));
+  G.pin(next, cells);
+  next[495].col += 4;
+  assert.strictEqual(G.place(5, next), null);
 });
 
 test('group_moves_all_or_nothing', () => {

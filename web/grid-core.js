@@ -161,13 +161,6 @@ var TapamoriGrid = (function () {
     return { row: top, col: left, w: right - left + 1, h: bottom - top + 1 };
   }
 
-  // Indices of the cells that touch the rectangle between cells r1/c1 and r2/c2 (any two opposite corners).
-  function within(cells, r1, c1, r2, c2) {
-    var rect = { row: Math.min(r1, r2), col: Math.min(c1, c2), h: Math.abs(r2 - r1) + 1, w: Math.abs(c2 - c1) + 1 }, out = [];
-    for (var i = 0; i < cells.length; i++) if (overlaps(rect, cells[i])) out.push(i);
-    return out;
-  }
-
   // Can every cell in idxs move by dr rows and dc columns: on the page and clear of the cells outside the group?
   function groupFits(cells, idxs, dr, dc, columns) {
     var rest = cells.filter(function (c, i) { return idxs.indexOf(i) < 0; });
@@ -186,7 +179,7 @@ var TapamoriGrid = (function () {
     return null;
   }
 
-  return { place: place, fits: fits, flow: flow, box: box, within: within, groupFits: groupFits, groupSpot: groupSpot, rows: rows, bounds: bounds, allowed: allowed, sizeString: sizeString, sizeOptions: sizeOptions, fitSize: fitSize, pin: pin, isPinned: isPinned };
+  return { place: place, fits: fits, flow: flow, box: box, groupFits: groupFits, groupSpot: groupSpot, rows: rows, bounds: bounds, allowed: allowed, sizeString: sizeString, sizeOptions: sizeOptions, fitSize: fitSize, pin: pin, isPinned: isPinned };
 }());
 
 if (typeof module !== 'undefined') module.exports = TapamoriGrid;
