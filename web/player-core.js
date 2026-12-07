@@ -67,13 +67,13 @@ var TapamoriPlayer = (function () {
   // Cover on a landscape card with the height for roomy controls: left, as large as the roomy text column allows. Otherwise
   // left at full height when the text column keeps SIDE_MIN, else on top if it can still be 160 px, else a smaller square left.
   // Returns { col, roomy } and for Cover also top (cover above), side (the square), body (the text column width) and,
-  // only when set, narrow (play above previous and next).
+  // only when set, narrow (play above previous and next): 1, or 2 when previous and next take a row each.
   function shape(cover, stack, w, h, part) {
     var pad = stack ? 24 : 32, iw = w - pad, ih = h - pad, col = stack, roomy = false, side, top, body;
     if (!cover) {
       if (!stack) { col = roomy = ih >= 304 + 24; if (!roomy) roomy = ih >= 212 + 48; }
       var compact = { col: col, roomy: roomy };
-      if (stack && narrowRows(iw)) compact.narrow = true;
+      if (stack && narrowRows(iw)) compact.narrow = narrowRows(iw);
       return compact;
     }
     var info = stack ? 220 : 236, narrow = stack && narrowRows(iw) > 0;
@@ -99,7 +99,7 @@ var TapamoriPlayer = (function () {
       body = Math.max(side, ROOMY_W);
     }
     var out = { col: col, roomy: roomy, top: top, side: side, body: body };
-    if (narrow && top) out.narrow = true;
+    if (narrow && top) out.narrow = narrowRows(iw);
     return out;
   }
 

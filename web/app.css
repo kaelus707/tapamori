@@ -667,6 +667,7 @@ body {
 .pl-narrow .pl-play { order: -1; width: 64px; height: 64px; margin: 0 calc(50% - 32px) 4px; }
 .pl-narrow .pl-vol .sl-btn { display: none; }
 .pl-narrow .pl-vol .pl-bar { margin: 0; }
+.pl-tiny .pl-rem { display: none; } /* under 88 px: two times would not fit side by side */
 
 .pl-vol { display: flex; align-items: center; margin-top: 4px; }
 .pl-vol .sl-btn { width: 44px; height: 44px; }
