@@ -8,6 +8,9 @@ mod audio;
 mod autostart;
 mod config;
 mod discord;
+// Task 6 wires the client into config and server; drop this allow then.
+#[allow(dead_code)]
+mod discord_rpc;
 mod mic;
 mod images;
 mod keys;

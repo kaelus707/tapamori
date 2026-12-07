@@ -161,6 +161,28 @@ pub fn api_url() -> String {
     API_URL.into()
 }
 
+pub const DISCORD_TOKEN_URL: &str = "https://discord.com/api/oauth2/token";
+pub const DOWNLOAD_PREFIX: &str = "https://github.com/kaelus707/tapamori/releases/download/";
+
+// Task 6 reaches it through discord_rpc::spawn; drop this allow then.
+#[allow(dead_code)]
+pub(crate) fn discord_token_url() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("TAPAMORI_DISCORD_TOKEN_URL") {
+        return url;
+    }
+    DISCORD_TOKEN_URL.into()
+}
+
+/// The only non-loopback URLs `request` may reach.
+fn allowed(url: &str) -> bool {
+    url == API_URL
+        || url == DISCORD_TOKEN_URL
+        || url.strip_prefix(DOWNLOAD_PREFIX).is_some_and(|rest| {
+            !rest.contains("..") && !rest.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        })
+}
+
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
 // Route tests and the update unit test share the process-wide gate.
@@ -215,15 +237,19 @@ type Completion = Result<usize, String>;
 struct RequestContext {
     completed: Sender<Completion>,
     buffer: UnsafeCell<[u8; READ_CHUNK]>,
+    /// The request body; WinHTTP may read it until the closing callback, even after a timeout.
+    body: Vec<u8>,
 }
 
 fn request_notifications(
     request: &InternetHandle,
+    body: Vec<u8>,
 ) -> Result<(Receiver<Completion>, *mut RequestContext), String> {
     let (completed, receiver) = mpsc::channel();
     let context = Box::into_raw(Box::new(RequestContext {
         completed,
         buffer: UnsafeCell::new([0; READ_CHUNK]),
+        body,
     }));
     let context_value = (context as usize).to_ne_bytes();
     // SAFETY: the request is valid. The callback owns the context after registration succeeds.
@@ -305,8 +331,33 @@ fn wait_for_completion(completed: &Receiver<Completion>, timeout: Duration) -> C
 }
 
 pub fn fetch(url: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
-    if url.is_empty() || url.contains('\0') {
+    request(
+        "GET",
+        url,
+        &[("Accept", "application/vnd.github+json")],
+        None,
+        MAX_BODY,
+        timeout,
+    )
+}
+
+/// One WinHTTP request without redirects, cookies or credentials; the reply body is capped at `max` bytes.
+pub fn request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    max: usize,
+    timeout: Duration,
+) -> Result<(u16, Vec<u8>), String> {
+    if url.is_empty() || url.contains('\0') || method.contains('\0') {
         return Err("invalid update URL".into());
+    }
+    if headers
+        .iter()
+        .any(|(name, value)| format!("{name}{value}").contains(['\r', '\n', '\0']))
+    {
+        return Err("invalid header".into());
     }
 
     let wide_url: Vec<u16> = url.encode_utf16().collect();
@@ -329,7 +380,7 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
             .iter()
             .copied()
             .eq("127.0.0.1".encode_utf16());
-    if !loopback && (cfg!(test) || url != API_URL) {
+    if !loopback && (cfg!(test) || !allowed(url)) {
         return Err("update URL is not allowed".into());
     }
     // Keep fake-server requests on loopback even when a system proxy is configured.
@@ -350,9 +401,15 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
         .encode_utf16()
         .chain([0])
         .collect();
-    let accept: Vec<u16> = "Accept: application/vnd.github+json\r\n"
+    let header_text: Vec<u16> = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect::<String>()
         .encode_utf16()
         .collect();
+    let verb: Vec<u16> = method.encode_utf16().chain([0]).collect();
+    let body = body.unwrap_or_default().to_vec();
+    let body_len = u32::try_from(body.len()).map_err(|_| "request body too large".to_owned())?;
 
     // SAFETY: successful handles are owned and dropped in request/connection/session order.
     // Strings are NUL-terminated or passed with a length, and the request context remains
@@ -378,7 +435,7 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
         };
         let request = InternetHandle::new(WinHttpOpenRequest(
             connection.0,
-            w!("GET"),
+            PCWSTR(verb.as_ptr()),
             object,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -399,8 +456,10 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
             Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
         )
         .map_err(winhttp_error)?;
-        let (completed, context) = request_notifications(&request)?;
-        WinHttpSendRequest(request.0, Some(&accept), None, 0, 0, context as usize)
+        let (completed, context) = request_notifications(&request, body)?;
+        let optional = (body_len > 0).then(|| (*context).body.as_ptr().cast());
+        let header_text = (!header_text.is_empty()).then_some(&header_text[..]);
+        WinHttpSendRequest(request.0, header_text, optional, body_len, body_len, context as usize)
             .map_err(winhttp_error)?;
         // The send completion covers DNS resolution, connection and sending the request.
         wait_for_completion(&completed, phase_timeout * 3)?;
@@ -424,15 +483,15 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
         let buffer = (*context).buffer.get();
         loop {
             // Read one byte past the limit to distinguish EOF at the limit from an oversized reply.
-            let limit = (MAX_BODY - body.len() + 1).min(READ_CHUNK);
+            let limit = (max - body.len() + 1).min(READ_CHUNK);
             WinHttpReadData(request.0, buffer.cast(), limit as u32, null_mut())
                 .map_err(winhttp_error)?;
             let size = wait_for_completion(&completed, phase_timeout)?;
             if size == 0 {
                 return Ok((status, body));
             }
-            if body.len() + size > MAX_BODY {
-                return Err("reply larger than 256 KiB".into());
+            if body.len() + size > max {
+                return Err(format!("reply larger than {} KiB", max.div_ceil(1024)));
             }
             // The read callback has completed, so the buffer can be read until the next call.
             body.extend_from_slice(&(&*buffer)[..size]);
@@ -741,6 +800,54 @@ mod tests {
         assert!(elapsed < Duration::from_secs(3), "{elapsed:?}: {result:?}");
         seen.recv_timeout(Duration::from_secs(1)).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn request_rejects_unlisted_urls() {
+        for url in ["https://example.com", "https://example.com/x", DISCORD_TOKEN_URL] {
+            assert_eq!(
+                request("GET", url, &[], None, MAX_BODY, TIMEOUT),
+                Err("update URL is not allowed".into()),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn request_posts_body_and_headers() {
+        let (url, server) = fake_server(|mut stream| {
+            // Drain the body (unless the header reader already buffered it) so close does not reset.
+            stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let _ = std::io::Read::read(&mut stream, &mut [0; 16]);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+        });
+        assert_eq!(
+            request("POST", &url, &[("Content-Type", "text/plain")], Some(b"a=1"), 2, TIMEOUT),
+            Ok((200, b"ok".to_vec()))
+        );
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /repos/x HTTP/1.1\r\n"), "{request}");
+        assert!(request.contains("Content-Type: text/plain\r\n"), "{request}");
+        assert!(request.contains("Content-Length: 3\r\n"), "{request}");
+        assert!(!request.to_ascii_lowercase().contains("accept:"), "{request}");
+    }
+
+    #[test]
+    fn allow_list_rules() {
+        assert!(allowed(API_URL));
+        assert!(allowed(DISCORD_TOKEN_URL));
+        assert!(allowed("https://github.com/kaelus707/tapamori/releases/download/v1.0.0/tapamori.exe"));
+        for url in [
+            "https://example.com",
+            "https://discord.com/api/oauth2/token/x",
+            "https://github.com/kaelus707/tapamori/releases/download/../../x",
+            "https://github.com/kaelus707/tapamori/releases/download/v1/a b",
+            "https://github.com/kaelus707/tapamori/releases/tag/v1",
+        ] {
+            assert!(!allowed(url), "{url}");
+        }
     }
 
     #[test]
