@@ -20,7 +20,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tokio-tungstenite = "0.29.0"
 time = "0.3"
 toml = "1.2.3"
-x509-parser = "0.18.1"
+x509-parser = { version = "0.18.1", features = ["verify"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

@@ -191,7 +191,7 @@ mod tests {
     async fn start() -> (SocketAddr, watch::Sender<bool>, Vec<u8>) {
         let ca = tls::load_or_create_ca(&temp_dir(), "PC").unwrap();
         let der = ca.cert_der().to_vec();
-        let cache = CertCache::new(ca, "PC", Box::new(Vec::new)).unwrap();
+        let cache = CertCache::new(ca, Box::new(Vec::new)).unwrap();
         let (https, rx) = watch::channel(true);
         let certs = Arc::new(Mutex::new(Some(Arc::new(cache))));
         let listener = TapListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)), rx, certs).await.unwrap();

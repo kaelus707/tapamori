@@ -566,7 +566,7 @@ While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari 
 
 ## Secure connection (HTTPS)
 
-Turn on **Encrypted connection (HTTPS)** in the app's Settings → Deck and save. It applies at once, without a restart. Tapamori then also speaks HTTPS on the same port, with a certificate from its own local certificate authority, "Tapamori Local CA (<PC name>)". The authority is made once and kept next to the EXE as `tapamori-ca.crt` and `tapamori-ca.key` (limited to your account, like the other data files), so each iPad installs it only once. It can only vouch for private network addresses (10.x, 172.16–31.x, 192.168.x, 100.64–127.x, 127.x), `localhost` and this PC's name. If the key cannot be protected, the save shows an error and HTTPS stays off. In `tapamori.toml` the setting is `https = true` at the top; a hand edit applies at the next start.
+Turn on **Encrypted connection (HTTPS)** in the app's Settings → Deck and save. It applies at once, without a restart. Tapamori then also speaks HTTPS on the same port, with a certificate from its own local certificate authority, "Tapamori Local CA (<PC name>)". The authority is made once and kept next to the EXE as `tapamori-ca.crt` and `tapamori-ca.key` (limited to your account, like the other data files), so each iPad installs it only once. It can only vouch for private network addresses (10.x, 172.16–31.x, 192.168.x, 100.64–127.x, 127.x), and `localhost`. If the key cannot be protected, the save shows an error and HTTPS stays off. In `tapamori.toml` the setting is `https = true` at the top; a hand edit applies at the next start.
 
 On each iPad, once:
 
