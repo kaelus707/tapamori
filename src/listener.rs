@@ -247,6 +247,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tls_closed_while_https_on_without_certificate() {
+        // Any CA will do: the handshake must fail before a certificate is checked.
+        let ca = tls::load_or_create_ca(&temp_dir(), "PC").unwrap().cert_der().to_vec();
+        let (_https, rx) = watch::channel(true);
+        let listener = TapListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)), rx, Certs::default()).await.unwrap();
+        let addr = listener.local_addr().unwrap().addr;
+        let app = Router::new().route("/", get(|| async { "plain" }));
+        tokio::spawn(async move { axum::serve(listener, app.into_make_service_with_connect_info::<Peer>()).await });
+        assert!(tls_get(addr, &ca).await.is_err());
+        assert!(plain_get(addr).await.ends_with("plain"));
+    }
+
+    #[tokio::test]
     async fn slow_client_does_not_block_accept() {
         let (addr, _https, ca) = start().await;
         // One socket that sends nothing, one stuck after the first byte of a ClientHello.

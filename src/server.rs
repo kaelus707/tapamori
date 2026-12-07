@@ -66,23 +66,25 @@ pub struct AppState {
     pub https: tokio::sync::watch::Sender<bool>,
     /// The server certificate, made when HTTPS is first turned on (the CA lives next to tapamori.toml).
     pub certs: Certs,
+    /// Why HTTPS is on without a certificate (startup could not make it); shown in the editor's status.
+    pub https_error: Mutex<Option<String>>,
 }
 
-/// Turns HTTPS on or off at once. On needs the CA and the server certificate first; if they cannot be made
-/// (the key's ACL, a full disk), HTTPS stays off and the error is returned.
+/// Turns HTTPS on or off at once. On needs the CA and the server certificate; if they cannot be made
+/// (the key's ACL, a full disk), HTTPS stays on without them: fail closed, the LAN gets only the setup page and
+/// TLS handshakes are dropped until an editor save makes the certificate. The error is returned and kept.
 pub fn set_https(st: &AppState, on: bool) -> Result<(), String> {
-    if on {
-        ensure_certs(st)?;
-    }
+    let error = if on { ensure_certs(st).err().map(|e| format!("HTTPS could not start: {e}")) } else { None };
     st.https.send_replace(on);
-    Ok(())
+    *st.https_error.lock().unwrap() = error.clone();
+    error.map_or(Ok(()), Err)
 }
 
 fn ensure_certs(st: &AppState) -> Result<(), String> {
     let mut certs = st.certs.lock().unwrap();
     if certs.is_none() {
         let dir = st.config_path.parent().unwrap_or(Path::new("."));
-        let cache = crate::tls::cert_cache(dir).map_err(|e| format!("Could not set up HTTPS: {e}"))?;
+        let cache = crate::tls::cert_cache(dir)?;
         *certs = Some(Arc::new(cache));
     }
     Ok(())
@@ -903,12 +905,13 @@ async fn live(
     };
     // The token message is ~80 bytes and nothing larger ever comes in; cap before auth.
     // The read buffer is allocated up front (128 KiB by default), so keep it small too.
-    ws.read_buffer_size(4096).max_frame_size(256).max_message_size(256).on_upgrade(move |socket| live_socket(st, socket, slot))
+    ws.read_buffer_size(4096).max_frame_size(256).max_message_size(256).on_upgrade(move |socket| live_socket(st, socket, slot, peer))
 }
 
 /// Live state push: first message is `{"token"}`, then the state now and on every change while the token stays valid.
-/// `slot` counts the socket as pending until its token message or the deadline.
-async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
+/// `slot` counts the socket as pending until its token message or the deadline. A plain socket from the LAN ends
+/// once HTTPS is on (4003), as the gate refuses its upgrade from then on.
+async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot, peer: Peer) {
     let token = match tokio::time::timeout(PRE_AUTH_TIMEOUT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<TokenMsg>(&text).ok().map(|m| m.token),
         _ => None,
@@ -931,6 +934,8 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
     let mut discord_alive = true;
     // A closed integration channel only switches its branch off; the socket keeps serving the rest.
     let mut obs_alive = true;
+    let plain_lan = !peer.tls && !peer.addr.ip().is_loopback();
+    let mut https = st.https.subscribe();
     let mut recheck = tokio::time::interval(LIVE_RECHECK);
     let mut send_state = true;
     let mut last_sent = String::new();
@@ -940,6 +945,11 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
         }
         if !st.pairing.lock().unwrap().live_ok(&token, id) {
             let close = CloseFrame { code: 4002, reason: "Too many connections".into() };
+            send_bounded(&mut socket, Message::Close(Some(close))).await;
+            return;
+        }
+        if plain_lan && *https.borrow_and_update() {
+            let close = CloseFrame { code: 4003, reason: "Use the secure connection".into() };
             send_bounded(&mut socket, Message::Close(Some(close))).await;
             return;
         }
@@ -974,6 +984,8 @@ async fn live_socket(st: Shared, mut socket: WebSocket, slot: PendingSlot) {
                 paired_alive = changed.is_ok();
                 send_state = false;
             }
+            // HTTPS turned on: the check at the top of the loop closes a plain LAN socket. The sender lives in `st`.
+            Ok(()) = https.changed(), if plain_lan => send_state = false,
             _ = recheck.tick() => send_state = false,
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
@@ -1227,7 +1239,7 @@ async fn editor_status(State(st): State<Shared>) -> Response {
         "disconnected"
     };
     // Same side effects as an iPad poll, so a hand-edited tapamori.toml shows without a deck open.
-    let error = reload_config(&st, &mut st.deck.lock().unwrap());
+    let error = reload_config(&st, &mut st.deck.lock().unwrap()).or_else(|| st.https_error.lock().unwrap().clone());
     let status = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "port": st.port,
@@ -1477,6 +1489,7 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
     // The certificate first: if it cannot be made, nothing is saved and HTTPS stays as it was.
     if new.https {
         if let Err(e) = ensure_certs(&st) {
+            let e = format!("Could not set up HTTPS: {e}");
             logln!("[editor] {e}");
             return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
@@ -1498,6 +1511,8 @@ async fn editor_put_config(State(st): State<Shared>, body: Result<Json<SaveReq>,
     };
     let restart = new.port != st.config_port;
     st.https.send_replace(new.https);
+    // On means the certificate exists now (made above); off needs none.
+    *st.https_error.lock().unwrap() = None;
     replace_deck(&st, &mut deck, new);
     *st.last_error.lock().unwrap() = None;
     logln!("[editor] saved tapamori.toml");
@@ -2164,6 +2179,7 @@ mod tests {
             system: system.clone(),
             https: tokio::sync::watch::channel(false).0,
             certs: Default::default(),
+            https_error: Default::default(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app =
@@ -2363,6 +2379,7 @@ mod tests {
             system: f.system.clone(),
             https: tokio::sync::watch::channel(false).0,
             certs: Default::default(),
+            https_error: Default::default(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(plain(LOCAL)));
         f.state = st;
@@ -4614,6 +4631,64 @@ mod tests {
         assert!(body["error"].as_str().unwrap().starts_with("Could not set up HTTPS"), "{body}");
         assert!(!*f.state.https.borrow());
         assert_eq!(std::fs::read(&f.cfg).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn turning_https_on_closes_plain_lan_live_sockets() {
+        let f = fx();
+        let t = pair(&f).await;
+        // A real socket whose router sees a LAN peer over plain HTTP.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lan_addr = listener.local_addr().unwrap();
+        let app = router(f.state.clone()).layer(MockConnectInfo(plain(LAN)));
+        tokio::spawn(async move { axum::serve(listener, app.into_make_service()).await.unwrap() });
+        let mut lan = live_connect(lan_addr, Some(&t)).await;
+        live_json(next_msg(&mut lan).await);
+        let mut local = live_connect(live_server(&f).await, Some(&t)).await;
+        live_json(next_msg(&mut local).await);
+        f.state.https.send_replace(true);
+        match next_msg(&mut lan).await {
+            WsMsg::Close(Some(frame)) => assert_eq!(u16::from(frame.code), 4003),
+            other => panic!("expected close 4003, got {other:?}"),
+        }
+        // This PC's plain socket keeps its live state.
+        f.live_tx.send(crate::audio::LiveState { volume: Some(12), ..Default::default() }).unwrap();
+        assert_eq!(live_json(next_msg(&mut local).await)["volume"], 12);
+    }
+
+    #[tokio::test]
+    async fn https_on_without_certificate_fails_closed() {
+        let f = fx();
+        let key = f.cfg.with_file_name("tapamori-ca.key");
+        std::fs::create_dir(&key).unwrap();
+        let error = set_https(&f.state, true).unwrap_err();
+        assert!(error.starts_with("HTTPS could not start: "), "{error}");
+        assert!(*f.state.https.borrow() && f.state.certs.lock().unwrap().is_none());
+        // The LAN gets the setup page and nothing else.
+        let (s, _, _, body) = send(&f, LAN, lan_get("/")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("data-tapamori-setup"), "{body}");
+        for uri in ["/api/deck", "/app.js", "/api/editor/status"] {
+            let (s, v, _, _) = send(&f, LAN, lan_get(uri)).await;
+            assert_eq!((s, &v["error"]), (StatusCode::FORBIDDEN, &json!(HTTPS_ONLY)), "{uri}");
+        }
+        let pair = Request::builder().method("POST").uri("/api/pair").header("content-type", "application/json").body(Body::from(r#"{"code":"000000"}"#)).unwrap();
+        assert_eq!(send(&f, LAN, pair).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&f, LAN, ws_get("/api/live")).await.0, StatusCode::FORBIDDEN);
+        // This PC's editor still works and shows why.
+        let (s, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["error"], json!(error));
+        // A save that can make the certificate turns TLS on and clears the error.
+        std::fs::remove_dir(&key).unwrap();
+        let v = get_config(&f).await;
+        let mut config = v["config"].clone();
+        config["https"] = json!(true);
+        let (s, saved) = put_config(&f, &v["rev"], &config).await;
+        assert_eq!(s, StatusCode::OK, "{saved}");
+        assert!(f.state.certs.lock().unwrap().is_some());
+        let (_, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert!(v["error"].is_null(), "{v}");
     }
 
     const INTEGRATION_TOML: &str = "[obs]\npassword = 'hunter2-obs'\n\

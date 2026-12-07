@@ -31,7 +31,13 @@ var ObsCore = (function () {
     return h > 0 ? h + ':' + two(m) + ':' + two(r) : m + ':' + two(r);
   }
 
-  return { defToDb: defToDb, dbToDef: dbToDef, label: label, formatElapsed: formatElapsed };
+  // What a slider sets, so queued values coalesce per volume: the player's app, one OBS input, or Windows.
+  function slideKey(sl, target) {
+    if (sl.app) return 'app:' + target;
+    return sl.obs !== undefined ? 'obs:' + sl.obs : 'windows';
+  }
+
+  return { defToDb: defToDb, dbToDef: dbToDef, label: label, formatElapsed: formatElapsed, slideKey: slideKey };
 })();
 
 if (typeof module !== 'undefined') module.exports = ObsCore;

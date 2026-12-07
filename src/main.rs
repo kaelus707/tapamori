@@ -240,9 +240,11 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         }),
         https: https_tx,
         certs,
+        https_error: Default::default(),
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
-    // A CA that cannot be made (the key's ACL) leaves HTTPS off; the editor's save reports it again.
+    // A CA that cannot be made (the key's ACL) keeps HTTPS on without TLS: the LAN gets only the setup page,
+    // and the editor's Overview shows the error until a save makes the certificate.
     if start_https {
         if let Err(error) = server::set_https(&state, true) {
             logln!("[https] {error}");

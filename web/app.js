@@ -1402,7 +1402,8 @@ function slideTo(g, v) {
   if (g.halt || (g.sl.app && g.target === null)) return;
   clearTimeout(out.expire);
   // Replaces a value for the same target still waiting to go out.
-  out.want = out.want.filter(function (w) { return !w.g.sl.app !== !g.sl.app; });
+  var key = ObsCore.slideKey(g.sl, g.target);
+  out.want = out.want.filter(function (w) { return ObsCore.slideKey(w.g.sl, w.g.target) !== key; });
   out.want.push({ g: g, v: v });
   pump();
 }

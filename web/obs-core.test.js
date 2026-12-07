@@ -1,6 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { defToDb, dbToDef, label, formatElapsed } = require('./obs-core.js');
+const { defToDb, dbToDef, label, formatElapsed, slideKey } = require('./obs-core.js');
+
+test('slideKey keeps each volume target apart', () => {
+  const windows = slideKey({ id: 1 }, undefined);
+  const mic = slideKey({ id: 2, obs: 'Mic' }, undefined);
+  assert.equal(slideKey({ id: 3 }, undefined), windows, 'two Windows sliders set one volume');
+  assert.equal(slideKey({ id: 4, obs: 'Mic' }, undefined), mic, 'two faders of one input coalesce');
+  assert.notEqual(mic, windows);
+  assert.notEqual(slideKey({ id: 2, obs: 'Desktop' }, undefined), mic);
+  assert.notEqual(slideKey({ id: 5, app: true }, 'spotify'), slideKey({ id: 5, app: true }, 'chrome'));
+  assert.notEqual(slideKey({ id: 5, app: true }, 'spotify'), windows);
+});
 
 test('formatElapsed gives m:ss, and h:mm:ss from one hour', () => {
   assert.equal(formatElapsed(5000), '0:05');

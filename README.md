@@ -576,7 +576,7 @@ On each iPad, once:
 4. **Trust it:** Settings → General → About → Certificate Trust Settings → turn on "Tapamori Local CA".
 5. Back on the setup page, **Continue** becomes available once the iPad trusts the certificate. It opens the deck at `https://…` and brings the pairing along, so no new code is needed. The device key it brings along travelled over plain HTTP before, so on its first use over HTTPS the iPad gets a new key and the old one stops working; the plain address keeps no copy.
 
-While HTTPS is on, other devices get only the setup page over plain HTTP; the deck and its API answer only over HTTPS, so a device that keeps using plain HTTP is blocked. New iPads set up the certificate first and then pair over HTTPS.
+While HTTPS is on, other devices get only the setup page over plain HTTP; the deck and its API answer only over HTTPS, so a device that keeps using plain HTTP is blocked, and an iPad still connected over plain HTTP loses its live connection at once. If Tapamori cannot make the certificate when it starts, HTTPS stays on and the deck stays blocked for other devices until it is fixed: the Overview shows "HTTPS could not start" with the reason, and saving the settings again makes the certificate. New iPads set up the certificate first and then pair over HTTPS.
 
 If you think someone could have recorded the old plain-HTTP traffic, choose New pairing code… once after turning HTTPS on. The app on the PC itself keeps working over `http://127.0.0.1`. The app's Overview and Connect list the `https://` addresses; the QR code keeps the `http://` address, which leads a new iPad to the setup page.
 
