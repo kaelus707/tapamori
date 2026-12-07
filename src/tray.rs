@@ -29,8 +29,8 @@ use windows::{
                 LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
                 RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
                 TrackPopupMenu, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON,
-                IDI_APPLICATION, IDYES, IMAGE_ICON, LR_SHARED, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
-                MB_SETFOREGROUND, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
+                IDI_APPLICATION, IDNO, IDYES, IMAGE_ICON, LR_SHARED, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
+                MB_SETFOREGROUND, MB_YESNO, MB_YESNOCANCEL, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW,
                 SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
                 TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL,
                 WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
@@ -417,6 +417,24 @@ pub fn confirm(text: &str) -> bool {
             TITLE,
             MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
         ) == IDYES
+    }
+}
+
+/// Yes/No/Cancel: Some(true) for Yes, Some(false) for No, None for Cancel.
+pub fn confirm_cancel(text: &str) -> Option<bool> {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            TITLE,
+            MB_YESNOCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND,
+        )
+    };
+    match answer {
+        IDYES => Some(true),
+        IDNO => Some(false),
+        _ => None,
     }
 }
 

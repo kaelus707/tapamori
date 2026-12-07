@@ -887,6 +887,7 @@ async function loadStatus() {
   $("ov-err-row").hidden = !data.error;
   $("ov-err").textContent = data.error || "";
   $("ov-ver").textContent = "v" + data.version;
+  $("ov-updated").textContent = new URLSearchParams(location.search).get("updated") === "1" ? "Updated to v" + data.version : "";
 }
 
 async function loadConnect() {
@@ -930,6 +931,30 @@ async function checkUpdate(btn) {
     a.textContent = "Open the release page";
     out.append(" · ", a);
   }
+  if (data.installable) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn";
+    b.textContent = "Install and restart";
+    b.onclick = () => installUpdate(b, say);
+    out.append(" · ", b);
+  }
+}
+
+/** Starts the install, then polls its state; the server stops answering while Tapamori restarts. */
+async function installUpdate(btn, say) {
+  btn.disabled = true;
+  const { status, data } = await api("POST", "/api/editor/update/install");
+  if (status !== 202) { btn.disabled = false; return say(true, status === 409 ? "A check or install is already running" : failText(status, data)); }
+  say(false, "Installing… Tapamori opens again in a new tab.");
+  let silent = 0;
+  const timer = setInterval(async () => {
+    const r = await api("GET", "/api/editor/update/state");
+    if (r.status === 200 && r.data) {
+      silent = 0;
+      if (r.data.state === "failed") { clearInterval(timer); btn.disabled = false; say(true, r.data.error || "The update failed"); }
+    } else if (++silent >= 20) clearInterval(timer); // restarting: keep the installing text
+  }, 1000);
 }
 
 function sysMsg(text, err) {

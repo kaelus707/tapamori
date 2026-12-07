@@ -14,8 +14,6 @@ pub trait System: Send + Sync {
     /// Blocking: fetch + update::outcome against env!("CARGO_PKG_VERSION").
     fn check_update(&self) -> crate::update::Outcome;
     /// Blocking: update::install, then quits as the tray's Quit does so the new process gets the lock.
-    // shortcut: no caller until the tray and POST /api/editor/update/install land (next task).
-    #[allow(dead_code)]
     fn install_update(&self, release: &update::Release) -> Result<(), String>;
 }
 

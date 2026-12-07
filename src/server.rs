@@ -1328,9 +1328,11 @@ async fn editor_check_update(State(st): State<Shared>) -> Response {
     })
     .await
     .unwrap_or_else(|error| update::Outcome::Failed(error.to_string()));
+    update::remember(&outcome);
     let result = match outcome {
-        update::Outcome::Newer { latest, url } => {
-            json!({ "status": "newer", "latest": latest, "url": url })
+        update::Outcome::Newer { latest, url, release } => {
+            let installable = update::installable(&release).is_some();
+            json!({ "status": "newer", "latest": latest, "url": url, "installable": installable })
         }
         update::Outcome::Current | update::Outcome::NoRelease => json!({ "status": "current" }),
         update::Outcome::Failed(error) => {
@@ -1339,6 +1341,33 @@ async fn editor_check_update(State(st): State<Shared>) -> Response {
         }
     };
     Json(result).into_response()
+}
+
+/// Starts the install of the release the last check found; the answer does not wait for it.
+async fn editor_install_update(State(st): State<Shared>) -> Response {
+    let Some(busy) = update::try_begin() else {
+        return err(StatusCode::CONFLICT, "A check or install is already running");
+    };
+    let Some(release) = update::last_installable() else {
+        return err(StatusCode::BAD_REQUEST, "This release cannot be installed automatically");
+    };
+    tokio::task::spawn_blocking(move || {
+        let _busy = busy;
+        // A failure is kept in update::install_state for the page to poll.
+        if let Err(error) = st.system.install_update(&release) {
+            logln!("[update] {error}");
+        }
+    });
+    StatusCode::ACCEPTED.into_response()
+}
+
+async fn editor_update_state() -> Response {
+    Json(match update::install_state() {
+        update::InstallState::Idle => json!({ "state": "idle" }),
+        update::InstallState::Installing => json!({ "state": "installing" }),
+        update::InstallState::Failed(error) => json!({ "state": "failed", "error": error }),
+    })
+    .into_response()
 }
 
 /// Editor page: only for this PC, never cached, never framed. It never carries the secret;
@@ -1905,6 +1934,8 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/open/log", post(editor_open_log))
         .route("/open/toml", post(editor_open_toml))
         .route("/update/check", post(editor_check_update))
+        .route("/update/install", post(editor_install_update))
+        .route("/update/state", get(editor_update_state))
         .route("/devices/{id}", patch(editor_rename_device).delete(editor_unpair_device))
         .route("/audio/outputs", get(editor_audio_outputs))
         .route("/obs/scenes", get(|State(st)| editor_obs_names(st, ObsCommand::ListScenes)))
@@ -1972,6 +2003,7 @@ mod tests {
         SetAutostart(bool),
         OpenFile(PathBuf, bool),
         CheckUpdate,
+        InstallUpdate(String),
     }
 
     #[derive(Default)]
@@ -1980,6 +2012,7 @@ mod tests {
         autostart_error: Mutex<Option<String>>,
         open_error: Mutex<Option<String>>,
         updates: Mutex<VecDeque<update::Outcome>>,
+        install_error: Mutex<Option<String>>,
         calls: Mutex<Vec<SystemCall>>,
         log_path: PathBuf,
     }
@@ -2022,8 +2055,12 @@ mod tests {
                 .expect("scripted update result")
         }
 
-        fn install_update(&self, _release: &update::Release) -> Result<(), String> {
-            unimplemented!("no route installs yet")
+        fn install_update(&self, release: &update::Release) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(SystemCall::InstallUpdate(release.name.clone()));
+            self.install_error.lock().unwrap().clone().map_or(Ok(()), Err)
         }
     }
 
@@ -3027,22 +3064,121 @@ mod tests {
         }
     }
 
+    /// A newer outcome; `installable` gives it the two assets (loopback URLs pass in tests).
+    fn newer_outcome(installable: bool) -> update::Outcome {
+        let asset = |name: &str| update::Asset {
+            name: name.into(),
+            url: format!("http://127.0.0.1:1/{name}"),
+        };
+        update::Outcome::Newer {
+            latest: "v0.16.0".into(),
+            url: "https://example.invalid/tapamori".into(),
+            release: update::Release {
+                version: update::parse_version("0.16.0").unwrap(),
+                name: "v0.16.0".into(),
+                url: String::new(),
+                assets: if installable {
+                    vec![asset("tapamori.exe"), asset("tapamori.exe.sha256")]
+                } else {
+                    vec![]
+                },
+            },
+        }
+    }
+
+    async fn post_update(f: &Fx, route: &str) -> (StatusCode, Value) {
+        let req = editor_req(f, "POST", route, None);
+        let (status, value, _, _) = send(f, LOCAL, req).await;
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn check_reports_installable() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let f = fx();
+        f.system
+            .updates
+            .lock()
+            .unwrap()
+            .extend([newer_outcome(true), newer_outcome(false)]);
+        for installable in [true, false] {
+            let (status, value) = post_update(&f, "/api/editor/update/check").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(value["installable"], json!(installable));
+        }
+    }
+
+    #[tokio::test]
+    async fn editor_install_returns_202_and_calls_system() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let f = fx();
+        f.system.updates.lock().unwrap().push_back(newer_outcome(true));
+        post_update(&f, "/api/editor/update/check").await;
+        let (status, _) = post_update(&f, "/api/editor/update/install").await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        // The install runs on a blocking thread after the answer.
+        for _ in 0..100 {
+            if f.system.calls.lock().unwrap().contains(&SystemCall::InstallUpdate("v0.16.0".into())) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("install_update was not called");
+    }
+
+    #[tokio::test]
+    async fn editor_install_409_while_busy() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let _busy = update::try_begin().unwrap();
+        let f = fx();
+        let (status, _) = post_update(&f, "/api/editor/update/install").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(f.system.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn editor_install_400_when_not_installable() {
+        let _guard = update::CHECK_TEST_LOCK.lock().await;
+        let f = fx();
+        f.system.updates.lock().unwrap().extend([newer_outcome(false), update::Outcome::Current]);
+        // A newer but not installable release, then no newer release at all.
+        for _ in 0..2 {
+            post_update(&f, "/api/editor/update/check").await;
+            let (status, value) = post_update(&f, "/api/editor/update/install").await;
+            assert_eq!(
+                (status, value),
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": "This release cannot be installed automatically" })
+                )
+            );
+        }
+        assert!(!f.system.calls.lock().unwrap().iter().any(|c| matches!(c, SystemCall::InstallUpdate(_))));
+        assert!(update::try_begin().is_some(), "a refused install frees the gate");
+    }
+
+    #[tokio::test]
+    async fn update_state_route_reports_idle_or_a_failure() {
+        let f = fx();
+        let req = editor_req(&f, "GET", "/api/editor/update/state", None);
+        let (status, value, _, _) = send(&f, LOCAL, req).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(["idle", "installing", "failed"].contains(&value["state"].as_str().unwrap()));
+    }
+
     #[tokio::test]
     async fn update_check_maps_outcomes() {
         let _guard = update::CHECK_TEST_LOCK.lock().await;
         let f = fx();
         let url = "https://example.invalid/tapamori";
         f.system.updates.lock().unwrap().extend([
-            update::Outcome::Newer {
-                latest: "v0.16.0".into(),
-                url: url.into(),
-            },
+            newer_outcome(false),
             update::Outcome::Current,
             update::Outcome::NoRelease,
             update::Outcome::Failed("timeout".into()),
         ]);
         for expected in [
-            json!({ "status": "newer", "latest": "v0.16.0", "url": url }),
+            json!({ "status": "newer", "latest": "v0.16.0", "url": url, "installable": false }),
             json!({ "status": "current" }),
             json!({ "status": "current" }),
             json!({ "status": "failed", "error": "timeout" }),

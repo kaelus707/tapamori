@@ -586,7 +586,11 @@ If you think someone could have recorded the old plain-HTTP traffic, choose New 
 
 ## Updates
 
-Choose **Check for updates…** in the tray menu, or **Check for updates** in the app's Overview or Settings. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, the tray offers to open the download page in your browser, and the app shows a link to it. Tapamori never downloads or installs anything itself, and it never checks on its own: only when you click.
+Choose **Check for updates…** in the tray menu, or **Check for updates** in the app's Overview or Settings. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, the tray asks **Yes** (install it and restart Tapamori), **No** (open the download page in your browser) or **Cancel**, and the app shows a link to the release page and an **Install and restart** button.
+
+Installing downloads `tapamori.exe` and its `tapamori.exe.sha256` from the release, checks that the file matches the SHA-256 hash and is a Windows program, then swaps it in and starts the new version. If the download is damaged or anything fails, nothing is changed and you get a message. The old file stays next to the new one as `tapamori.exe.old` until the new Tapamori starts, then it deletes it. If the swap itself fails midway, rename `tapamori.exe.old` back to `tapamori.exe`. Tapamori must be in a folder you can write to. After the restart the app opens a new tab with "Updated to <version>" in the Overview. A release without the `.sha256` file is only offered as a download page.
+
+Tapamori still never checks on its own and contacts GitHub only when you click **Check for updates** (and then, if you choose to install, to download the two files).
 
 The check is one HTTPS request to `api.github.com`. The check looks at the release GitHub marks as latest. From 0.20.0 that is every new release, also a release candidate (`-rc.N`). See Privacy.
 

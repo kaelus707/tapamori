@@ -164,8 +164,21 @@ pub enum InstallState {
 
 static INSTALL: Mutex<InstallState> = Mutex::new(InstallState::Idle);
 
-// shortcut: read only by tests until the app's GET /api/editor/update/state lands (next task).
-#[cfg_attr(not(test), allow(dead_code))]
+/// The release the last check found newer, for the app's Install button.
+static LAST: Mutex<Option<Release>> = Mutex::new(None);
+
+pub fn remember(outcome: &Outcome) {
+    *LAST.lock().unwrap() = match outcome {
+        Outcome::Newer { release, .. } => Some(release.clone()),
+        _ => None,
+    };
+}
+
+/// The remembered release, when it can be installed in place.
+pub fn last_installable() -> Option<Release> {
+    LAST.lock().unwrap().clone().filter(|release| installable(release).is_some())
+}
+
 pub fn install_state() -> InstallState {
     INSTALL.lock().unwrap().clone()
 }
@@ -307,7 +320,7 @@ pub fn download_url(html_url: &str) -> &str {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    Newer { latest: String, url: String },
+    Newer { latest: String, url: String, release: Release },
     Current,
     NoRelease,
     Failed(String),
@@ -328,8 +341,9 @@ pub fn outcome(response: Result<(u16, Vec<u8>), String>, current: &str) -> Outco
     };
     if release.version > current {
         Outcome::Newer {
-            latest: release.name,
+            latest: release.name.clone(),
             url: download_url(&release.url).into(),
+            release,
         }
     } else {
         Outcome::Current
@@ -339,12 +353,20 @@ pub fn outcome(response: Result<(u16, Vec<u8>), String>, current: &str) -> Outco
 #[derive(Debug, PartialEq)]
 pub enum Ask {
     YesNo,
+    /// Yes installs, No opens the download page.
+    YesNoCancel,
     Info,
     Error,
 }
 
 pub fn prompt(outcome: &Outcome, current: &str) -> (String, Ask) {
     match outcome {
+        Outcome::Newer { latest, release, .. } if installable(release).is_some() => (
+            format!(
+                "Tapamori {latest} is available. You have {current}.\n\nYes installs it and restarts Tapamori. No opens the download page."
+            ),
+            Ask::YesNoCancel,
+        ),
         Outcome::Newer { latest, .. } => (
             format!("Tapamori {latest} is available. You have {current}. Open the download page?"),
             Ask::YesNo,
@@ -882,11 +904,18 @@ mod tests {
             let body = serde_json::json!({ "tag_name": tag, "html_url": url });
             Ok((200, serde_json::to_vec(&body).unwrap()))
         };
+        let release = |name: &str, url: &str| Release {
+            version: parse_version(name).unwrap(),
+            name: name.into(),
+            url: url.into(),
+            assets: vec![],
+        };
         assert_eq!(
             outcome(reply("v0.9.0", RELEASE_URL), current),
             Outcome::Newer {
                 latest: "0.9.0".into(),
-                url: RELEASE_URL.into()
+                url: RELEASE_URL.into(),
+                release: release("0.9.0", RELEASE_URL),
             }
         );
         for tag in ["v0.8.0", "v0.7.2"] {
@@ -896,7 +925,8 @@ mod tests {
             outcome(reply("v0.8.0", ""), "0.8.0-rc.1"),
             Outcome::Newer {
                 latest: "0.8.0".into(),
-                url: FALLBACK_URL.into()
+                url: FALLBACK_URL.into(),
+                release: release("0.8.0", ""),
             }
         );
         assert_eq!(outcome(Ok((404, vec![])), current), Outcome::NoRelease);
@@ -924,14 +954,38 @@ mod tests {
         );
     }
 
+    /// A 0.9.0 outcome whose release has `assets`.
+    fn newer(assets: Vec<Asset>) -> Outcome {
+        Outcome::Newer {
+            latest: "0.9.0".into(),
+            url: RELEASE_URL.into(),
+            release: Release {
+                version: parse_version("0.9.0").unwrap(),
+                name: "0.9.0".into(),
+                url: RELEASE_URL.into(),
+                assets,
+            },
+        }
+    }
+
+    #[test]
+    fn prompt_offers_install_when_installable() {
+        let base = format!("{DOWNLOAD_PREFIX}v0.9.0");
+        let assets = release_at(&base).assets;
+        assert_eq!(
+            prompt(&newer(assets), "0.8.0"),
+            (
+                "Tapamori 0.9.0 is available. You have 0.8.0.\n\nYes installs it and restarts Tapamori. No opens the download page.".into(),
+                Ask::YesNoCancel
+            )
+        );
+    }
+
     #[test]
     fn prompt_texts() {
         let cases = [
             (
-                Outcome::Newer {
-                    latest: "0.9.0".into(),
-                    url: RELEASE_URL.into(),
-                },
+                newer(vec![]),
                 "Tapamori 0.9.0 is available. You have 0.8.0. Open the download page?",
                 Ask::YesNo,
             ),

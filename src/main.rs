@@ -335,14 +335,29 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
                             logln!("[update] {reason}");
                         }
                         let (text, ask) = update::prompt(&outcome, current);
-                        match ask {
-                            update::Ask::YesNo => {
-                                if tray::confirm(&text) {
-                                    if let update::Outcome::Newer { url, .. } = &outcome {
+                        if let update::Outcome::Newer { url, release, .. } = &outcome {
+                            match ask {
+                                update::Ask::YesNo => {
+                                    if tray::confirm(&text) {
                                         open_url(url);
                                     }
                                 }
+                                update::Ask::YesNoCancel => match tray::confirm_cancel(&text) {
+                                    Some(true) => {
+                                        if let Err(error) = system.install_update(release) {
+                                            logln!("[update] {error}");
+                                            tray::error_box(&error);
+                                        }
+                                    }
+                                    Some(false) => open_url(url),
+                                    None => {}
+                                },
+                                _ => {}
                             }
+                            return;
+                        }
+                        match ask {
+                            update::Ask::YesNo | update::Ask::YesNoCancel => {}
                             update::Ask::Info => tray::info_box(&text),
                             update::Ask::Error => tray::error_box(&text),
                         }
