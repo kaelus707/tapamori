@@ -42,13 +42,16 @@ impl DiscordAudio for WasapiDiscord {
         with_com(|| {
             let found = sessions().map_err(|e| format!("could not read Discord's audio: {e}"))?;
             let next = !discord_muted(&states(&found)).ok_or(NOT_PLAYING)?;
+            // Every session gets its write: one that vanished mid-loop must not leave a call on another device audible.
+            let mut failed = None;
             for (muted, volume) in &found {
                 if *muted != next {
-                    unsafe { volume.SetMute(next, ptr::null()) }
-                        .map_err(|e| format!("could not set Discord's mute: {e}"))?;
+                    if let Err(e) = unsafe { volume.SetMute(next, ptr::null()) } {
+                        failed.get_or_insert(format!("could not set Discord's mute: {e}"));
+                    }
                 }
             }
-            Ok(next)
+            failed.map_or(Ok(next), Err)
         })
     }
 }

@@ -644,14 +644,16 @@ function ownInk(el, color) {
 function face(el, b) {
   var f = faceOf(el, b);
   var ic = null;
-  if (b.symbol) {
-    ic = f.appendChild(sym(b.symbol, 'icon sym'));
+  // Play/Pause swaps its symbol with the state (paintPlayPause), so without an image it always draws one.
+  var pp = b.kind === 'play_pause' && !b.image, name = b.symbol || (pp ? 'play' : '');
+  if (name) {
+    ic = f.appendChild(sym(name, 'icon sym'));
+    if (pp) { el.sym = ic; el.baseSym = name; }
   } else if (b.icon) {
     // Short text ("OBS", "F1") reads heavier than an emoji at the same size.
     ic = span(f, /\p{Extended_Pictographic}/u.test(b.icon) ? 'icon' : 'icon is-text', b.icon);
     ic.setAttribute('aria-hidden', 'true');
   }
-  if (b.symbol && !b.image) { el.sym = ic; el.baseSym = b.symbol; } // play_pause swaps it (paintPlayPause)
   if (b.image) {
     el.imagePath = b.image;
     var cached = images[b.image];
