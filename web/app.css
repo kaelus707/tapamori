@@ -1287,7 +1287,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root:root .key.key.st-muted:not(.is-ok):not(.is-err) > .face { background: var(--st-muted); color: #fff; }
 :root:root .key.key.st-live:not(.is-ok):not(.is-err) > .face { background: var(--st-live); color: #fff; }
 /* Pressed: a white inner ring, a cue that stays with Reduce Motion, where the press does not scale. */
-:root:root .key.key.st-muted.is-down > .face, :root:root .key.key.st-live.is-down > .face { box-shadow: inset 0 0 0 3px rgba(255, 255, 255, .6); }
+:root:root .key.key.st-muted.is-down > .face, :root:root .key.key.st-live.is-down > .face { box-shadow: inset 0 0 0 3px #fff; } /* 5:1 on both fills */
 :root .key.key.st-muted:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img),
 :root .key.key.st-live:not(.is-ok):not(.is-err) > .face > .icon:not(.icon-img),
 :root .key.key.st-muted:not(.is-ok):not(.is-err) .label,

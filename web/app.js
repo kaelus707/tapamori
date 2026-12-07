@@ -666,7 +666,7 @@ function face(el, b) {
       var im = imgEl(cached.src);
       if (ic) f.replaceChild(im, ic); else f.appendChild(im);
     } else {
-      attachImage(el, b.image, ic);
+      attachImage(el, b.image);
     }
   }
   el.lbl = span(f, 'label', b.label);
@@ -684,11 +684,12 @@ function sym(name, cls) {
 }
 
 // The symbol or icon shows meanwhile (and stays if the image never loads); the image takes its place when it arrives.
-function attachImage(el, path, ic) {
+function attachImage(el, path) {
   loadImage(path).then(function (src) {
     if (!src || !el.isConnected || el.face.querySelector(':scope > .icon-img')) return;
-    var im = imgEl(src), f = el.face;
-    if (ic && ic.parentNode === f) f.replaceChild(im, ic); else f.insertBefore(im, f.firstChild);
+    // The fallback shown now: Play/Pause may have swapped its icon for its symbol since the key was built.
+    var im = imgEl(src), f = el.face, ic = f.querySelector(':scope > .icon');
+    if (ic) f.replaceChild(im, ic); else f.insertBefore(im, f.firstChild);
   });
 }
 
@@ -697,7 +698,7 @@ function retryImages() {
   Array.prototype.forEach.call(grid.children, function (el) {
     var path = el.imagePath;
     // Every key still without its image: two keys may share a path, and the first retry already makes the entry.
-    if (path && !el.face.querySelector(':scope > .icon-img')) attachImage(el, path, el.face.querySelector(':scope > .icon'));
+    if (path && !el.face.querySelector(':scope > .icon-img')) attachImage(el, path);
   });
 }
 
