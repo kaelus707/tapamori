@@ -21,7 +21,7 @@ Release candidate: v0.21.0-rc.1.
 
 ### Changed
 
-- The iPad and Control Center designs are one design, **Default**: the iPad look, with each symbol drawn in the button's own color instead of on a colored square. It is the new default, so a `tapamori.toml` without `theme` (Matte until now) shows Default; add `theme = "matte"` to keep Matte. `theme = "ipad"` and `theme = "control"` still load, as Default. Matte and Neon stay.
+- The iPad and Control Center designs are one design, **Default**: the iPad look, with each symbol drawn in the button's own color instead of on a colored square. It is the new default, so a `tapamori.toml` without `theme` (Matte until now) shows Default; add `theme = "matte"` to keep Matte. `theme = "ipad"` and `theme = "control"` still load, as Default. Matte and Neon stay. In light mode a color too pale for the white key is darkened just enough to stay readable, keeping its hue.
 
 ### Removed
 
