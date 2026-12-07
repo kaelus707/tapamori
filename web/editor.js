@@ -367,6 +367,7 @@ async function save() {
     if (found.dialog) return openIntegrations(found.msg);
     showView("buttons", true);
     sel = { p: found.p, b: found.b };
+    group = null; // the form must show for the button to fix
     render();
     if (found.step !== undefined) focusStep(found.step);
     return;
@@ -1998,6 +1999,7 @@ function wireDrag() {
   grid.addEventListener("lostpointercapture", () => { if (drag && drag.on) endDrag(false); });
 
   function trackBand(e) {
+    if (band.dead) return;
     if (!band.on) {
       if (Math.hypot(e.clientX - band.x, e.clientY - band.y) < DRAG_PX) return;
       band.on = true;
@@ -2007,9 +2009,16 @@ function wireDrag() {
       band.el.setAttribute("aria-hidden", "true");
       document.body.append(band.el);
       document.body.classList.add("is-banding");
+      // The band stays inside what the scroll panes show, so keys scrolled out of sight are never chosen.
+      band.clip = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+      for (let p = grid.parentElement; p; p = p.parentElement) {
+        if (!/auto|scroll|hidden/.test(getComputedStyle(p).overflowY)) continue;
+        const r = p.getBoundingClientRect(), c = band.clip;
+        band.clip = { left: Math.max(c.left, r.left), top: Math.max(c.top, r.top), right: Math.min(c.right, r.right), bottom: Math.min(c.bottom, r.bottom) };
+      }
     }
-    band.cx = e.clientX;
-    band.cy = e.clientY;
+    band.cx = Math.min(Math.max(e.clientX, band.clip.left), band.clip.right);
+    band.cy = Math.min(Math.max(e.clientY, band.clip.top), band.clip.bottom);
     Object.assign(band.el.style, { left: Math.min(band.x, band.cx) + "px", top: Math.min(band.y, band.cy) + "px", width: Math.abs(band.cx - band.x) + "px", height: Math.abs(band.cy - band.y) + "px" });
   }
 
@@ -2018,12 +2027,11 @@ function wireDrag() {
     const b = band;
     band = null;
     if (!b || !b.on) return;
-    b.el.remove();
-    document.body.classList.remove("is-banding");
+    if (!b.dead) { b.el.remove(); document.body.classList.remove("is-banding"); }
     if (grid.hasPointerCapture(b.id)) grid.releasePointerCapture(b.id);
     swallowClick = true;
     setTimeout(() => { swallowClick = false; }, 0); // the click comes in the same task
-    if (!drop || !cfg) return;
+    if (!drop || b.dead || !cfg) return;
     const pg = page(), els = keys();
     // Against the keys as drawn: a corner in the gap between cells must not reach the key beside it.
     const l = Math.min(b.x, b.cx), r = Math.max(b.x, b.cx), t = Math.min(b.y, b.cy), btm = Math.max(b.y, b.cy);
@@ -2032,7 +2040,13 @@ function wireDrag() {
     const of = ks.includes(button()) ? button() : ks[ks.length - 1];
     selectKey(of ? pg.buttons.indexOf(of) : -1, ks);
   }
-  cancelBand = () => endBand(false);
+  // Esc: the band goes, but the gesture is tracked until release, so its click cannot add a key.
+  cancelBand = () => {
+    if (!band || !band.on || band.dead) return;
+    band.dead = true;
+    band.el.remove();
+    document.body.classList.remove("is-banding");
+  };
 
   function startDrag(e) {
     drag.on = true;
