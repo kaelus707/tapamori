@@ -2,13 +2,9 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-Only 0.1.0 is a final release. 0.2.0 to 0.20.0 are tagged as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
+0.1.0 and 0.20.0 are final releases. 0.2.0 to 0.19.0 are tagged only as release candidates (see the "Pre-release" line under each). A release candidate becomes final once it passes a test on a real Windows PC and a real iPad; 1.0.0 comes later. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
 
 ## [Unreleased]
-
-### Changed
-
-- Releases are published as the latest release instead of a pre-release. Check for updates now tells release candidates of the same version apart (`-rc.2` is newer than `-rc.1`).
 
 ### Planned after 1.0
 
@@ -17,9 +13,11 @@ Only 0.1.0 is a final release. 0.2.0 to 0.20.0 are tagged as release candidates 
 
 ## [0.20.0] - 2026-12-07
 
-Pre-release: v0.20.0-rc.1.
+Final release: v0.20.0, the state of release candidate v0.20.0-rc.1 after the user's test on a real PC and iPad.
 
 ### Changed
+
+- Releases are published as the latest release instead of a pre-release. Check for updates now tells release candidates of the same version apart (`-rc.2` is newer than `-rc.1`, and `0.20.0` is newer than `0.20.0-rc.1`).
 
 - `mute`, `mic_mute` and `discord_sound` are filled red while muted and green while the sound or microphone is on, in every design. Without a known state they stay neutral.
 - `play_pause` reads Pause with the pause symbol while something plays, and Play with the play symbol otherwise.
@@ -394,8 +392,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.20.0-rc.1...HEAD
-[0.20.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.20.0-rc.1
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.20.0
 [0.19.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.19.0-rc.1
 [0.18.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.18.0-rc.1
 [0.17.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.17.0-rc.1

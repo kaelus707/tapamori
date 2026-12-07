@@ -1,6 +1,6 @@
 [package]
 name = "tapamori"
-version = "0.20.0-rc.1"
+version = "0.20.0"
 edition = "2021"
 
 [dependencies]

@@ -529,7 +529,7 @@ While the deck is visible, Tapamori tries to keep the iPad screen on, in Safari 
 
 Choose **Check for updates…** in the tray menu, or **Check for updates** in the app's Overview or Settings. Tapamori asks GitHub for the latest release and tells you whether a newer version exists. If one does, the tray offers to open the download page in your browser, and the app shows a link to it. Tapamori never downloads or installs anything itself, and it never checks on its own: only when you click.
 
-The check is one HTTPS request to `api.github.com`. Release candidates are not offered; the check only looks at full releases. See Privacy.
+The check is one HTTPS request to `api.github.com`. The check looks at the release GitHub marks as latest. From 0.20.0 that is every new release, also a release candidate (`-rc.N`). See Privacy.
 
 ## Limits
 
