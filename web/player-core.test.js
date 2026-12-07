@@ -88,7 +88,42 @@ test('need: the smallest heights app.css draws', () => {
   assert.equal(need(true, true, 366), 24 + 205 + 12 + 220);
 });
 
+test('small cover cards: 2x3 keeps the cover on top, a short 3x2 puts it beside the text', () => {
+  // 2x3 on a landscape iPad (220 px columns, 12 px gaps): 452 x 600, the cover on top.
+  const tall = shape(true, true, 452, 600);
+  assert.equal(tall.top, true);
+  assert.ok(tall.side >= 160);
+  // 3x2 on a portrait iPad (148 px columns): 468 wide. Its rows need not grow for a cover on top.
+  assert.equal(need(true, true, 468), 24 + 220);
+  const wide = shape(true, true, 468, need(true, true, 468));
+  assert.deepEqual(wide, { col: true, roomy: false, top: false, side: 136, body: 284 });
+  // 3x2 on an iPad mini (744 px portrait): 427 wide, still beside the text.
+  assert.equal(need(true, true, 427), 24 + 220);
+  assert.equal(shape(true, true, 427, 244).top, false);
+  // A phone-wide card still stacks the cover on top.
+  assert.equal(need(true, true, 366), 24 + 205 + 12 + 220);
+  assert.equal(shape(true, true, 366, need(true, true, 366)).narrow, undefined);
+  // A 3x2 Compact on a 5-column phone (about 190 px): play above previous and next as well.
+  assert.equal(need(false, true, 190), 24 + 220 + 48);
+  assert.equal(shape(false, true, 190, 292).narrow, 1);
+  assert.equal(shape(false, true, 366, 244).narrow, undefined);
+  // 3x2 on a 6-column portrait iPad (392 px, narrower than the page): three controls beside the cover, rows stay.
+  assert.equal(need(true, true, 392, true), 24 + 220);
+  assert.deepEqual(shape(true, true, 392, 244, true), { col: true, roomy: false, top: false, side: 160, body: 184 });
+  // 2x3 on a 6-column 320 px phone (96 px): previous and next each on a row of their own.
+  assert.equal(need(true, true, 96, true), 24 + 43 + 12 + 220 + 96);
+  assert.equal(shape(true, true, 96, need(true, true, 96, true), true).narrow, 2);
+  // 2x3 on a 5-column phone (145 px): play above previous and next, one row more.
+  assert.equal(need(true, true, 145), 24 + 73 + 12 + 220 + 48);
+  const slim = shape(true, true, 145, need(true, true, 145));
+  assert.deepEqual([slim.top, slim.narrow, slim.side], [true, 1, 73]);
+  // 3x2 on a landscape iPad: wide enough not to stack; cover left, a column for five controls.
+  const land = shape(true, false, 684, 2 * 180 + 12);
+  assert.equal(land.top, false);
+  assert.ok(land.body >= 328);
+});
+
 test('cover_has_room_for_volume', () => {
-  // 4 rows at the 4x4 minimum (96 px keys, 12 px gaps) on an iPad width still hold the Cover card with its volume line.
+  // 4 rows of 96 px keys (12 px gaps) on an iPad width still hold the Cover card with its volume line.
   assert.ok(need(true, false, 1024) <= 4 * 96 + 3 * 12);
 });

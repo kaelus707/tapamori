@@ -45,26 +45,47 @@ var TapamoriPlayer = (function () {
   // 48 with the times under the bar, controls 64, volume 44 (Cover has one too), and the margins between them. Roomy (pl-roomy) scales them up:
   // title + artist 68 (+20 album), progress 52 under the bar, controls 88 (the play button), volume 44 + 16, wider margins.
   var SIDE_MIN = 336, ROOMY_W = 448, ROOMY_INFO = 324; // narrowest text column for five controls in a row, normal and roomy
+  var STACK_FIVE = 284, BESIDE_MIN = 80; // a stacked card's column for five controls; the smallest cover beside it
+  // A stacked column narrower than previous, play and next in a row (46 + 4, 64 + 20, 46 + 4) puts play above the other
+  // two (pl-narrow), which shrink to 44 px side by side: a row of 44 px and a 4 px gap more; under 88 px, two rows.
+  var STACK_THREE = 184, STACK_TWO = 88, NARROW_ROW = 48;
+  function narrowRows(iw) { return iw < STACK_TWO ? 2 : iw < STACK_THREE ? 1 : 0; }
 
-  // The smallest card height that fits; w and h are the card's outer size.
-  function need(cover, stack, w) {
+  // The smallest card height that fits; w and h are the card's outer size, part says it is narrower than the page.
+  function need(cover, stack, w, part) {
     var pad = stack ? 24 : 32;
-    if (!cover) return pad + (stack ? 48 + 8 + 48 + 4 + 64 + 4 + 44 : 64 + 8 + 44 + 4 + 44);
-    return stack ? pad + Math.round((w - pad) * 0.6) + 12 + 220 : pad + 236;
+    if (!cover) return pad + (stack ? 48 + 8 + 48 + 4 + 64 + 4 + 44 + narrowRows(w - pad) * NARROW_ROW : 64 + 8 + 44 + 4 + 44);
+    if (!stack) return pad + 236;
+    // A small card (a 3x2 Cover on a portrait iPad) wide enough for the cover beside the text needs only the text's height;
+    // one narrower than the page takes three controls for that (shuffle and repeat step aside) rather than taller rows.
+    // A phone-wide card puts the cover on top at 60 % of its width.
+    if (w - pad - 24 - STACK_FIVE >= BESIDE_MIN || part && w - pad - 24 - STACK_THREE >= BESIDE_MIN) return pad + 220;
+    return pad + Math.round((w - pad) * 0.6) + 12 + 220 + narrowRows(w - pad) * NARROW_ROW;
   }
 
   // Compact: one column (title, progress, controls, volume) on a phone or when it is tall; else title and controls share a row.
   // Cover on a landscape card with the height for roomy controls: left, as large as the roomy text column allows. Otherwise
   // left at full height when the text column keeps SIDE_MIN, else on top if it can still be 160 px, else a smaller square left.
-  // Returns { col, roomy } and for Cover also top (cover above), side (the square) and body (the text column width).
-  function shape(cover, stack, w, h) {
+  // Returns { col, roomy } and for Cover also top (cover above), side (the square), body (the text column width) and,
+  // only when set, narrow (play above previous and next): 1, or 2 when previous and next take a row each.
+  function shape(cover, stack, w, h, part) {
     var pad = stack ? 24 : 32, iw = w - pad, ih = h - pad, col = stack, roomy = false, side, top, body;
     if (!cover) {
       if (!stack) { col = roomy = ih >= 304 + 24; if (!roomy) roomy = ih >= 212 + 48; }
-      return { col: col, roomy: roomy };
+      var compact = { col: col, roomy: roomy };
+      if (stack && narrowRows(iw)) compact.narrow = narrowRows(iw);
+      return compact;
     }
-    var info = stack ? 220 : 236;
-    if (stack) { side = Math.min(Math.round(iw * 0.6), ih - 12 - info); top = true; }
+    var info = stack ? 220 : 236, narrow = stack && narrowRows(iw) > 0;
+    if (narrow) info += narrowRows(iw) * NARROW_ROW;
+    if (stack) {
+      side = Math.min(Math.round(iw * 0.6), ih - 12 - info);
+      top = true;
+      // Too short for a 160 px cover on top: beside the text, if that makes it bigger.
+      var beside = Math.min(ih, iw - 24 - STACK_FIVE);
+      if (part && beside < BESIDE_MIN) beside = Math.min(ih, iw - 24 - STACK_THREE);
+      if (side < 160 && beside >= BESIDE_MIN && beside > side) { side = beside; top = false; }
+    }
     else if (iw > ih && ih >= ROOMY_INFO + 48 && Math.min(ih, iw - 24 - ROOMY_W) >= 160) {
       side = Math.min(ih, iw - 24 - ROOMY_W); top = false; roomy = true;
     }
@@ -77,7 +98,9 @@ var TapamoriPlayer = (function () {
       side = Math.min(iw, ih - 12 - ROOMY_INFO);
       body = Math.max(side, ROOMY_W);
     }
-    return { col: col, roomy: roomy, top: top, side: side, body: body };
+    var out = { col: col, roomy: roomy, top: top, side: side, body: body };
+    if (narrow && top) out.narrow = narrowRows(iw);
+    return out;
   }
 
   return {

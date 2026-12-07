@@ -2,7 +2,7 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-Only 0.1.0 is a final release. 0.2.0 to 0.17.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
+Only 0.1.0 is a final release. 0.2.0 to 0.18.0 are published as release candidates (see the "Pre-release" line under each). They wait for a test on a real Windows PC and a real iPad. 1.0.0 is the latest release candidate's state once that test passes.
 
 ## [Unreleased]
 
@@ -10,6 +10,17 @@ Only 0.1.0 is a final release. 0.2.0 to 0.17.0 are published as release candidat
 
 - Encrypted transport (HTTPS/TLS) between the iPad and the PC. Until then, use Tapamori only on a trusted network.
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.18.0] - 2026-12-07
+
+Pre-release: v0.18.0-rc.1.
+
+### Changed
+
+- The Compact player can be as small as 3x2 (before: 4x2).
+- Buttons offers Design and Mode above the buttons, as Settings does.
+- The editor's keyboard shortcuts moved from a paragraph under the form into a Keyboard shortcuts window, grouped and with the keys on the right; **?** opens it.
+- The Cover player can be as small as 3x2 or 2x3 (before: 4x4). The editor's Size menu lists both, and the resize handle skips 2x2. On the deck a small Cover puts the cover above the title when the card is tall enough, else beside it, so its rows do not grow tall. On a page of 2 columns the Cover is at least 2x3 (1 column: 1x3). A Cover narrower than the page that is too short for five controls beside the cover takes three there rather than growing the rows. A player too narrow for three controls in a row (a 2x3 Cover or 3x2 Compact on a phone) puts play above previous and next and keeps the volume bar without its step buttons.
 
 ## [0.17.0] - 2026-12-06
 
@@ -360,7 +371,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.17.0-rc.1...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.18.0-rc.1...HEAD
+[0.18.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.18.0-rc.1
 [0.17.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.17.0-rc.1
 [0.16.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.16.0-rc.1
 [0.15.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.15.0-rc.1

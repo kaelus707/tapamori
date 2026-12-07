@@ -930,15 +930,15 @@ function renderTop() {
     setVal($("port"), String(cfg.port));
     setVal($("columns"), String(cfg.columns));
   }
-  $("theme").disabled = !cfg || loading;
-  $("mode").disabled = !cfg || loading;
+  $("theme").disabled = $("theme-b").disabled = !cfg || loading;
+  $("mode").disabled = $("mode-b").disabled = !cfg || loading;
   if (cfg) {
     // The page shows the draft's design and mode, so a change previews before saving and Discard (a reload) undoes it.
     const html = document.documentElement;
     const t = cfg.theme || "matte";
     const m = cfg.mode === "dark" || cfg.mode === "light" ? cfg.mode : "system"; // system: no data-mode, the CSS follows Windows
-    $("theme").value = t;
-    $("mode").value = m;
+    $("theme").value = $("theme-b").value = t; // Settings and Buttons both offer them
+    $("mode").value = $("mode-b").value = m;
     if (html.dataset.theme !== t || (html.dataset.mode || "system") !== m) {
       html.dataset.theme = t;
       if (m === "system") delete html.dataset.mode; else html.dataset.mode = m;
@@ -1119,7 +1119,7 @@ function guarded(pg, k, change) {
   change();
   if (!was || exactCells(pg)) return true;
   const cols = colsOf(pg), b = TapamoriGrid.bounds(kindOf(k), cols);
-  for (const size of [null, TapamoriGrid.sizeString(kindOf(k), cols, b.minW, b.minH, false)]) {
+  for (const size of [null].concat(b.least.map((m) => TapamoriGrid.sizeString(kindOf(k), cols, m.w, m.h, false)))) {
     k.size = size;
     if (exactCells(pg)) return true;
   }
@@ -1164,7 +1164,7 @@ function resizeKey(pg, i, w, h, full) {
   if (!cells) { showBar(DRAFT_MSG, "error"); return false; }
   const c = cells[i], b = TapamoriGrid.bounds(kind, cols);
   if (w === c.w && h === c.h) return true;
-  if (w < b.minW || h < b.minH || h > b.maxH || !TapamoriGrid.fits(cells, i, c.row, c.col, w, h, cols)) {
+  if (!TapamoriGrid.allowed(kind, cols, w, h) || h > b.maxH || !TapamoriGrid.fits(cells, i, c.row, c.col, w, h, cols)) {
     showBar(FIT_MSG, "error");
     return false;
   }
@@ -1941,7 +1941,7 @@ function wireDrag() {
     const c = drag.cells[drag.i];
     if (drag.resize) {
       const t = cellAt(x, y, true);
-      const b = drag.bounds, r = TapamoriGrid.fitSize(drag.cells, drag.i, t.col - c.col + 1, t.row - c.row + 1, b.minW, b.minH, b.maxH, drag.cols);
+      const b = drag.bounds, r = TapamoriGrid.fitSize(drag.cells, drag.i, t.col - c.col + 1, t.row - c.row + 1, b.minW, b.minH, b.maxH, drag.cols, kindOf(drag.key));
       if (r) {
         drag.size = r;
         placeKey(drag.el, { row: c.row, col: c.col, w: r.w, h: r.h });
@@ -2123,6 +2123,7 @@ function shortcut(e) {
   if (e.target.closest("input, select, textarea")) return;
   // Only Buttons shows the chosen key.
   if (view !== "buttons") return;
+  if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); $("shortcuts").showModal(); return; }
   if (mod && !e.shiftKey && letter === "v" && clip) { e.preventDefault(); pasteKey(); return; }
   if (!button()) return;
   if (mod && !e.shiftKey && letter === "c" && !String(getSelection())) { // selected text copies as usual
@@ -2171,11 +2172,11 @@ function wire() {
     changed();
   });
   $("columns").addEventListener("change", (e) => { e.target.value = String(cfg.columns); });
-  $("theme").addEventListener("change", (e) => {
+  for (const id of ["theme", "theme-b"]) $(id).addEventListener("change", (e) => {
     cfg.theme = e.target.value === "matte" ? null : e.target.value; // matte is the default, never written
     changed();
   });
-  $("mode").addEventListener("change", (e) => {
+  for (const id of ["mode", "mode-b"]) $(id).addEventListener("change", (e) => {
     cfg.mode = e.target.value === "system" ? null : e.target.value; // system is the default, never written
     changed();
   });
@@ -2324,6 +2325,9 @@ function wire() {
   });
   $("img-remove").onclick = () => { button().image = null; changed(); };
   $("pick-close").onclick = () => $("pick").close();
+  $("sc-open").onclick = () => $("shortcuts").showModal();
+  $("sc-close").onclick = () => $("shortcuts").close();
+  $("shortcuts").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }); // the backdrop
 
   wireDrag();
   wirePageDrag();

@@ -80,7 +80,7 @@ Button, page, Design, Mode, columns, port and Integrations changes are one draft
 
 Open the app's **Buttons** section, or choose **Edit buttons** in the tray menu.
 
-Pages are on the left, the buttons of the chosen page in the middle, and the form for the chosen button on the right. Click an empty cell (empty cells are dashed) to add a button there; the action menu opens for it. Drag a button to any cell, or onto a page in the list to move it there. Drag a page in the list to change its place. Drag the corner of the chosen button, or use the Size menu, to resize it; moving or resizing a key pins every key on that page to its cell. Shortcuts:
+Pages are on the left, the buttons of the chosen page in the middle, and the form for the chosen button on the right. Click an empty cell (empty cells are dashed) to add a button there; the action menu opens for it. Drag a button to any cell, or onto a page in the list to move it there. Drag a page in the list to change its place. Drag the corner of the chosen button, or use the Size menu, to resize it; moving or resizing a key pins every key on that page to its cell. Design and Mode are above the buttons too, as in Settings. Shortcuts (**Keyboard shortcuts** in the form, or **?**, lists them):
 
 - **Ctrl+S**: save (also while typing in a field).
 - **Ctrl+Z / Ctrl+Y** (or Ctrl+Shift+Z): undo or redo the last change. While typing in a field, they undo the typing instead.
@@ -177,7 +177,7 @@ Each page is a grid of `columns` cells per row. A button without `row` and `col`
 - `col` is 1 to the page's `columns`, and `row` is 1 to 100.
 - `size` is `"WxH"`: W is 1 to `columns`, H is 1 to 6. `"full"` is the whole width at the button's normal height, and `"fullxH"` sets the height too.
 - The normal size is 1x1. `volume` is `full` x 1, a Compact `player` `full` x 2 and a Cover `player` `full` x 4.
-- The smallest sizes: `volume` 2x1 (always one row tall), Compact `player` 4x2, Cover `player` 4x4.
+- The smallest sizes: `volume` 2x1 (always one row tall), Compact `player` 3x2, Cover `player` 3x2 or 2x3 (any size that reaches one of them, so not 2x2; on 2 columns only 2x3 counts, on 1 column 1x3).
 - Two buttons on the same cell, a button that sticks out past `columns`, or a size below the smallest are load errors with the button's line number.
 - A larger button shows a larger icon, and a larger `stat` tile a larger value.
 
@@ -210,7 +210,7 @@ Here the cells 2 and 3 of the first two rows stay empty.
 
 ## Design
 
-Choose **Matte** (the default), **Neon**, **iPad** or **Control Center** in the app's Settings, under **Design**. The app previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
+Choose **Matte** (the default), **Neon**, **iPad** or **Control Center** under **Design**, in the app's Settings or above the buttons in Buttons. The app previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
 
 You can also add `theme = "ipad"` at the top level of `tapamori.toml`, before any `[[page]]` or `[[button]]` tables. The accepted values are `matte`, `neon`, `ipad` and `control`. If you leave out `theme`, Tapamori uses Matte. The editor omits `theme` when it writes a Matte configuration.
 
@@ -488,7 +488,7 @@ There are two layouts:
 - **Compact** (the default): title, artist, a progress bar with times, shuffle / back / play / forward / repeat and a volume bar. Two key rows tall by default.
 - **Cover**: a large cover, title, artist, album where there is room, a progress bar with times, shuffle / back / play / forward / repeat, and a volume bar. Four key rows tall by default. The cover sits on the left in landscape and on top in portrait.
 
-The player spans the full width of the page unless its `size` says otherwise (at least 4 cells wide; see Layout). Drag the progress bar to seek. Repeat cycles off, list, track. Controls the app does not allow are dimmed. With nothing playing, the player shows "Nothing playing", and play, back and forward send the media keys, so play starts the last player.
+The player spans the full width of the page unless its `size` says otherwise (Compact at least 3x2, Cover at least 3x2 or 2x3; see Layout). A small Cover puts the cover above the title when the card is tall enough, else beside it. Drag the progress bar to seek. Repeat cycles off, list, track. Controls the app does not allow are dimmed. With nothing playing, the player shows "Nothing playing", and play, back and forward send the media keys, so play starts the last player.
 
 ```toml
 [[page]]

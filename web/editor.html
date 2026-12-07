@@ -74,6 +74,19 @@
 
   <section class="col preview-col" aria-labelledby="preview-h">
     <h2 id="preview-h"></h2>
+    <div class="look-row">
+      <label class="field">Design <select id="theme-b">
+        <option value="matte">Matte</option>
+        <option value="neon">Neon</option>
+        <option value="ipad">iPad</option>
+        <option value="control">Control Center</option>
+      </select></label>
+      <label class="field">Mode <select id="mode-b">
+        <option value="system">System</option>
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+      </select></label>
+    </div>
     <div class="grid" id="grid"></div>
     <button class="btn add" id="b-add" type="button">+ Button</button>
   </section>
@@ -153,10 +166,8 @@
         <button class="btn" id="b-dup" type="button">Duplicate</button>
         <button class="btn danger" id="b-del" type="button">Delete</button>
       </div>
-      <p class="hint keys-hint">Click a free cell to add a button there. Drag a button to any cell, or onto a page in the list to move it there. Drag the corner of the chosen button, or use Size, to resize it.
-        Keys: <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> move one cell, <kbd>Alt</kbd>+<kbd>PgUp</kbd> <kbd>PgDn</kbd> move to the previous or next page, Earlier and Later change the order in the file,
-        <kbd>Ctrl</kbd>+<kbd>C</kbd> and <kbd>Ctrl</kbd>+<kbd>V</kbd> copy a button to any page, <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates, <kbd>Delete</kbd> deletes,
-        <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes, <kbd>Ctrl</kbd>+<kbd>Y</kbd> redoes, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves.</p>
+      <p class="hint keys-hint">Earlier and Later change the order in the file.</p>
+      <button class="btn sc-open" id="sc-open" type="button">Keyboard shortcuts <kbd>?</kbd></button>
     </div>
   </section>
 </div>
@@ -274,6 +285,44 @@
   <div class="am-search"><input id="am-q" type="search" autocomplete="off" spellcheck="false" aria-label="Search actions" placeholder="Search actions"></div>
   <div class="am-body" id="am-body"></div>
   <p class="empty" id="am-empty" hidden>No matching action</p>
+</dialog>
+
+<dialog class="pick shortcuts" id="shortcuts" aria-labelledby="sc-h">
+  <div class="pick-head">
+    <h2 id="sc-h">Keyboard shortcuts</h2>
+    <button class="btn" id="sc-close" type="button">Close</button>
+  </div>
+  <div class="sc-body">
+    <section aria-labelledby="sc-mouse">
+      <h3 id="sc-mouse">Mouse</h3>
+      <dl class="sc-list">
+        <div><dt>Add a button</dt><dd>Click a free cell</dd></div>
+        <div><dt>Move a button</dt><dd>Drag it to a cell</dd></div>
+        <div><dt>Move it to another page</dt><dd>Drop it on the page in the list</dd></div>
+        <div><dt>Resize a button</dt><dd>Drag its corner, or use Size</dd></div>
+      </dl>
+    </section>
+    <section aria-labelledby="sc-move">
+      <h3 id="sc-move">Chosen button</h3>
+      <dl class="sc-list">
+        <div><dt>Move one cell</dt><dd><kbd>Alt</kbd> + <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dd></div>
+        <div><dt>Move to the previous or next page</dt><dd><kbd>Alt</kbd> + <kbd>PgUp</kbd> <kbd>PgDn</kbd></dd></div>
+        <div><dt>Copy</dt><dd><kbd>Ctrl</kbd> + <kbd>C</kbd></dd></div>
+        <div><dt>Paste on any page</dt><dd><kbd>Ctrl</kbd> + <kbd>V</kbd></dd></div>
+        <div><dt>Duplicate</dt><dd><kbd>Ctrl</kbd> + <kbd>D</kbd></dd></div>
+        <div><dt>Delete</dt><dd><kbd>Delete</kbd></dd></div>
+      </dl>
+    </section>
+    <section aria-labelledby="sc-file">
+      <h3 id="sc-file">Changes</h3>
+      <dl class="sc-list">
+        <div><dt>Undo</dt><dd><kbd>Ctrl</kbd> + <kbd>Z</kbd></dd></div>
+        <div><dt>Redo</dt><dd><kbd>Ctrl</kbd> + <kbd>Y</kbd></dd></div>
+        <div><dt>Save</dt><dd><kbd>Ctrl</kbd> + <kbd>S</kbd></dd></div>
+        <div><dt>This list</dt><dd><kbd>?</kbd></dd></div>
+      </dl>
+    </section>
+  </div>
 </dialog>
 
 <dialog class="pick" id="pick" aria-labelledby="pick-h">
