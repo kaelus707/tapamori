@@ -88,6 +88,7 @@ pub fn def_to_db(def: f64) -> f64 {
 }
 
 /// The inverse of `def_to_db`.
+#[cfg(test)]
 pub fn db_to_def(db: f64) -> f64 {
     if db >= 0.0 {
         1.0
