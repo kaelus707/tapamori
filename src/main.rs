@@ -373,7 +373,8 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
 }
 
 fn flush_pairing(state: &AppState) {
-    if let Err(error) = state.pairing.lock().unwrap().flush() {
+    // A poisoned lock must not stop the update quit fallback from flushing and exiting.
+    if let Err(error) = state.pairing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).flush() {
         logln!("[pairing] could not save last seen: {error}");
     }
 }

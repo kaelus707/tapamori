@@ -423,7 +423,9 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.22.0-rc.1...HEAD
+[0.22.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.22.0-rc.1
+[0.21.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.21.0-rc.1
 [0.20.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.20.0
 [0.19.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.19.0-rc.1
 [0.18.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.18.0-rc.1
