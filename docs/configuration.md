@@ -15,7 +15,7 @@ Everything you set up in the [Tapamori app](editor.md) is stored in `tapamori.to
 
 Choose **Edit tapamori.toml** in the tray menu or in the app's Settings to use any text editor. If the app has unsaved changes, save or discard them first: the app refuses to save over a file that changed on disk. After you save the file, the iPad shows the new buttons within about 5 seconds, without a reload or a restart. Only a change of `port` needs a restart.
 
-If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. If the file is already invalid at first start, Tapamori still starts, with an empty deck, and the error bar names the error. Unknown fields are rejected, so a typo is reported instead of ignored. Tapamori never changes your file by itself; only saving in the app rewrites it (without comments, see [Saving](editor.md#saving)).
+If the file has a mistake, the iPad shows an error bar with the line number. The last valid deck stays active until you fix it. If the file is already invalid at first start, Tapamori still starts, with an empty deck, and the error bar names the error. Unknown fields are rejected, so a typo is reported instead of ignored. Tapamori changes your file by itself only when you rename, in OBS, a scene, source or filter a key uses; otherwise only saving in the app rewrites it. Both rewrite it without comments (see [Saving](editor.md#saving)).
 
 ## Top-level fields
 

@@ -18,7 +18,7 @@ Release candidate: v0.24.0-rc.1.
 
 - Settings shows the certificate fingerprint (SHA-256) of the local certificate authority when HTTPS is on, and the setup page tells you to compare it with the one the iPad shows under More Details before you install the profile.
 - While an update downloads, the tray tooltip says "downloading" and Windows shows a notification, so the wait after "Yes, install" is no longer silent.
-- OBS keys follow renames: when you rename a scene, a source (input) or a filter in OBS, Tapamori changes the name in every button and macro step that uses it. It logs each change in the Overview log.
+- OBS keys follow renames: when you rename a scene, a source (input) or a filter in OBS, Tapamori changes the name in every button and macro step that uses it, also where a scene is nested in another scene as a source. Each change is noted in `tapamori.log`.
 
 ### Changed
 
@@ -28,7 +28,10 @@ Release candidate: v0.24.0-rc.1.
 
 - A `tapamori.toml` that does not parse no longer turns HTTPS off at startup; if the file says `https = true`, the deck stays on HTTPS and the Overview shows the parse error.
 - The one-click update no longer leaves a moment without `tapamori.exe`: the old file gets a second name first and the new one then replaces it in one step, so a power loss mid-update cannot break autostart or shortcuts.
-- The OBS record key shows the real elapsed time when a recording was paused or resumed before Tapamori connected, instead of a frozen 0:00.
+- The OBS record key shows the real elapsed time when a recording was paused or resumed before Tapamori connected, instead of a frozen 0:00, also when the pause and the resume both came before the status reply.
+- The OBS scene key of the active scene stays lit when you rename that scene in OBS.
+- A `tapamori.toml` that writes the key as `"https"` or `'https'` also keeps HTTPS on when it does not parse.
+- The one-click update also works when `tapamori.exe` is read-only.
 
 ## [0.23.0] - 2026-12-08
 
