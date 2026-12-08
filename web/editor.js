@@ -1340,8 +1340,8 @@ function mixerFace(el, label) {
   const inner = span(el, "pl-in");
   label.classList.add("mx-title");
   inner.append(label);
-  ["Windows", "App", "App"].forEach((name) => {
-    const row = span(inner, "mx-row");
+  ["Windows", "App", "App"].forEach((name, n) => {
+    const row = span(inner, n ? "mx-row" : "mx-row mx-win");
     row.setAttribute("aria-hidden", "true");
     span(row, "mx-ico");
     span(row, "ph", name);
