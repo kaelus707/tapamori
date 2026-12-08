@@ -11,6 +11,7 @@ mod config;
 mod discord;
 mod discord_rpc;
 mod mic;
+mod mixer;
 mod images;
 mod keys;
 mod lan;
@@ -200,7 +201,8 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
     let discord: Arc<dyn discord::DiscordAudio> = Arc::new(discord::WasapiDiscord);
     let mic: Arc<dyn mic::MicAudio> = Arc::new(mic::WasapiMic);
     let output: Arc<dyn output::OutputSwitch> = Arc::new(output::WasapiOutput);
-    audio::spawn_poller(live_tx.clone(), wants.clone(), discord.clone(), mic.clone(), output.clone());
+    let mixer: Arc<dyn mixer::MixerAudio> = Arc::new(mixer::WasapiMixer::default());
+    audio::spawn_poller(live_tx.clone(), wants.clone(), discord.clone(), mic.clone(), output.clone(), mixer.clone());
     // Scoped: the guard borrows the runtime, which `shutdown_background` consumes at the end.
     let obs = {
         let _rt = runtime.enter();
@@ -231,6 +233,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         discord,
         mic,
         output,
+        mixer,
         system: Arc::new(WinSystem {
             exe: exe.to_owned(),
             dir: dir.to_owned(),

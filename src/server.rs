@@ -62,6 +62,7 @@ pub struct AppState {
     pub discord: Arc<dyn crate::discord::DiscordAudio>,
     pub mic: Arc<dyn crate::mic::MicAudio>,
     pub output: Arc<dyn crate::output::OutputSwitch>,
+    pub mixer: Arc<dyn crate::mixer::MixerAudio>,
     pub system: Arc<dyn System>,
     /// HTTPS on now; the listener reads it for every TLS connection.
     pub https: tokio::sync::watch::Sender<bool>,
@@ -118,6 +119,7 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
     st.wants.discord.store(deck.shows_discord_sound(), std::sync::atomic::Ordering::Relaxed);
     st.wants.mic.store(deck.shows_mic_mute(), std::sync::atomic::Ordering::Relaxed);
     st.wants.output.store(deck.shows_audio_output(), std::sync::atomic::Ordering::Relaxed);
+    st.wants.mixer.store(deck.shows_mixer(), std::sync::atomic::Ordering::Relaxed);
 }
 
 type Shared = Arc<AppState>;
@@ -2246,6 +2248,7 @@ mod tests {
             discord: discord.clone(),
             mic: mic.clone(),
             output: output.clone(),
+            mixer: Arc::new(crate::mixer::FakeMixer::default()),
             system: system.clone(),
             https: tokio::sync::watch::channel(false).0,
             icon: tokio::sync::watch::channel(AppIcon::default()).0,
@@ -2447,6 +2450,7 @@ mod tests {
             discord: f.state.discord.clone(),
             mic: f.state.mic.clone(),
             output: f.state.output.clone(),
+            mixer: f.state.mixer.clone(),
             system: f.system.clone(),
             https: tokio::sync::watch::channel(false).0,
             icon: tokio::sync::watch::channel(AppIcon::default()).0,
