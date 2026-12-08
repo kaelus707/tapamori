@@ -6,6 +6,14 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Planned after 1.0
+
+- The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.23.0] - 2026-12-08
+
+Release candidate: v0.23.0-rc.1.
+
 ### Added
 
 - Five app icons, Leaf, Flower, Gate, Tap and Seal, and an **App icon** choice in Settings, Deck (`icon` in `tapamori.toml`). It changes the tray icon, the iPad Home Screen icon, the browser tab icon and the editor mark. The EXE file icon stays Gate.
@@ -13,10 +21,6 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 ### Changed
 
 - The new Gate icon is the default and replaces the key grid icon.
-
-### Planned after 1.0
-
-- The deck and the live state name OBS keys by button id instead of by scene and source name.
 
 ## [0.22.0] - 2026-12-08
 
@@ -431,7 +435,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.22.0-rc.1...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.23.0-rc.1...HEAD
+[0.23.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.23.0-rc.1
 [0.22.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.22.0-rc.1
 [0.21.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.21.0-rc.1
 [0.20.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.20.0
