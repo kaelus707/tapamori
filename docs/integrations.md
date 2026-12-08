@@ -49,6 +49,8 @@ Without an `[obs]` section the OBS integration does not run.
 | `obs_transition` | In studio mode, move the preview to program. Fails outside studio mode. | |
 | `obs_screenshot` | Save a PNG of the program scene in OBS's recording folder, named `Tapamori yyyy-mm-dd hh-mm-ss.png`. | |
 
+This example is a complete file. In your own `tapamori.toml`, keep the `[obs]` section that **Set up OBS** wrote (with its password) and copy only the `[[page]]` part.
+
 ```toml
 [obs]
 url = "ws://127.0.0.1:4455"

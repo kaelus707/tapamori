@@ -36,7 +36,7 @@ The last column says whether the action takes `repeat` (repeat while held).
 
 ## Text, links and macros
 
-The OBS steps in this macro need an `[obs]` section; see [OBS and Discord](integrations.md#setting-up-obs).
+The OBS steps in this macro need an `[obs]` section; see [OBS and Discord](integrations.md#setting-up-obs). This example is a complete file: if your `tapamori.toml` already has `[obs]`, keep yours (with its password) and copy only the buttons.
 
 ```toml
 [obs]
