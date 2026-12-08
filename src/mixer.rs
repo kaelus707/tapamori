@@ -180,7 +180,10 @@ fn encode_png(icon: HICON) -> WindowsResult<Vec<u8>> {
         let mut png = vec![0u8; len];
         let mut read = 0u32;
         stream.Read(png.as_mut_ptr().cast(), len as u32, Some(&mut read)).ok()?;
-        png.truncate(read as usize);
+        // A short read would be a truncated PNG.
+        if read as usize != len {
+            return Err(Error::from(E_FAIL));
+        }
         Ok(png)
     }
 }
@@ -218,15 +221,20 @@ pub struct WasapiMixer {
 }
 
 impl WasapiMixer {
+    /// A panic elsewhere must not end the mixer: the cache holds no invariant a half-done insert could break.
+    fn cache(&self) -> std::sync::MutexGuard<'_, IconCache> {
+        self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The exe's description and icon, read once per path.
     fn path_info(&self, path: &str) -> PathInfo {
-        if let Some(info) = self.cache.lock().unwrap().by_path.get(path) {
+        if let Some(info) = self.cache().by_path.get(path) {
             return info.clone();
         }
         // Read without the lock: the deck's icon requests must not wait on the extraction.
         let icon = icon_png(path).map(|bytes| Arc::new(AppIcon { rev: icon_rev(&bytes), bytes }));
         let info = PathInfo { description: file_description(path), icon };
-        self.cache.lock().unwrap().insert(path, info.clone());
+        self.cache().insert(path, info.clone());
         info
     }
 
@@ -274,7 +282,7 @@ impl MixerAudio for WasapiMixer {
     }
 
     fn icon(&self, rev: &str) -> Option<Arc<AppIcon>> {
-        self.cache.lock().unwrap().by_rev.get(rev).cloned()
+        self.cache().by_rev.get(rev).cloned()
     }
 }
 
