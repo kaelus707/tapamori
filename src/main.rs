@@ -4,6 +4,7 @@
 mod log;
 mod acl;
 mod actions;
+mod app_icons;
 mod audio;
 mod autostart;
 mod config;
@@ -168,6 +169,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
     let port = deck.port;
     let config_port = deck.port;
     let start_https = deck.https;
+    let start_icon = deck.icon;
     let (https_tx, https_rx) = tokio::sync::watch::channel(false);
     let certs = listener::Certs::default();
     let listener = runtime
@@ -239,6 +241,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
             },
         }),
         https: https_tx,
+        icon: tokio::sync::watch::channel(start_icon).0,
         certs,
         https_error: Default::default(),
     });
