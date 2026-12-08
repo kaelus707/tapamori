@@ -1256,25 +1256,17 @@ function mxRow(el, target, system) {
   return r;
 }
 
-// An app's mute shows the state the PC answers at once; Windows' comes with the live `muted`.
+// The new mute state comes with the live update the PC sends before it answers, so a late answer cannot undo a newer one.
 function mxMute(el, r, target) {
-  press(r.mute, el.mx.id, false, { id: el.mx.id, cmd: 'mute', target: target }).then(function (ok) {
-    var a = target === 'windows' ? null : mixApp(target), m = r.mute.reply && r.mute.reply.muted;
-    if (ok === true && a && typeof m === 'boolean') { a.muted = m; repaint(); }
-  });
+  press(r.mute, el.mx.id, false, { id: el.mx.id, cmd: 'mute', target: target });
 }
 
-// Rows are matched by id: new ones go in at their place, gone ones go (ending a gesture on them), the rest update in place.
+// Rows are matched by id: gone ones go first (ending a gesture on them), then new ones go in at their place and
+// the rest update in place; a row already in place is not moved, so its focus and pointer capture stay.
 function paintMixer(el) {
-  var mx = el.mx, apps = (liveState && liveState.mixer) || [], seen = Object.create(null), next = mx.list.firstChild;
+  var mx = el.mx, apps = (liveState && liveState.mixer) || [], seen = Object.create(null), gone = false;
   paintMxRow(mx.win, 'Windows', liveState ? liveState.muted : null, null);
-  apps.forEach(function (a) {
-    var r = mx.rows[a.id] || (mx.rows[a.id] = mxRow(el, a.id, a.system));
-    seen[a.id] = true;
-    if (r.el === next) next = next.nextSibling; else mx.list.insertBefore(r.el, next);
-    paintMxRow(r, a.name, a.muted, a.icon);
-  });
-  var gone = false;
+  apps.forEach(function (a) { seen[a.id] = true; });
   Object.keys(mx.rows).forEach(function (id) {
     if (seen[id]) return;
     var r = mx.rows[id];
@@ -1283,7 +1275,14 @@ function paintMixer(el) {
     out.want = out.want.filter(function (w) { return w.g.sl !== r.sl; });
     if (drag && drag.sl === r.sl) { drag.halt = 'stop'; gone = true; }
   });
-  mx.none.hidden = !(liveState && liveState.mixer) || apps.length > 0; // not read yet: no claim either way
+  var next = mx.list.firstChild;
+  apps.forEach(function (a) {
+    var r = mx.rows[a.id] || (mx.rows[a.id] = mxRow(el, a.id, a.system));
+    if (r.el === next) next = next.nextSibling; else mx.list.insertBefore(r.el, next);
+    paintMxRow(r, a.name, a.muted, a.icon);
+  });
+  // Not read yet: no claim either way; the System sounds row alone is no app playing.
+  mx.none.hidden = !(liveState && liveState.mixer) || apps.some(function (a) { return !a.system; });
   if (gone) endDrag(); // last: it repaints
 }
 
@@ -1598,7 +1597,7 @@ async function pump() {
   if (sl.cmd) body.cmd = sl.cmd;
   if (sl.app) body.target = w.g.target;
   if (sl.mixer) body.target = sl.mixer;
-  var r = await api('POST', '/api/press', body, w.g.rev);
+  var r = await api('POST', '/api/press', body, w.g.rev, sl.mixer ? MEDIA_MS : undefined); // the PC allows a mixer write 5 s
   out.cur = null;
   if (!stale(r) && (r.net || r.status !== 200)) {
     sl.release = true; // the value did not (surely) take: show live again
@@ -1673,7 +1672,6 @@ async function send(btn, id, tap) {
   inflight--;
   endRunning(btn, tap.key);
   if (stale(r)) return null;
-  btn.reply = r.data; // what the PC answered, for a caller that shows it (a mixer mute)
   if (r.status === 412 && tap.body.cmd === 'mute') return null; // a mixer app closed: its row goes with the next live update
   // No retry: the PC may have run it already. A stopped PC is caught by the heartbeat.
   // The action may still be running, so later taps must not overtake it: drop the queue.

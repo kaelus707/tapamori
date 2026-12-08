@@ -50,7 +50,7 @@ Next, left-click the tray icon to open the Tapamori app and add your buttons. Mo
 ## Features
 
 - **Buttons for everything:** launch programs, files and links, press hotkeys, type text, and chain steps into macros.
-- **Audio and media:** volume slider, mute, media keys, switch the audio output device, and a media player for Spotify and other apps, with cover art.
+- **Audio and media:** volume slider, mute, media keys, switch the audio output device, a volume mixer with every app's volume and mute, and a media player for Spotify and other apps, with cover art.
 - **OBS Studio:** scenes, recording and streaming with a timer, mute and volume per source, sources, filters, replay buffer and more. One click sets up the connection.
 - **Discord:** mute and deafen, with Discord's real state once you connect it, plus muting Discord's sound or the PC microphone.
 - **Live tiles:** CPU, RAM, clock and what is playing now.
