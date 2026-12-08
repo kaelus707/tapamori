@@ -257,6 +257,18 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         }
     }
 
+    let mut renames = state.obs.renames();
+    let rename_state = Arc::clone(&state);
+    runtime.spawn(async move {
+        loop {
+            match renames.recv().await {
+                Ok(rename) => server::apply_obs_rename(&rename_state, &rename),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => logln!("[obs] missed {n} renames"),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
     let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<listener::Peer>();
     runtime.spawn(async move {
         if let Err(error) = axum::serve(listener, app).await {

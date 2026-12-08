@@ -1584,7 +1584,6 @@ struct TomlPage<'a> {
 }
 
 /// Follows an OBS rename in every button and macro step; true if anything changed.
-#[allow(dead_code)] // wired in by the rename task
 pub fn rename_obs(edit: &mut EditConfig, rename: &ObsRename) -> bool {
     let mut changed = false;
     for button in edit.pages.iter_mut().flat_map(|p| p.buttons.iter_mut()) {

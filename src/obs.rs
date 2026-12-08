@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::{
     net::TcpStream,
-    sync::{mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     time::{self, Instant, MissedTickBehavior},
 };
 use tokio_tungstenite::{
@@ -101,7 +101,6 @@ pub fn db_to_def(db: f64) -> f64 {
 }
 
 /// A rename OBS reported; the deck follows it in `tapamori.toml`.
-#[allow(dead_code)] // wired in by the rename task
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObsRename {
     Scene { old: String, new: String },
@@ -193,6 +192,7 @@ pub struct ObsHandle {
     commands: mpsc::Sender<Command>,
     request_timeout: Duration,
     studio_toggle: Arc<tokio::sync::Mutex<()>>,
+    renames: broadcast::Sender<ObsRename>,
 }
 
 impl ObsHandle {
@@ -211,6 +211,10 @@ impl ObsHandle {
 
     pub fn settings(&self) -> Option<ObsSettings> {
         self.settings.borrow().clone()
+    }
+
+    pub fn renames(&self) -> broadcast::Receiver<ObsRename> {
+        self.renames.subscribe()
     }
 
     /// With `approved`, the worker answers `Changed` instead of sending `cmd` on a session with other settings.
@@ -273,6 +277,7 @@ fn channels(timing: Timing) -> (ObsHandle, Worker) {
     let (settings_tx, settings) = watch::channel(None);
     let (state, state_rx) = watch::channel(None);
     let (command_tx, commands) = mpsc::channel(32);
+    let (renames, _) = broadcast::channel(16);
     (
         ObsHandle {
             settings: settings_tx,
@@ -280,12 +285,14 @@ fn channels(timing: Timing) -> (ObsHandle, Worker) {
             commands: command_tx,
             request_timeout: timing.request,
             studio_toggle: Default::default(),
+            renames: renames.clone(),
         },
         Worker {
             settings,
             state,
             commands,
             timing,
+            renames,
         },
     )
 }
@@ -659,6 +666,7 @@ struct Worker {
     state: watch::Sender<Option<ObsState>>,
     commands: mpsc::Receiver<Command>,
     timing: Timing,
+    renames: broadcast::Sender<ObsRename>,
 }
 
 impl Worker {
@@ -687,7 +695,7 @@ impl Worker {
                     let result = tokio::select! {
                         biased;
                         _ = self.settings.changed() => Err(SessionEnd::ConfigChanged),
-                        result = serve(&mut socket, &settings, &mut self.commands, &self.state, &self.timing, &secrets) => result,
+                        result = serve(&mut socket, &settings, &mut self.commands, &self.state, &self.renames, &self.timing, &secrets) => result,
                     };
                     self.state.send_replace(None);
                     match result {
@@ -1163,6 +1171,7 @@ async fn serve(
     session: &ObsSettings,
     commands: &mut mpsc::Receiver<Command>,
     state: &watch::Sender<Option<ObsState>>,
+    renames: &broadcast::Sender<ObsRename>,
     timing: &Timing,
     secrets: &[String],
 ) -> Result<(), SessionEnd> {
@@ -1284,6 +1293,10 @@ async fn serve(
                                 if record_requery(recording_before, d) {
                                     send_query(socket, &mut requests, deadline, Query::Record).await?;
                                 }
+                                if let Some(rename) = rename_of(d) {
+                                    // No receiver is fine: nothing follows renames then.
+                                    let _ = renames.send(rename);
+                                }
                             }
                             _ => {}
                         }
@@ -1328,6 +1341,21 @@ async fn send_query(
 }
 
 /// The new state a scene item or filter event reports for a configured pair: `(is_item, key, on)`.
+fn rename_of(d: &Value) -> Option<ObsRename> {
+    let data = &d["eventData"];
+    let name = |key: &str| data[key].as_str().map(str::to_owned);
+    Some(match d["eventType"].as_str()? {
+        "SceneNameChanged" => ObsRename::Scene { old: name("oldSceneName")?, new: name("sceneName")? },
+        "InputNameChanged" => ObsRename::Input { old: name("oldInputName")?, new: name("inputName")? },
+        "SourceFilterNameChanged" => ObsRename::Filter {
+            source: name("sourceName")?,
+            old: name("oldFilterName")?,
+            new: name("filterName")?,
+        },
+        _ => return None,
+    })
+}
+
 fn watched_change(
     d: &Value,
     ids: &HashMap<(String, i64), String>,
@@ -2755,6 +2783,29 @@ mod tests {
             fake.set_filter("Cam", "Blur", None);
             fake.event("SourceFilterRemoved", json!({"sourceName": "Cam", "filterName": "Blur"}));
             wait_state(&obs, |s| s.is_some_and(|s| s.filters.is_empty())).await;
+        }
+
+        #[tokio::test]
+        async fn rename_events_are_published() {
+            let (fake, obs) = connected().await;
+            let mut renames = obs.renames();
+            // An event that lacks a field yields nothing.
+            fake.event("SceneNameChanged", json!({"sceneName": "B"}));
+            fake.event("SceneNameChanged", json!({"oldSceneName": "A", "sceneName": "B"}));
+            fake.event("InputNameChanged", json!({"oldInputName": "Mic", "inputName": "Mic 2"}));
+            fake.event("SourceFilterNameChanged", json!({"sourceName": "Mic 2", "oldFilterName": "G", "filterName": "H"}));
+            let mut got = Vec::new();
+            for _ in 0..3 {
+                got.push(time::timeout(Duration::from_secs(2), renames.recv()).await.unwrap().unwrap());
+            }
+            assert_eq!(
+                got,
+                [
+                    ObsRename::Scene { old: "A".into(), new: "B".into() },
+                    ObsRename::Input { old: "Mic".into(), new: "Mic 2".into() },
+                    ObsRename::Filter { source: "Mic 2".into(), old: "G".into(), new: "H".into() },
+                ]
+            );
         }
 
         #[tokio::test]

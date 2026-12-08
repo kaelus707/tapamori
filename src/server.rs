@@ -340,6 +340,47 @@ fn reload_config(st: &Shared, deck: &mut Deck) -> Option<String> {
     }
 }
 
+/// Rewrites tapamori.toml so keys follow a name OBS changed, then publishes the deck as `reload_config` does.
+pub fn apply_obs_rename(st: &AppState, rename: &obs::ObsRename) {
+    let (old, new) = match rename {
+        obs::ObsRename::Scene { old, new } | obs::ObsRename::Input { old, new } | obs::ObsRename::Filter { old, new, .. } => (old, new),
+    };
+    // The deck lock also serializes saves; save_with_backup uses fixed temp names.
+    let mut deck = st.deck.lock().unwrap();
+    let rewritten = std::fs::read(&st.config_path)
+        .map_err(|e| e.to_string())
+        .and_then(|current| {
+            let mut edit = config::parse_edit(std::str::from_utf8(&current).map_err(|e| e.to_string())?)?;
+            if !config::rename_obs(&mut edit, rename) {
+                return Ok(None);
+            }
+            let toml = config::to_toml(&edit)?;
+            // Parsed before the save, so a file the deck cannot load is never written.
+            let parsed = config::parse(&toml)?;
+            let saved = config::save_with_backup(&st.config_path, &toml, |disk| disk == current.as_slice())
+                .map_err(|e| e.to_string())?;
+            Ok(Some((parsed, saved)))
+        });
+    match rewritten {
+        Ok(None) => {}
+        Ok(Some((_, config::Saved::Conflict))) => {
+            logln!("[obs] tapamori.toml changed on disk; rename \"{old}\" skipped");
+        }
+        Ok(Some((parsed, saved))) => {
+            if let config::Saved::BackupAt(kept) = saved {
+                logln!(
+                    "[obs] could not replace tapamori.toml.bak; the previous file is kept as {}",
+                    kept.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+            logln!("[obs] renamed \"{old}\" to \"{new}\" in tapamori.toml");
+            replace_deck(st, &mut deck, parsed);
+            *st.last_error.lock().unwrap() = None;
+        }
+        Err(e) => logln!("[obs] could not apply rename: {e}"),
+    }
+}
+
 async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
     if !authorized(&st, &headers) {
         return err(StatusCode::UNAUTHORIZED, "Not paired");
@@ -2625,6 +2666,44 @@ mod tests {
         let persisted = std::fs::read(&state_path).unwrap();
         let persisted: crate::pairing::State = serde_json::from_slice(&persisted).unwrap();
         assert_eq!(persisted.tokens, [token, new_token]);
+    }
+
+    const RENAME_TOML: &str = "[obs]\n[[button]]\nlabel='Scene'\naction='obs_scene'\ntarget='Game'\n";
+
+    fn scene_rename() -> obs::ObsRename {
+        obs::ObsRename::Scene { old: "Game".into(), new: "Play".into() }
+    }
+
+    #[tokio::test]
+    async fn obs_rename_rewrites_the_toml_and_reloads() {
+        let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
+        apply_obs_rename(&f.state, &scene_rename());
+        let saved = config::parse(&std::fs::read_to_string(&f.cfg).unwrap()).unwrap();
+        let play = Action::ObsScene { scene: "Play".into() };
+        assert_eq!(saved.pages[0].buttons[0].action, play);
+        assert_eq!(f.state.deck.lock().unwrap().pages[0].buttons[0].action, play);
+        assert_eq!(std::fs::read_to_string(f.cfg.with_extension("toml.bak")).unwrap(), RENAME_TOML);
+    }
+
+    #[tokio::test]
+    async fn obs_rename_without_a_match_writes_nothing() {
+        let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
+        let mtime = || std::fs::metadata(&f.cfg).unwrap().modified().unwrap();
+        let before = mtime();
+        apply_obs_rename(&f.state, &obs::ObsRename::Scene { old: "Other".into(), new: "Play".into() });
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), RENAME_TOML);
+        assert_eq!(mtime(), before);
+        assert!(!f.cfg.with_extension("toml.bak").exists());
+    }
+
+    #[tokio::test]
+    async fn obs_rename_skips_a_broken_toml() {
+        let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
+        std::fs::write(&f.cfg, "columns = \n").unwrap();
+        apply_obs_rename(&f.state, &scene_rename());
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), "columns = \n");
+        let game = Action::ObsScene { scene: "Game".into() };
+        assert_eq!(f.state.deck.lock().unwrap().pages[0].buttons[0].action, game);
     }
 
     #[tokio::test]
