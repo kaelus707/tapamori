@@ -17,7 +17,6 @@ macro_rules! tiles {
         }
 
         /// The tray icon: 16 to 48 px entries.
-        #[allow(dead_code)] // the tray picks it up in the next task
         pub fn tray_ico(icon: AppIcon) -> &'static [u8] {
             match icon.as_str() {
                 $($name => include_bytes!(concat!("../assets/icons/", $name, ".ico")),)*

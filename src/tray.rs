@@ -6,6 +6,7 @@ use std::{
     ptr::null_mut,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
 };
+use crate::{app_icons::tray_ico, config::AppIcon};
 use windows::{
     core::{w, Error, PCWSTR},
     Win32::{
@@ -20,10 +21,11 @@ use windows::{
         UI::{
             Shell::{
                 ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
-                NIM_DELETE, NOTIFYICONDATAW,
+                NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
             },
             WindowsAndMessaging::{
-                AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW,
+                AppendMenuW, ChangeWindowMessageFilterEx, CreateIconFromResourceEx, CreatePopupMenu,
+                CreateWindowExW, LookupIconIdFromDirectoryEx, LR_DEFAULTCOLOR,
                 DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
                 GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer,
                 LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
@@ -43,6 +45,7 @@ const WINDOW_CLASS: PCWSTR = w!("TapamoriTrayWindow");
 const TITLE: PCWSTR = w!("Tapamori");
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_EVENT: u32 = WM_APP + 2;
+const WM_SET_ICON: u32 = WM_APP + 3;
 const ICON_RETRY_TIMER: usize = 1;
 const ICON_RETRY_INTERVAL_MS: u32 = 2_000;
 
@@ -57,6 +60,15 @@ pub fn request_quit() {
     let hwnd = WINDOW.load(Ordering::SeqCst);
     if !hwnd.is_null() {
         let _ = unsafe { PostMessageW(Some(HWND(hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Swaps the tray icon from any thread; a no-op before the tray window exists (`run` takes the start icon).
+pub fn set_icon(icon: AppIcon) {
+    let hwnd = WINDOW.load(Ordering::SeqCst);
+    let index = AppIcon::ALL.iter().position(|&i| i == icon).unwrap_or(0);
+    if !hwnd.is_null() {
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd)), WM_SET_ICON, WPARAM(index), LPARAM(0)) };
     }
 }
 
@@ -103,6 +115,7 @@ impl Command {
 
 pub fn run(
     tooltip: &str,
+    start_icon: AppIcon,
     autostart_checked: &dyn Fn() -> bool,
     on_command: &mut dyn FnMut(Command),
 ) -> Result<(), String> {
@@ -113,7 +126,13 @@ pub fn run(
     if taskbar_created == 0 {
         return Err(last_error("register TaskbarCreated"));
     }
-    let icon_handle = SmallIcon::load(instance)?;
+    let small_icon = match SmallIcon::from_ico(tray_ico(start_icon)) {
+        Ok(icon) => icon,
+        Err(error) => {
+            logln!("[tray] {error}");
+            SmallIcon::load(instance)?
+        }
+    };
 
     let class = WNDCLASSW {
         lpfnWndProc: Some(window_proc),
@@ -158,7 +177,6 @@ pub fn run(
         uID: 1,
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_TRAY_CALLBACK,
-        hIcon: icon_handle.handle,
         ..Default::default()
     };
     let mut offset = 0;
@@ -175,6 +193,7 @@ pub fn run(
         instance,
         taskbar_created,
         icon,
+        small_icon: RefCell::new(small_icon),
         icon_state: Cell::new(IconState::Pending),
         autostart_checked,
         on_command: RefCell::new(on_command),
@@ -225,6 +244,28 @@ impl SmallIcon {
             })
         }
     }
+
+    /// The small-icon-sized entry of a file-format ICO (our embedded tray ICOs).
+    fn from_ico(bytes: &[u8]) -> Result<Self, String> {
+        unsafe {
+            let width = GetSystemMetrics(SM_CXSMICON);
+            let height = GetSystemMetrics(SM_CYSMICON);
+            let offset =
+                LookupIconIdFromDirectoryEx(bytes.as_ptr(), true, width, height, LR_DEFAULTCOLOR);
+            let count = bytes.get(4..6).map_or(0, |n| u16::from_le_bytes([n[0], n[1]]) as usize);
+            let le32 = |at: usize| bytes.get(at..at + 4).map(|n| u32::from_le_bytes(n.try_into().unwrap()) as usize);
+            let image = (0..count)
+                .find_map(|i| {
+                    let entry = 6 + i * 16;
+                    let (len, start) = (le32(entry + 8)?, le32(entry + 12)?);
+                    (offset > 0 && start == offset as usize).then(|| bytes.get(start..start + len)).flatten()
+                })
+                .ok_or_else(|| format!("no {width}x{height} entry in the tray icon (offset {offset})"))?;
+            let handle = CreateIconFromResourceEx(image, true, 0x0003_0000, width, height, LR_DEFAULTCOLOR)
+                .map_err(|error| format!("could not make the tray icon: {error}"))?;
+            Ok(Self { handle, owned: true })
+        }
+    }
 }
 
 impl Drop for SmallIcon {
@@ -256,7 +297,10 @@ impl IconState {
 struct TrayState<'a> {
     instance: HINSTANCE,
     taskbar_created: u32,
+    /// Template without `hIcon`; `data()` adds the current handle for each call.
     icon: NOTIFYICONDATAW,
+    /// Never borrowed across a Win32 call: Shell_NotifyIconW can re-enter the window proc.
+    small_icon: RefCell<SmallIcon>,
     icon_state: Cell<IconState>,
     autostart_checked: &'a dyn Fn() -> bool,
     on_command: RefCell<&'a mut dyn FnMut(Command)>,
@@ -315,7 +359,7 @@ impl TrayState<'_> {
         // Shell_NotifyIconW can dispatch a nested TaskbarCreated during the attempt.
         self.icon_state.set(IconState::Adding);
         let hwnd = Some(self.icon.hWnd);
-        if unsafe { Shell_NotifyIconW(NIM_ADD, &self.icon) }.as_bool() {
+        if unsafe { Shell_NotifyIconW(NIM_ADD, &self.data()) }.as_bool() {
             self.icon_state.set(IconState::Added);
             let _ = unsafe { KillTimer(hwnd, ICON_RETRY_TIMER) };
         } else {
@@ -323,6 +367,27 @@ impl TrayState<'_> {
             unsafe { SetTimer(hwnd, ICON_RETRY_TIMER, ICON_RETRY_INTERVAL_MS, None) };
         }
     }
+
+    fn data(&self) -> NOTIFYICONDATAW {
+        NOTIFYICONDATAW {
+            hIcon: self.small_icon.borrow().handle,
+            ..self.icon
+        }
+    }
+
+    /// On error the old icon stays.
+    fn swap_icon(&self, icon: AppIcon) {
+        let new = match SmallIcon::from_ico(tray_ico(icon)) {
+            Ok(new) => new,
+            Err(error) => return logln!("[tray] {error}"),
+        };
+        // The old handle stays alive until the shell has the new one.
+        let _old = self.small_icon.replace(new);
+        if self.icon_state.get() == IconState::Added
+            && !unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data()) }.as_bool()
+        {
+            logln!("[tray] could not change the tray icon");
+        }    }
 
     fn remove_icon(&self) {
         let previous = self.icon_state.replace(IconState::Stopped);
@@ -357,6 +422,12 @@ unsafe extern "system" fn window_proc(
         let taskbar_created = message == state.taskbar_created;
         if taskbar_created || (message == WM_TIMER && wparam.0 == ICON_RETRY_TIMER) {
             state.try_add_icon(taskbar_created);
+            return LRESULT(0);
+        }
+        if message == WM_SET_ICON {
+            if let Some(&icon) = AppIcon::ALL.get(wparam.0) {
+                state.swap_icon(icon);
+            }
             return LRESULT(0);
         }
 
@@ -561,6 +632,14 @@ mod tests {
         assert_eq!(MENU.len(), 9);
         let label = MENU[position(Command::CheckUpdates)].1;
         assert_eq!(unsafe { label.to_string() }.unwrap(), "Check for updates…");
+    }
+
+    #[test]
+    fn every_tray_ico_makes_an_icon() {
+        for icon in AppIcon::ALL {
+            let small = SmallIcon::from_ico(tray_ico(icon)).unwrap();
+            assert!(!small.handle.is_invalid(), "{}", icon.as_str());
+        }
     }
 
     #[test]

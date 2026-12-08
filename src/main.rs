@@ -290,7 +290,14 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         Some(url) => format!("Tapamori – {url}"),
         None => "Tapamori".to_owned(),
     };
-    let result = tray::run(&tooltip, &|| state.system.autostart(), &mut |command| {
+    let mut icon_rx = state.icon.subscribe();
+    let start_icon = *icon_rx.borrow_and_update();
+    runtime.spawn(async move {
+        while icon_rx.changed().await.is_ok() {
+            tray::set_icon(*icon_rx.borrow());
+        }
+    });
+    let result = tray::run(&tooltip, start_icon, &|| state.system.autostart(), &mut |command| {
         match command {
             Command::OpenApp => open_editor(None),
             Command::ShowConnect => open_editor(Some("connect")),
