@@ -341,7 +341,7 @@ fn reload_config(st: &Shared, deck: &mut Deck) -> Option<String> {
 }
 
 /// Rewrites tapamori.toml so keys follow a name OBS changed, then publishes the deck as `reload_config` does.
-pub fn apply_obs_rename(st: &AppState, rename: &obs::ObsRename) {
+pub fn apply_obs_rename(st: &AppState, url: &str, rename: &obs::ObsRename) {
     let (old, new) = match rename {
         obs::ObsRename::Scene { old, new } | obs::ObsRename::Input { old, new } | obs::ObsRename::Filter { old, new, .. } => (old, new),
     };
@@ -350,7 +350,12 @@ pub fn apply_obs_rename(st: &AppState, rename: &obs::ObsRename) {
     let rewritten = std::fs::read(&st.config_path)
         .map_err(|e| e.to_string())
         .and_then(|current| {
-            let mut edit = config::parse_edit(std::str::from_utf8(&current).map_err(|e| e.to_string())?)?;
+            let (file, mut edit) = config::parse_models(std::str::from_utf8(&current).map_err(|e| e.to_string())?)?;
+            // Queued before a switch of OBS server: the names belong to the other OBS.
+            if file.obs.as_ref().map(|o| o.url.as_str()) != Some(url) {
+                logln!("[obs] rename from a previous OBS connection skipped");
+                return Ok(None);
+            }
             if !config::rename_obs(&mut edit, rename) {
                 return Ok(None);
             }
@@ -2670,6 +2675,16 @@ mod tests {
 
     const RENAME_TOML: &str = "[obs]\n[[button]]\nlabel='Scene'\naction='obs_scene'\ntarget='Game'\n";
 
+    const OBS_URL: &str = "ws://127.0.0.1:4455";
+
+    #[tokio::test]
+    async fn obs_rename_from_another_connection_writes_nothing() {
+        let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
+        apply_obs_rename(&f.state, "ws://other:4455", &scene_rename());
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), RENAME_TOML);
+        assert!(!f.cfg.with_extension("toml.bak").exists());
+    }
+
     fn scene_rename() -> obs::ObsRename {
         obs::ObsRename::Scene { old: "Game".into(), new: "Play".into() }
     }
@@ -2677,7 +2692,7 @@ mod tests {
     #[tokio::test]
     async fn obs_rename_rewrites_the_toml_and_reloads() {
         let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
-        apply_obs_rename(&f.state, &scene_rename());
+        apply_obs_rename(&f.state, OBS_URL, &scene_rename());
         let saved = config::parse(&std::fs::read_to_string(&f.cfg).unwrap()).unwrap();
         let play = Action::ObsScene { scene: "Play".into() };
         assert_eq!(saved.pages[0].buttons[0].action, play);
@@ -2690,7 +2705,7 @@ mod tests {
         let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
         let mtime = || std::fs::metadata(&f.cfg).unwrap().modified().unwrap();
         let before = mtime();
-        apply_obs_rename(&f.state, &obs::ObsRename::Scene { old: "Other".into(), new: "Play".into() });
+        apply_obs_rename(&f.state, OBS_URL, &obs::ObsRename::Scene { old: "Other".into(), new: "Play".into() });
         assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), RENAME_TOML);
         assert_eq!(mtime(), before);
         assert!(!f.cfg.with_extension("toml.bak").exists());
@@ -2700,7 +2715,7 @@ mod tests {
     async fn obs_rename_skips_a_broken_toml() {
         let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
         std::fs::write(&f.cfg, "columns = \n").unwrap();
-        apply_obs_rename(&f.state, &scene_rename());
+        apply_obs_rename(&f.state, OBS_URL, &scene_rename());
         assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), "columns = \n");
         let game = Action::ObsScene { scene: "Game".into() };
         assert_eq!(f.state.deck.lock().unwrap().pages[0].buttons[0].action, game);

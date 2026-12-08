@@ -262,7 +262,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
     runtime.spawn(async move {
         loop {
             match renames.recv().await {
-                Ok(rename) => server::apply_obs_rename(&rename_state, &rename),
+                Ok((url, rename)) => server::apply_obs_rename(&rename_state, &url, &rename),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => logln!("[obs] missed {n} renames"),
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
