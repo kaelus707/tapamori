@@ -11,6 +11,8 @@ test('slideKey keeps each volume target apart', () => {
   assert.notEqual(slideKey({ id: 2, obs: 'Desktop' }, undefined), mic);
   assert.notEqual(slideKey({ id: 5, app: true }, 'spotify'), slideKey({ id: 5, app: true }, 'chrome'));
   assert.notEqual(slideKey({ id: 5, app: true }, 'spotify'), windows);
+  assert.equal(slideKey({ mixer: '00ff00ff00ff00ff' }), 'mix:00ff00ff00ff00ff');
+  assert.equal(slideKey({ id: 6, mixer: 'windows' }), windows, "the mixer's Windows row sets the one Windows volume");
 });
 
 test('formatElapsed gives m:ss, and h:mm:ss from one hour', () => {

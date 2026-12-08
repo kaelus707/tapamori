@@ -16,6 +16,8 @@ var SLIDE_MS = 100;  // slider: at most one value per this while dragging
 var STEP = 5;        // slider: arrow key and quieter / louder button step
 var HOLD_DELAY_MS = 400; // quieter / louder held: the first repeat after this, then every REPEAT_MS
 var SL_BUTTONS_W = 240; // narrowest volume key that keeps its quieter / louder buttons and a usable line
+var MX_W = 320;         // mixer: its rows are laid out at least this wide and scaled down onto a narrower card
+var MX_BUTTONS_W = 420; // mixer: narrowest row width (at scale 1) that keeps the quieter / louder buttons
 var PL_TITLE_W = 176;   // Compact on one row: the title's least width beside the controls (with its margin); five controls' widths are in plShape (app.css .pl-btn)
 var OPTIMISTIC_MS = 1000; // slider: a set value nobody confirmed gives way to the live one after this
 var DRAG_PX = 8;     // slider: movement that makes a touch a drag (horizontal) or a scroll (vertical)
@@ -239,11 +241,36 @@ function setLive(s) {
     page: typeof s.page === 'string' ? s.page : null,
     obs: liveObs(s.obs),
     media: liveMedia(s.media),
-    stats: liveStats(s.stats)
+    stats: liveStats(s.stats),
+    mixer: liveMixer(s.mixer)
   };
   // Fresh live news: a slider that is no longer being set may show it again.
-  Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
+  releaseSliders();
   repaint();
+}
+
+// Every slider on screen, the mixer's rows too.
+function releaseSliders() {
+  Array.prototype.forEach.call(grid.children, function (el) {
+    if (el.sl) el.sl.release = true;
+    if (el.mx) Object.keys(el.mx.rows).forEach(function (id) { el.mx.rows[id].sl.release = true; });
+  });
+}
+
+// The mixer's app rows, or null (not read, not supported, or malformed: one bad row voids the list).
+function liveMixer(a) {
+  var hex = /^[0-9a-f]{16}$/;
+  return Array.isArray(a) && a.length <= 32 && a.every(function (r) {
+    return r !== null && typeof r === 'object' && typeof r.id === 'string' && hex.test(r.id) &&
+      typeof r.name === 'string' && Array.from(r.name).length <= 64 && // the PC caps at 64 characters, not UTF-16 units
+      Number.isInteger(r.volume) && r.volume >= 0 && r.volume <= 100 && typeof r.muted === 'boolean' &&
+      (r.icon === null || (typeof r.icon === 'string' && hex.test(r.icon))) && typeof r.system === 'boolean';
+  }) ? a : null;
+}
+
+function mixApp(id) {
+  var a = liveState && liveState.mixer;
+  return (a && a.find(function (r) { return r.id === id; })) || null;
 }
 
 // The session's state, or null without a title or artist. Strings or null; a malformed value counts as not supported.
@@ -401,6 +428,8 @@ function paintKey(el) {
     el.classList.toggle('is-offline', !!liveState && !liveState.obs);
   } else if (k === 'player') {
     paintPlayer(el);
+  } else if (k === 'mixer') {
+    paintMixer(el);
   }
 }
 
@@ -622,7 +651,7 @@ function showPage(i, manual) {
   placed = p.buttons.map(function (b) { return { row: b.row, col: b.col, w: b.w, h: b.h }; });
   grid.textContent = '';
   p.buttons.forEach(function (b) {
-    var el = b.kind === 'volume' || b.kind === 'obs_volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : b.kind === 'player' ? makePlayer(b) : makeKey(b);
+    var el = b.kind === 'volume' || b.kind === 'obs_volume' ? makeSlider(b) : b.kind === 'stat' ? makeTile(b) : b.kind === 'player' ? makePlayer(b) : b.kind === 'mixer' ? makeMixer(b) : makeKey(b);
     grid.appendChild(el);
     paintKey(el); // live state applies on every page
   });
@@ -1147,16 +1176,146 @@ function loadCover(r) {
 function dropCover() {
   [coverImg.src, coverImg.old].forEach(function (u) { if (u) URL.revokeObjectURL(u); });
   coverImg = { rev: null, src: null, old: null, failed: 0 };
+  appIcons.forEach(function (e) { if (e.src) URL.revokeObjectURL(e.src); });
+  appIcons.clear();
+}
+
+// Mixer app icons by rev: fetched once each, like the cover. A failed one (the PC may briefly drop a rev) is tried
+// again on a paint 5 s later. shortcut: kept for the session, a few KB per app ever seen; prune if that grows.
+var appIcons = new Map(); // rev -> { src: blob URL | null, failed: ms }
+function appIconSrc(r) {
+  var e = appIcons.get(r);
+  if (!e || (e.failed && Date.now() - e.failed > 5000)) e = loadAppIcon(r);
+  return e.src;
+}
+
+function loadAppIcon(r) {
+  var e = { src: null, failed: 0 }, sid = session;
+  appIcons.set(r, e);
+  var ctl = new AbortController(), timer = setTimeout(function () { ctl.abort(); }, FETCH_MS);
+  var done = function (blob) {
+    clearTimeout(timer);
+    if (appIcons.get(r) !== e || sid !== session) return;
+    if (blob) { e.src = URL.createObjectURL(blob); repaint(); } else e.failed = Date.now();
+  };
+  fetch('/api/app-icon/' + r, { headers: { Authorization: 'Bearer ' + token }, signal: ctl.signal })
+    .then(function (res) { return res.status === 200 ? res.blob() : null; })
+    .then(done, function () { done(null); });
+  return e;
+}
+
+// The volume mixer: a player card (face, scaling, theme) with the Windows row fixed on top and a scrolling list of
+// one row per app with an audio session (live `mixer`). Every row's line is a player volume bar (sl.mixer = its target).
+function makeMixer(b) {
+  var el = document.createElement('div');
+  el.className = 'key player mixer';
+  el.setAttribute('role', 'group');
+  el.setAttribute('aria-label', b.label);
+  var inner = span(faceOf(el, b), 'pl-in'); // laid out at --pl-w x --pl-h and scaled by --pl-s (layout)
+  el.mx = { id: b.id, rows: Object.create(null) };
+  el.mx.win = mxRow(el, 'windows', false);
+  el.mx.win.el.classList.add('mx-win');
+  inner.appendChild(el.mx.win.el);
+  el.mx.none = span(inner, 'mx-none', 'No app is playing sound');
+  el.mx.list = span(inner, 'mx-list');
+  return el;
+}
+
+// One row: the icon is the mute button, then the name, then quieter, the bar, louder.
+function mxRow(el, target, system) {
+  var r = { el: document.createElement('span'), name: null };
+  r.el.className = 'mx-row';
+  r.el.setAttribute('role', 'group');
+  var m = r.mute = document.createElement('button');
+  m.type = 'button';
+  m.className = 'pl-btn mx-mute';
+  var ic = span(m, 'mx-ic');
+  if (target === 'windows' || system) ic.appendChild(sym(target === 'windows' ? 'sound-high' : 'bell', 'pl-ic'));
+  else {
+    r.letter = span(ic, 'mx-letter');
+    r.img = document.createElement('img');
+    r.img.className = 'mx-img';
+    r.img.alt = '';
+    r.img.hidden = true;
+    r.img.onerror = function () { r.bad = this.getAttribute('src'); this.hidden = true; r.letter.hidden = false; };
+    ic.appendChild(r.img);
+  }
+  m.addEventListener('click', function () { mxMute(el, r, target); });
+  r.el.appendChild(m);
+  r.label = span(r.el, 'mx-name');
+  r.label.setAttribute('aria-hidden', 'true'); // the row's group name says it
+  var vol = span(r.el, 'pl-vol mx-vol'), vb = plBar(vol, 'Volume');
+  vb.classList.add('sl-pill');
+  vb.setAttribute('aria-valuemin', '0');
+  vb.setAttribute('aria-valuemax', '100');
+  r.sl = { el: vb, id: el.mx.id, value: null, release: false, fill: vb.fill, track: vb, cmd: 'volume', mixer: target };
+  r.sl.pct = span(vb, 'sl-pct');
+  r.sl.pct.setAttribute('aria-hidden', 'true');
+  volButtons(vol, vb, r.sl);
+  sliderInput(vb, r.sl);
+  return r;
+}
+
+// An app's mute shows the state the PC answers at once; Windows' comes with the live `muted`.
+function mxMute(el, r, target) {
+  press(r.mute, el.mx.id, false, { id: el.mx.id, cmd: 'mute', target: target }).then(function (ok) {
+    var a = target === 'windows' ? null : mixApp(target), m = r.mute.reply && r.mute.reply.muted;
+    if (ok === true && a && typeof m === 'boolean') { a.muted = m; repaint(); }
+  });
+}
+
+// Rows are matched by id: new ones go in at their place, gone ones go (ending a gesture on them), the rest update in place.
+function paintMixer(el) {
+  var mx = el.mx, apps = (liveState && liveState.mixer) || [], seen = Object.create(null), next = mx.list.firstChild;
+  paintMxRow(mx.win, 'Windows', liveState ? liveState.muted : null, null);
+  apps.forEach(function (a) {
+    var r = mx.rows[a.id] || (mx.rows[a.id] = mxRow(el, a.id, a.system));
+    seen[a.id] = true;
+    if (r.el === next) next = next.nextSibling; else mx.list.insertBefore(r.el, next);
+    paintMxRow(r, a.name, a.muted, a.icon);
+  });
+  var gone = false;
+  Object.keys(mx.rows).forEach(function (id) {
+    if (seen[id]) return;
+    var r = mx.rows[id];
+    mx.list.removeChild(r.el);
+    delete mx.rows[id];
+    out.want = out.want.filter(function (w) { return w.g.sl !== r.sl; });
+    if (drag && drag.sl === r.sl) { drag.halt = 'stop'; gone = true; }
+  });
+  mx.none.hidden = !(liveState && liveState.mixer) || apps.length > 0; // not read yet: no claim either way
+  if (gone) endDrag(); // last: it repaints
+}
+
+function paintMxRow(r, name, muted, icon) {
+  if (r.name !== name) {
+    r.name = name;
+    r.label.textContent = name;
+    r.el.setAttribute('aria-label', name);
+    if (r.letter) r.letter.textContent = (Array.from(name)[0] || '?').toUpperCase();
+  }
+  r.el.classList.toggle('is-muted', muted === true);
+  if (muted == null) r.mute.removeAttribute('aria-pressed'); else r.mute.setAttribute('aria-pressed', String(muted));
+  r.mute.setAttribute('aria-label', (muted ? 'Unmute ' : 'Mute ') + name);
+  if (r.img) {
+    var src = icon ? appIconSrc(icon) : null;
+    if (src && r.img.getAttribute('src') !== src) r.img.src = src;
+    r.img.hidden = !src || r.bad === src;
+    r.letter.hidden = !r.img.hidden;
+  }
+  var on = shown(r.sl) != null;
+  able(r.sl.el, on); able(r.sl.down, on); able(r.sl.up, on);
+  paintVolume(r.sl);
 }
 
 // Ticks the shown position four times a second, only while a player is on screen and something plays.
 var plTimer = 0;
 function plClock() {
-  var on = !document.hidden && !deck.hidden && !!(liveState && liveState.media && liveState.media.playing) && !!grid.querySelector('.player');
+  var on = !document.hidden && !deck.hidden && !!(liveState && liveState.media && liveState.media.playing) && !!grid.querySelector('.player:not(.mixer)');
   if (on && !plTimer) {
     plTimer = setInterval(function () {
       plClock();
-      if (plTimer) Array.prototype.forEach.call(grid.querySelectorAll('.player'), function (el) { paintProgress(el, true); });
+      if (plTimer) Array.prototype.forEach.call(grid.querySelectorAll('.player:not(.mixer)'), function (el) { paintProgress(el, true); });
     }, 250);
   } else if (!on && plTimer) {
     clearInterval(plTimer);
@@ -1330,11 +1489,12 @@ function valueAt(sl, e) {
   return Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
 }
 
-// A player's bar shows the playing app's volume, every other slider the PC's.
+// A player's bar shows the playing app's volume, a mixer row its app's, every other slider the PC's.
 function shown(sl) {
   if (sl.value !== null && (!sl.app || sl.valueTarget === appTarget(sl))) return sl.value; // another app's value is not this one's
   if (!liveState) return null;
   if (sl.obs !== undefined) { var db = obsDb(sl); return db === null ? null : Math.round(ObsCore.dbToDef(db) * 100); }
+  if (sl.mixer && sl.mixer !== 'windows') { var a = mixApp(sl.mixer); return a ? a.volume : null; }
   return sl.app ? (liveState.media ? liveState.media.appVolume : null) : liveState.volume;
 }
 
@@ -1420,7 +1580,7 @@ async function pump() {
     if (!drag) {
       clearTimeout(out.expire);
       out.expire = setTimeout(function () {
-        Array.prototype.forEach.call(grid.children, function (el) { if (el.sl) el.sl.release = true; });
+        releaseSliders();
         repaint();
       }, OPTIMISTIC_MS);
     }
@@ -1437,13 +1597,15 @@ async function pump() {
   var body = { id: sl.id, value: w.v };
   if (sl.cmd) body.cmd = sl.cmd;
   if (sl.app) body.target = w.g.target;
+  if (sl.mixer) body.target = sl.mixer;
   var r = await api('POST', '/api/press', body, w.g.rev);
   out.cur = null;
   if (!stale(r) && (r.net || r.status !== 200)) {
     sl.release = true; // the value did not (surely) take: show live again
     if (!w.g.halt) w.g.halt = 'stop'; // a held quieter / louder button stops too (a drag's halt may still change below)
     if (r.status === 412) {
-      // The player shows another app now: this gesture quietly stops, the bar shows the new app's volume.
+      // The player shows another app now, or a mixer row's app closed (its row goes with the next live update):
+      // this gesture quietly stops.
       out.want = out.want.filter(function (x) { return x.g !== w.g; });
       if (drag === w.g) drag.halt = 'stop';
     } else if (r.net || r.status === 409) {
@@ -1511,6 +1673,8 @@ async function send(btn, id, tap) {
   inflight--;
   endRunning(btn, tap.key);
   if (stale(r)) return null;
+  btn.reply = r.data; // what the PC answered, for a caller that shows it (a mixer mute)
+  if (r.status === 412 && tap.body.cmd === 'mute') return null; // a mixer app closed: its row goes with the next live update
   // No retry: the PC may have run it already. A stopped PC is caught by the heartbeat.
   // The action may still be running, so later taps must not overtake it: drop the queue.
   if (r.timeout) { pressGen++; stopHold(); flash(btn, false); toast('No answer from the PC – the action may still have run'); return false; }
@@ -1584,7 +1748,15 @@ function layout() {
     el.style.gridColumn = c.col + ' / span ' + c.w;
     // A bigger key scales its icon and tile value with its own size; sliders and players keep the grid's.
     if (el.classList.contains('slider')) el.classList.toggle('sl-tight', spanW(c) < SL_BUTTONS_W); // too narrow for quieter / louder: the bar alone
-    if (el.classList.contains('slider') || el.pl || c.w * c.h === 1) el.style.removeProperty('--icon');
+    if (el.mx) {
+      // The rows are laid out at least MX_W wide and the whole card scales down onto a narrower one.
+      var w = Math.max(spanW(c), MX_W), s = Math.max(0.1, Math.min(1, spanW(c) / MX_W));
+      el.style.setProperty('--pl-w', w + 'px');
+      el.style.setProperty('--pl-h', spanH(c) / s + 'px');
+      el.style.setProperty('--pl-s', String(s));
+      el.classList.toggle('pl-narrow', w < MX_BUTTONS_W); // quieter / louder step aside, as on a narrow player
+    }
+    if (el.classList.contains('slider') || el.pl || el.mx || c.w * c.h === 1) el.style.removeProperty('--icon');
     else el.style.setProperty('--icon', icon(spanW(c), spanH(c)) + 'px');
   });
   grid.style.setProperty('--cols', free && cols === columns ? columns : used);
