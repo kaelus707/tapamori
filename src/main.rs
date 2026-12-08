@@ -151,6 +151,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         result => result,
     };
 
+    let source_text = source.as_ref().ok().cloned();
     let (deck, last_error) = match source
         .map_err(|error| format!("could not read {}: {error}", config_path.display()))
         .and_then(|source| parse(&source))
@@ -158,7 +159,9 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         Ok(deck) => (deck, None),
         Err(error) => {
             logln!("[config] {error}");
-            (Deck::empty(), Some(error))
+            let mut deck = Deck::empty();
+            deck.https = source_text.as_deref().is_some_and(config::sniff_https);
+            (deck, Some(error))
         }
     };
 

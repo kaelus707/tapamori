@@ -888,6 +888,21 @@ fn error_section(src: &str, at: usize) -> Option<&'static str> {
         .map(|(name, _)| name)
 }
 
+/// Best-effort read of the top-level `https` key from a toml that does not parse, so a typo cannot silently drop TLS.
+pub fn sniff_https(source: &str) -> bool {
+    for line in source.lines().map(str::trim_start) {
+        if line.starts_with('[') {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("https") {
+            if let Some(value) = rest.trim_start().strip_prefix('=') {
+                return !value.trim().starts_with("false");
+            }
+        }
+    }
+    false
+}
+
 pub fn parse(src: &str) -> Result<Deck, String> {
     parse_models(src).map(|(deck, _)| deck)
 }
@@ -1667,6 +1682,31 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sniff_https_reads_top_level_only_and_fails_closed() {
+        assert!(sniff_https("port = 7878
+https = true
+columns = 
+"));
+        assert!(sniff_https("https=true # on
+"));
+        assert!(sniff_https("  https = \"yes\"
+"));
+        assert!(sniff_https("https = tru
+"));
+        assert!(!sniff_https("https = false
+"));
+        assert!(!sniff_https("# https = true
+port = 1
+"));
+        assert!(!sniff_https("[obs]
+https = true
+"));
+        assert!(!sniff_https("httpsx = true
+"));
+        assert!(!sniff_https(""));
+    }
 
     #[test]
     fn overlap_is_line_error() {
