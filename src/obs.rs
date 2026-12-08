@@ -505,6 +505,16 @@ fn timer_from(active: bool, status: &Value) -> Option<(u64, Instant)> {
     status["outputDuration"].as_u64().filter(|_| active).map(|ms| (ms, Instant::now()))
 }
 
+/// A pause or resume before the recording is known: the elapsed time is only in GetRecordStatus.
+fn record_requery(recording_before: bool, d: &Value) -> bool {
+    !recording_before
+        && d["eventType"] == "RecordStateChanged"
+        && matches!(
+            d["eventData"]["outputState"].as_str(),
+            Some("OBS_WEBSOCKET_OUTPUT_PAUSED" | "OBS_WEBSOCKET_OUTPUT_RESUMED")
+        )
+}
+
 fn replace_if_changed<T: PartialEq>(current: &mut T, new: T) -> bool {
     if *current == new {
         return false;
@@ -1258,9 +1268,13 @@ async fn serve(
                                     }
                                     _ => {}
                                 }
+                                let recording_before = state.borrow().as_ref().is_some_and(|s| s.recording);
                                 state.send_if_modified(|current| {
                                     current.as_mut().is_some_and(|current| apply_event(current, d))
                                 });
+                                if record_requery(recording_before, d) {
+                                    send_query(socket, &mut requests, deadline, Query::Record).await?;
+                                }
                             }
                             _ => {}
                         }
@@ -1471,6 +1485,14 @@ pub mod fake {
             state.studio = Some(studio);
             state.recording = paused;
             state.record_paused = Some(paused);
+        }
+
+        /// Sets what GetRecordStatus reports: recording, paused and the elapsed time.
+        pub fn set_record(&self, active: bool, paused: bool, ms: u64) {
+            let state = &mut self.shared.lock().unwrap().state;
+            state.recording = active;
+            state.record_paused = Some(paused);
+            state.record_ms = Some((ms, Instant::now()));
         }
 
         pub fn fail_next(&self, request_type: &str, code: i64, comment: &str) {
@@ -1714,7 +1736,7 @@ pub mod fake {
         match kind {
             "GetCurrentProgramScene" => Ok((json!({"currentProgramSceneName": state.scene}), None)),
             "GetRecordStatus" => Ok((
-                json!({"outputActive": state.recording, "outputPaused": state.record_paused.unwrap_or(false)}),
+                json!({"outputActive": state.recording, "outputPaused": state.record_paused.unwrap_or(false), "outputDuration": state.record_ms.map(|(ms, _)| ms)}),
                 None,
             )),
             "GetStreamStatus" => Ok((json!({"outputActive": state.streaming}), None)),
@@ -2544,6 +2566,43 @@ mod tests {
                 .filter(|r| kinds.contains(&r["requestType"].as_str().unwrap_or_default()))
                 .map(|r| (r["requestType"].as_str().unwrap().to_owned(), r["requestData"].clone()))
                 .collect()
+        }
+
+        #[test]
+        fn record_requery_only_when_the_recording_was_unknown() {
+            let event = |state: &str| json!({"eventType": "RecordStateChanged", "eventData": {"outputState": state}});
+            let (paused, resumed, started) = (
+                event("OBS_WEBSOCKET_OUTPUT_PAUSED"),
+                event("OBS_WEBSOCKET_OUTPUT_RESUMED"),
+                event("OBS_WEBSOCKET_OUTPUT_STARTED"),
+            );
+            assert!(record_requery(false, &paused) && record_requery(false, &resumed));
+            assert!(!record_requery(true, &paused) && !record_requery(true, &resumed));
+            assert!(!record_requery(false, &started));
+        }
+
+        #[tokio::test]
+        async fn early_pause_reads_the_record_status_again() {
+            let (fake, obs) = connected().await;
+            fake.set_record(true, true, 600_000);
+            fake.event("RecordStateChanged", json!({"outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_PAUSED"}));
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| s.record_ms.is_some_and(|(ms, _)| ms >= 600_000) && s.record_paused == Some(true))
+            })
+            .await;
+            assert_eq!(requests_of(&fake, &["GetRecordStatus"]).len(), 2);
+        }
+
+        #[tokio::test]
+        async fn pause_while_recording_known_sends_no_query() {
+            let fake = fake::start("127.0.0.1:0", None).await;
+            fake.set_record(true, false, 1_000);
+            let obs = spawn_with(Timing::FAST);
+            obs.configure(Some(settings(&fake, None, &["Mic"])));
+            wait_state(&obs, |s| s.is_some_and(|s| s.recording && s.inputs_muted.contains_key("Mic"))).await;
+            fake.event("RecordStateChanged", json!({"outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_PAUSED"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.record_paused == Some(true))).await;
+            assert_eq!(requests_of(&fake, &["GetRecordStatus"]).len(), 1);
         }
 
         #[tokio::test]
