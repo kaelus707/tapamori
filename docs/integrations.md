@@ -49,7 +49,16 @@ Without an `[obs]` section the OBS integration does not run.
 | `obs_transition` | In studio mode, move the preview to program. Fails outside studio mode. | |
 | `obs_screenshot` | Save a PNG of the program scene in OBS's recording folder, named `Tapamori yyyy-mm-dd hh-mm-ss.png`. | |
 
+This example is a complete file. In your own `tapamori.toml`, keep the `[obs]` section that **Set up OBS** wrote (with its password). Copy the `[[page.button]]` entries under one of your pages, or add the whole `[[page]]` with a name no other page has. On a deck without pages, write them as `[[button]]` instead (see [Pages and profiles](configuration.md#pages-and-profiles)).
+
 ```toml
+[obs]
+url = "ws://127.0.0.1:4455"
+password = "..."
+
+[[page]]
+name = "Stream"
+
 [[page.button]]
 label = "Scene Game"
 action = "obs_scene"

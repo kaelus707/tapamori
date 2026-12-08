@@ -36,7 +36,13 @@ The last column says whether the action takes `repeat` (repeat while held).
 
 ## Text, links and macros
 
+The OBS steps in this macro need an `[obs]` section; see [OBS and Discord](integrations.md#setting-up-obs). This example is a complete file: if your `tapamori.toml` already has `[obs]`, keep yours (with its password) and copy only the buttons.
+
 ```toml
+[obs]
+url = "ws://127.0.0.1:4455"
+password = "..."
+
 [[button]]
 label = "Mail"
 symbol = "mail"
@@ -69,7 +75,7 @@ action = "text"
 text = "We are live!\n"
 ```
 
-On a deck with pages, write `[[page.button.steps]]` instead.
+On a deck with pages, put the buttons under a `[[page]]` and write `[[page.button]]` and `[[page.button.steps]]` instead; a file cannot mix top-level `[[button]]` with `[[page]]` (see [Pages and profiles](configuration.md#pages-and-profiles)).
 
 **`text`**
 - 1 to 500 characters. Only tab and line break are allowed as control characters. A line break is typed as Enter, a tab as Tab.
@@ -118,6 +124,9 @@ In the app, click **Record** next to Keys and press the shortcut to fill it in; 
 `stat` is a display tile that shows `cpu`, `ram` or `clock`. Tapping it does nothing. The clock shows the PC's time in the iPad's time format.
 
 ```toml
+[[page]]
+name = "Status"
+
 [[page.button]]
 label = "Music"
 action = "now_playing"
@@ -142,6 +151,9 @@ There are two layouts:
 The player spans the full width of the page unless its `size` says otherwise (any size; see [Layout](configuration.md#layout)). When the card is too small for the player at full size, the whole player scales down to fit it. A Cover puts the cover above the title when the card is tall, else beside it. Drag the progress bar to seek. Repeat cycles off, list, track. Controls the app does not allow are dimmed. With nothing playing, the player shows "Nothing playing", and play, back and forward send the media keys, so play starts the last player.
 
 ```toml
+[[page]]
+name = "Music"
+
 [[page.button]]
 label = "Music"
 action = "player"
