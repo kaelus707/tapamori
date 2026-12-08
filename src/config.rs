@@ -308,6 +308,35 @@ impl Theme {
     }
 }
 
+/// The app icon (tray, window, favicon, home-screen icon).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppIcon {
+    Leaf,
+    Flower,
+    #[default]
+    Gate,
+    Tap,
+    Seal,
+}
+
+impl AppIcon {
+    pub const ALL: [AppIcon; 5] = [Self::Leaf, Self::Flower, Self::Gate, Self::Tap, Self::Seal];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Leaf => "leaf",
+            Self::Flower => "flower",
+            Self::Gate => "gate",
+            Self::Tap => "tap",
+            Self::Seal => "seal",
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<AppIcon> {
+        Self::ALL.into_iter().find(|i| i.as_str() == s)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     #[default]
@@ -332,6 +361,7 @@ pub struct Deck {
     /// TLS on the same port too; plain HTTP from the LAN then only reaches the setup page.
     pub https: bool,
     pub theme: Theme,
+    pub icon: AppIcon,
     pub mode: Mode,
     pub pages: Vec<Page>,
     pub obs: Option<ObsConfig>,
@@ -344,6 +374,7 @@ impl Deck {
             port: 7878,
             https: false,
             theme: Theme::default(),
+            icon: AppIcon::default(),
             mode: Mode::default(),
             pages: vec![Page {
                 name: "Main".into(),
@@ -486,6 +517,8 @@ pub struct EditConfig {
     pub https: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     pub pages: Vec<EditPage>,
@@ -679,6 +712,7 @@ struct RawDeck {
     https: Option<bool>,
     columns: Option<Spanned<u32>>,
     theme: Option<Spanned<String>>,
+    icon: Option<Spanned<String>>,
     mode: Option<Spanned<String>>,
     #[serde(default)]
     button: Vec<Spanned<RawButton>>,
@@ -899,6 +933,11 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
             }
         };
     }
+    if let Some(icon) = &raw.icon {
+        deck.icon = AppIcon::from_str_opt(icon.get_ref()).ok_or_else(|| {
+            err(icon.span(), "`icon` must be one of leaf, flower, gate, tap, seal".into())
+        })?;
+    }
     if let Some(mode) = &raw.mode {
         deck.mode = match mode.get_ref().as_str() {
             "system" => Mode::System,
@@ -951,6 +990,7 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
         columns,
         https: deck.https,
         theme: Some(deck.theme.as_str().to_owned()).filter(|t| *t != Theme::Default.as_str()),
+        icon: Some(deck.icon.as_str().to_owned()).filter(|i| *i != AppIcon::Gate.as_str()),
         mode: raw.mode.map(Spanned::into_inner),
         pages: Vec::new(),
         obs: edit_obs,
@@ -1495,6 +1535,8 @@ struct TomlOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     theme: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<&'a str>,
     obs: Option<TomlObs<'a>>,
     discord: Option<TomlDiscord<'a>>,
@@ -1531,6 +1573,7 @@ pub fn to_toml(c: &EditConfig) -> Result<String, String> {
         columns: c.columns,
         https: c.https,
         theme: c.theme.as_deref().filter(|theme| *theme != Theme::Default.as_str()),
+        icon: c.icon.as_deref().filter(|icon| *icon != AppIcon::Gate.as_str()),
         mode: c.mode.as_deref().filter(|mode| *mode != Mode::System.as_str()),
         obs: c.obs.as_ref().map(|o| TomlObs {
             url: o.url.as_deref(),
@@ -1755,6 +1798,27 @@ mod tests {
         assert!(!to_toml(&c).unwrap().contains("theme"));
         c.theme = Some("default".into()); assert!(!to_toml(&c).unwrap().contains("theme"));
         c.theme = Some("matte".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("theme = \"matte\"")); assert_eq!(parse(&t).unwrap().theme, Theme::Matte);
+    }
+    const ICON_BTN: &str = "[[button]]\nlabel='x'\naction='lock'\n";
+    #[test] fn icon_defaults_to_gate() { assert_eq!(parse(ICON_BTN).unwrap().icon, AppIcon::Gate); }
+    #[test] fn icon_parses_all() {
+        for (s, want) in [("leaf", AppIcon::Leaf), ("flower", AppIcon::Flower), ("gate", AppIcon::Gate), ("tap", AppIcon::Tap), ("seal", AppIcon::Seal)] {
+            let i = parse(&format!("icon = '{s}'\n{ICON_BTN}")).unwrap().icon;
+            assert_eq!(i, want); assert_eq!(i.as_str(), s); assert_eq!(AppIcon::from_str_opt(s), Some(want));
+        }
+        assert_eq!(AppIcon::ALL.map(AppIcon::as_str), ["leaf", "flower", "gate", "tap", "seal"]);
+        assert_eq!(AppIcon::from_str_opt("pink"), None);
+    }
+    #[test] fn icon_unknown_has_line() { let e = parse(&format!("columns = 4\nicon = 'pink'\n{ICON_BTN}")).unwrap_err(); assert_eq!(e, "line 2: `icon` must be one of leaf, flower, gate, tap, seal"); }
+    #[test] fn to_toml_writes_icon_only_when_not_gate() {
+        let mut c = parse_edit(ICON_BTN).unwrap();
+        assert!(!to_toml(&c).unwrap().contains("icon"));
+        c.icon = Some("gate".into()); assert!(!to_toml(&c).unwrap().contains("icon"));
+        c.icon = Some("tap".into()); let t = to_toml(&c).unwrap(); assert!(t.contains("icon = \"tap\"")); assert_eq!(parse(&t).unwrap().icon, AppIcon::Tap);
+    }
+    #[test] fn edit_round_trips_icon() {
+        assert_eq!(parse_edit(&format!("icon = 'leaf'\n{ICON_BTN}")).unwrap().icon.as_deref(), Some("leaf"));
+        assert_eq!(parse_edit(&format!("icon = 'gate'\n{ICON_BTN}")).unwrap().icon, None);
     }
     #[test] fn https_flag_round_trips_and_is_not_written_when_false() {
         let mut c = parse_edit("[[button]]\nlabel='x'\naction='lock'\n").unwrap();
