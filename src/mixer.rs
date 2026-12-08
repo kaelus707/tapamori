@@ -5,16 +5,28 @@ use crate::audio::{
     with_com,
 };
 use crate::discord::discord_muted;
-use std::{ptr, sync::Arc};
-#[cfg(test)]
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    ptr,
+    sync::{Arc, Mutex},
+};
+use sha2::{Digest, Sha256};
 use windows::{
-    core::{Interface, Result as WindowsResult, HSTRING},
+    core::{Error, Interface, Result as WindowsResult, HSTRING},
     Win32::{
+        Foundation::{E_FAIL, E_OUTOFMEMORY, S_OK},
+        Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_ContainerFormatPng, IWICImagingFactory, WICBitmapEncoderNoCache,
+        },
         Media::Audio::{IAudioSessionControl2, ISimpleAudioVolume},
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
-        System::Com::CoTaskMemFree,
-        UI::Shell::SHLoadIndirectString,
+        System::Com::{
+            CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
+        },
+        UI::{
+            Shell::{SHCreateMemStream, SHDefExtractIconW, SHLoadIndirectString},
+            WindowsAndMessaging::{DestroyIcon, HICON},
+        },
     },
 };
 
@@ -122,12 +134,129 @@ pub fn pick_name(display: Option<&str>, description: Option<&str>, exe: &str) ->
         .unwrap_or_default()
 }
 
+/// A PNG over this is dropped.
+const MAX_ICON_BYTES: usize = 256 * 1024;
+
+/// The first 16 lower-hex digits of the PNG's SHA-256.
+pub fn icon_rev(png: &[u8]) -> String {
+    Sha256::digest(png)[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The exe's icon at 64 px as PNG, at most `MAX_ICON_BYTES`; `None` on any failure.
+fn icon_png(image_path: &str) -> Option<Vec<u8>> {
+    let mut icon = HICON::default();
+    let found = unsafe { SHDefExtractIconW(&HSTRING::from(image_path), 0, 0, Some(&mut icon), None, 64) };
+    if icon.is_invalid() {
+        return None;
+    }
+    // S_FALSE: the file has no icon.
+    let png = (found == S_OK).then(|| with_com(|| encode_png(icon).map_err(|e| e.to_string())).ok()).flatten();
+    let _ = unsafe { DestroyIcon(icon) };
+    png.filter(|png| png.len() <= MAX_ICON_BYTES)
+}
+
+/// The icon as PNG through WIC; COM must be initialized.
+fn encode_png(icon: HICON) -> WindowsResult<Vec<u8>> {
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let bitmap = factory.CreateBitmapFromHICON(icon)?;
+        let stream = SHCreateMemStream(None).ok_or_else(|| Error::from(E_OUTOFMEMORY))?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, ptr::null_mut())?;
+        let frame = frame.ok_or_else(|| Error::from(E_FAIL))?;
+        frame.Initialize(None)?;
+        frame.WriteSource(&bitmap, ptr::null())?;
+        frame.Commit()?;
+        encoder.Commit()?;
+        let mut stat = STATSTG::default();
+        stream.Stat(&mut stat, STATFLAG_NONAME)?;
+        let len = usize::try_from(stat.cbSize).unwrap_or(usize::MAX);
+        if len > MAX_ICON_BYTES {
+            return Err(Error::from(E_FAIL));
+        }
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut png = vec![0u8; len];
+        let mut read = 0u32;
+        stream.Read(png.as_mut_ptr().cast(), len as u32, Some(&mut read)).ok()?;
+        png.truncate(read as usize);
+        Ok(png)
+    }
+}
+
+/// What is read once per exe path: its description and icon (`None` when they could not be read).
+#[derive(Clone)]
+struct PathInfo {
+    description: Option<String>,
+    icon: Option<Arc<AppIcon>>,
+}
+
 #[derive(Default)]
-pub struct WasapiMixer;
+struct IconCache {
+    by_path: HashMap<String, PathInfo>,
+    by_rev: HashMap<String, Arc<AppIcon>>,
+}
+
+impl IconCache {
+    /// Kept for the process's lifetime, so the whole cache is dropped once it passes 64 paths.
+    fn insert(&mut self, path: &str, info: PathInfo) {
+        if self.by_path.len() >= 64 {
+            self.by_path.clear();
+            self.by_rev.clear();
+        }
+        if let Some(icon) = &info.icon {
+            self.by_rev.insert(icon.rev.clone(), icon.clone());
+        }
+        self.by_path.insert(path.to_owned(), info);
+    }
+}
+
+#[derive(Default)]
+pub struct WasapiMixer {
+    cache: Mutex<IconCache>,
+}
+
+impl WasapiMixer {
+    /// The exe's description and icon, read once per path.
+    fn path_info(&self, path: &str) -> PathInfo {
+        if let Some(info) = self.cache.lock().unwrap().by_path.get(path) {
+            return info.clone();
+        }
+        // Read without the lock: the deck's icon requests must not wait on the extraction.
+        let icon = icon_png(path).map(|bytes| Arc::new(AppIcon { rev: icon_rev(&bytes), bytes }));
+        let info = PathInfo { description: file_description(path), icon };
+        self.cache.lock().unwrap().insert(path, info.clone());
+        info
+    }
+
+    /// Every session as a row; a session whose process cannot be resolved (Tapamori's own too) is skipped.
+    fn rows(&self) -> WindowsResult<Vec<SessionRow>> {
+        let mut rows = Vec::new();
+        each_audio_session_with_system(|control, system| {
+            let Some((key, path)) = session_app(&control, system) else { return };
+            let Ok(volume) = control.cast::<ISimpleAudioVolume>() else { return };
+            let (Ok(level), Ok(muted)) = (unsafe { volume.GetMasterVolume() }, unsafe { volume.GetMute() }) else {
+                return;
+            };
+            let (name, icon) = match &path {
+                None => ("System sounds".to_owned(), None),
+                Some(path) => {
+                    let info = self.path_info(path);
+                    let exe = exe_file_name(path).unwrap_or_default();
+                    let name = pick_name(display_name(&control).as_deref(), info.description.as_deref(), &exe);
+                    (name, info.icon.map(|icon| icon.rev.clone()))
+                }
+            };
+            rows.push(SessionRow { key, name, volume: volume_percent(level), muted: muted.as_bool(), icon, system });
+        })?;
+        Ok(rows)
+    }
+}
 
 impl MixerAudio for WasapiMixer {
     fn read(&self) -> Option<Vec<MixerApp>> {
-        with_com(|| rows().map_err(|e| e.to_string())).ok().map(group)
+        with_com(|| self.rows().map_err(|e| e.to_string())).ok().map(group)
     }
 
     fn set_volume(&self, target: u64, level: u8) -> Result<(), String> {
@@ -144,9 +273,8 @@ impl MixerAudio for WasapiMixer {
         Ok(next)
     }
 
-    // shortcut: no icons until the icon task fills `icon` and this cache.
-    fn icon(&self, _rev: &str) -> Option<Arc<AppIcon>> {
-        None
+    fn icon(&self, rev: &str) -> Option<Arc<AppIcon>> {
+        self.cache.lock().unwrap().by_rev.get(rev).cloned()
     }
 }
 
@@ -180,26 +308,6 @@ fn sessions_of(target: u64) -> WindowsResult<Vec<(bool, ISimpleAudioVolume)>> {
         }
     })?;
     Ok(found)
-}
-
-/// Every session as a row; a session whose process cannot be resolved (Tapamori's own too) is skipped.
-fn rows() -> WindowsResult<Vec<SessionRow>> {
-    let mut rows = Vec::new();
-    each_audio_session_with_system(|control, system| {
-        let Some((key, path)) = session_app(&control, system) else { return };
-        let Ok(volume) = control.cast::<ISimpleAudioVolume>() else { return };
-        let (Ok(level), Ok(muted)) = (unsafe { volume.GetMasterVolume() }, unsafe { volume.GetMute() }) else { return };
-        let name = match &path {
-            None => "System sounds".to_owned(),
-            Some(path) => pick_name(
-                display_name(&control).as_deref(),
-                file_description(path).as_deref(),
-                &exe_file_name(path).unwrap_or_default(),
-            ),
-        };
-        rows.push(SessionRow { key, name, volume: volume_percent(level), muted: muted.as_bool(), icon: None, system });
-    })?;
-    Ok(rows)
 }
 
 /// The session's app key and, for an app, its exe path; `None` when the process cannot be resolved.
@@ -477,10 +585,60 @@ mod tests {
         assert_eq!(fake.icon("00").map(|i| (i.rev.clone(), i.bytes.clone())), Some(("00".into(), vec![1])));
     }
 
+    #[test]
+    fn icon_rev_is_16_hex() {
+        let rev = icon_rev(b"png");
+        assert_eq!(rev.len(), 16);
+        assert!(rev.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{rev}");
+        assert_eq!(rev, icon_rev(b"png"));
+        assert_ne!(rev, icon_rev(b"other"));
+    }
+
+    #[test]
+    fn icon_png_of_explorer() {
+        let png = icon_png(r"C:\Windows\explorer.exe").expect("explorer has an icon");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(png.len() <= MAX_ICON_BYTES);
+        let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+        assert!((1..=64).contains(&width), "{width}");
+    }
+
+    #[test]
+    fn icon_png_missing_file_is_none() {
+        assert_eq!(icon_png(r"C:\Windows\no-such-tapamori-file.exe"), None);
+    }
+
+    fn info(rev: Option<&str>) -> PathInfo {
+        let icon = rev.map(|rev| Arc::new(AppIcon { rev: rev.into(), bytes: vec![1] }));
+        PathInfo { description: Some("D".into()), icon }
+    }
+
+    #[test]
+    fn cache_keeps_failures_finds_revs_and_clears_past_64() {
+        let mut cache = IconCache::default();
+        cache.insert("C:\\none.exe", info(None));
+        assert!(cache.by_path.get("C:\\none.exe").is_some_and(|i| i.icon.is_none()), "a failure is cached");
+        cache.insert("C:\\a.exe", info(Some("aaaa")));
+        assert_eq!(cache.by_rev.get("aaaa").map(|i| i.bytes.clone()), Some(vec![1]));
+        for i in 0..62 {
+            cache.insert(&format!("C:\\{i}.exe"), info(Some(&format!("{i}"))));
+        }
+        assert_eq!(cache.by_path.len(), 64);
+        cache.insert("C:\\new.exe", info(Some("new")));
+        assert_eq!(cache.by_path.len(), 1, "cleared past 64 entries");
+        assert!(!cache.by_rev.contains_key("aaaa"));
+        assert!(cache.by_rev.contains_key("new"));
+    }
+
     /// Lists the mixer's apps without changing them (run by hand).
     #[test]
     #[ignore]
     fn real_mixer_probe() {
-        println!("{:#?}", WasapiMixer::default().read());
+        let mixer = WasapiMixer::default();
+        let apps = mixer.read();
+        println!("{apps:#?}");
+        for rev in apps.iter().flatten().filter_map(|a| a.icon.as_deref()) {
+            println!("icon {rev}: {:?} bytes", mixer.icon(rev).map(|i| i.bytes.len()));
+        }
     }
 }
