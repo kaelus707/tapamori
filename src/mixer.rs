@@ -1,7 +1,8 @@
 //! Volume mixer: every app with a Windows audio session, grouped per app, with its volume and mute.
 
 use crate::audio::{
-    app_target, each_audio_session_with_system, exe_file_name, image_path, package_family, volume_percent, with_com,
+    app_target, each_audio_session_with_system, exe_file_name, image_path, package_family, shown_char, volume_percent,
+    with_com,
 };
 use crate::discord::discord_muted;
 use std::{ptr, sync::Arc};
@@ -101,7 +102,7 @@ pub fn app_key(exe: &str, family: Option<&str>) -> String {
 
 /// Trimmed, without control characters, at most 64 characters; `None` when nothing is left.
 pub fn clean_name(raw: &str) -> Option<String> {
-    let kept: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let kept: String = raw.chars().filter(|&ch| shown_char(ch)).collect();
     let name: String = kept.trim().chars().take(64).collect();
     let name = name.trim_end();
     (!name.is_empty()).then(|| name.to_owned())
@@ -153,13 +154,13 @@ impl MixerAudio for WasapiMixer {
 /// even after one fails, and the first failure is returned.
 fn each_write(target: u64, mut write: impl FnMut(bool, &ISimpleAudioVolume) -> WindowsResult<()>) -> Result<(), String> {
     with_com(|| {
-        let found = sessions_of(target).map_err(|e| format!("could not read the app's audio: {e}"))?;
+        let found = sessions_of(target).map_err(|e| format!("Could not read the app's audio: {e}"))?;
         let muted: Vec<bool> = found.iter().map(|(muted, _)| *muted).collect();
         let all_muted = discord_muted(&muted).ok_or(MIXER_APP_GONE)?;
         let mut failed = None;
         for (_, volume) in &found {
             if let Err(e) = write(all_muted, volume) {
-                failed.get_or_insert(format!("could not set the app's audio: {e}"));
+                failed.get_or_insert(format!("Could not set the app's audio: {e}"));
             }
         }
         failed.map_or(Ok(()), Err)
@@ -212,7 +213,21 @@ fn session_app(control: &IAudioSessionControl2, system: bool) -> Option<(String,
     Some((key, Some(path)))
 }
 
-/// The session's display name, with an indirect `@dll,-id` string resolved.
+/// Whether an indirect `@file,-id` name is safe to resolve: a package resource or a local DLL. Any app can set
+/// its display name, and a UNC path would make Tapamori load a remote DLL (and leak NTLM credentials).
+fn resolvable_indirect(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('@') else { return false };
+    if rest.starts_with('{') {
+        return true;
+    }
+    let file = rest.split(',').next().unwrap_or_default();
+    let lower = file.to_ascii_lowercase();
+    // `X:\` only: `\\host`, `//host`, `\\?\` and `\\.\` all start with a slash, a relative name is searched for.
+    let drive = matches!(file.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic());
+    lower.starts_with("%systemroot%") || lower.starts_with("%windir%") || drive
+}
+
+/// The session's display name, with a local indirect `@dll,-id` string resolved; other indirect strings give `None`.
 fn display_name(control: &IAudioSessionControl2) -> Option<String> {
     let raw = unsafe { control.GetDisplayName() }.ok()?;
     if raw.is_null() {
@@ -223,6 +238,9 @@ fn display_name(control: &IAudioSessionControl2) -> Option<String> {
     let text = text?;
     if !text.starts_with('@') {
         return Some(text);
+    }
+    if !resolvable_indirect(&text) {
+        return None;
     }
     let mut buf = [0u16; 512];
     unsafe { SHLoadIndirectString(&HSTRING::from(text), &mut buf, None) }.ok()?;
@@ -395,6 +413,32 @@ mod tests {
         assert_eq!(clean_name(&"a".repeat(300)).map(|n| n.chars().count()), Some(64));
         assert_eq!(clean_name(&"é".repeat(300)).map(|n| n.chars().count()), Some(64));
         assert_eq!(clean_name("   "), None);
+        assert_eq!(clean_name("a\u{202E}b").as_deref(), Some("ab"), "no bidi spoofing");
+        assert_eq!(clean_name("\u{2066}exe.yfitopS\u{2069}").as_deref(), Some("exe.yfitopS"));
+    }
+
+    #[test]
+    fn only_local_indirect_names_are_resolved() {
+        for ok in [
+            "@%SystemRoot%\\System32\\AudioSrv.Dll,-202",
+            "@%windir%\\system32\\x.dll,-1",
+            "@{Microsoft.Foo_8wekyb3d8bbwe?ms-resource://x}",
+            "@C:\\Program Files\\A\\a.dll,-1",
+        ] {
+            assert!(resolvable_indirect(ok), "{ok}");
+        }
+        for bad in [
+            "@\\\\host\\share\\x.dll,-1",
+            "@//host/x.dll,-1",
+            "@\\\\?\\UNC\\h\\s\\x.dll,-1",
+            "@\\\\.\\C:\\x.dll,-1",
+            "@relative.dll,-1",
+            "@C:x.dll,-1",
+            "@",
+            "Spotify",
+        ] {
+            assert!(!resolvable_indirect(bad), "{bad}");
+        }
     }
 
     #[test]

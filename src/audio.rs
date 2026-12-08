@@ -353,11 +353,14 @@ pub fn cpu_percent(prev: CpuTimes, now: CpuTimes) -> Option<u8> {
     Some(((busy * 100 + total / 2) / total) as u8)
 }
 
+/// A character other apps' text may show on the deck: no control characters and no bidi overrides or isolates,
+/// which could make a name read as another app's.
+pub(crate) fn shown_char(ch: char) -> bool {
+    !ch.is_control() && !matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 pub fn clean_media_text(raw: &str) -> Option<String> {
-    let cleaned: String = raw
-        .chars()
-        .filter(|&ch| !ch.is_control() && !matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
-        .collect();
+    let cleaned: String = raw.chars().filter(|&ch| shown_char(ch)).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return None;
