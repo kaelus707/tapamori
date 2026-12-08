@@ -1155,8 +1155,8 @@ function renderGrid() {
   pg.buttons.forEach((k, i) => {
     const el = document.createElement("button");
     el.type = "button";
-    const player = k.action === "player";
-    el.className = "key" + (isSlider(k) ? " slider" : "") + (player ? " player pl-" + (k.layout === "cover" ? "cover" : "compact") : "") + (ch.includes(i) ? " is-sel" : "");
+    const mixer = k.action === "mixer", player = k.action === "player" || mixer;
+    el.className = "key" + (isSlider(k) ? " slider" : "") + (mixer ? " player pl-mixer" : player ? " player pl-" + (k.layout === "cover" ? "cover" : "compact") : "") + (ch.includes(i) ? " is-sel" : "");
     el.setAttribute("aria-pressed", String(ch.includes(i)));
     placeKey(el, cells[i]);
     el.dataset.cat = catOf(k.action);
@@ -1185,7 +1185,8 @@ function renderGrid() {
       d.setAttribute("aria-hidden", "true");
       el.append(d);
     });
-    if (player) playerFace(el, k, label);
+    if (mixer) mixerFace(el, label);
+    else if (player) playerFace(el, k, label);
     else el.append(label);
     if (k.image && !tile && !player) showImage(el, k.image, icon);
     if (i === sel.b && ch.length === 1) el.append(resizeHandle());
@@ -1325,6 +1326,27 @@ function playerFace(el, k, label) {
   bars.forEach((b) => span(b, "pl-fill"));
   [...body.children].forEach((c) => { if (c !== meta) c.setAttribute("aria-hidden", "true"); });
   meta.querySelectorAll(".ph").forEach((c) => c.setAttribute("aria-hidden", "true"));
+}
+
+/** The mixer's placeholder face: the Windows row and two app rows, each an icon square and a bar; scaled like the player. */
+function mixerFace(el, label) {
+  const span = (parent, cls, text) => {
+    const s = document.createElement("span");
+    s.className = cls;
+    if (text) s.textContent = text;
+    parent.append(s);
+    return s;
+  };
+  const inner = span(el, "pl-in");
+  label.classList.add("mx-title");
+  inner.append(label);
+  ["Windows", "App", "App"].forEach((name) => {
+    const row = span(inner, "mx-row");
+    row.setAttribute("aria-hidden", "true");
+    span(row, "mx-ico");
+    span(row, "ph", name);
+    span(span(row, "pl-bar pl-vol"), "pl-fill");
+  });
 }
 
 /** As on the deck, a player of any size scales as a whole: its face is laid out at the key's size / s, for the largest s

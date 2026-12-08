@@ -36,6 +36,7 @@ var TapamoriPresets = (function () {
       { id: 'volume-slider', name: 'Volume slider', action: 'volume', symbol: 'sound-min' },
       { id: 'player-compact', name: 'Player (compact)', action: 'player', symbol: 'music-double-note' },
       { id: 'player-cover', name: 'Player (cover)', action: 'player', layout: 'cover', symbol: 'music-double-note' },
+      { id: 'mixer', name: 'Volume mixer', action: 'mixer', symbol: 'sound-high' },
       { id: 'mic-mute', name: 'Mute microphone', action: 'mic_mute', symbol: 'microphone-mute' }
     ] },
     { name: 'Discord', presets: [
@@ -185,8 +186,8 @@ var TapamoriPresets = (function () {
     button.steps = null;
     button.repeat = null;
     button.layout = preset.layout || null;
-    if (preset.action === 'player') {
-      // The server rejects an image on a player.
+    if (preset.action === 'player' || preset.action === 'mixer') {
+      // The server rejects an image on a player or a mixer.
       button.image = null;
     }
 
@@ -216,6 +217,7 @@ var TapamoriPresets = (function () {
       case 'volume_down': return 'Turns the volume down';
       case 'volume': return 'Shows a volume slider';
       case 'lock': return 'Locks the PC';
+      case 'mixer': return 'Sets the volume of each app on the PC';
       case 'player': return 'Shows what the PC plays and controls it';
       case 'discord_mute': return 'Mutes or unmutes your microphone in Discord';
       case 'discord_deafen': return 'Deafens or undeafens you in Discord';

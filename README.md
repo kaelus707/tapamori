@@ -64,7 +64,7 @@ Next, left-click the tray icon to open the Tapamori app and add your buttons. Mo
 |---|---|
 | [Setup and pairing](docs/setup.md) | First start, pairing, Home Screen, devices, tray menu, log, updates |
 | [The Tapamori app](docs/editor.md) | Editing buttons, keyboard shortcuts, images, designs |
-| [Actions](docs/actions.md) | Every button action, macros, key names, live tiles, media player |
+| [Actions](docs/actions.md) | Every button action, macros, key names, live tiles, media player, volume mixer |
 | [Configuration file](docs/configuration.md) | `tapamori.toml` by hand: fields, grid layout, pages |
 | [OBS and Discord](docs/integrations.md) | Connecting OBS and Discord, microphone and Discord sound |
 | [Secure connection (HTTPS)](docs/https.md) | Turning on HTTPS and trusting the certificate on the iPad |

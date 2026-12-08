@@ -24,6 +24,8 @@ The iPad gets what the deck shows: labels, icons, colors, images and page names.
 
 With a `now_playing` or `player` button, every paired device sees the title, artist, album and cover of whatever plays on the PC. Titles never appear in the log or in the deck data, and without such a button they are not read at all.
 
+With a `mixer` button, every paired device sees the names and icons of the apps that have an audio session on the PC. They are read only while a deck shows a mixer, and not at all otherwise. Names and icons never appear in the log.
+
 The app never shows the OBS password or the Discord client secret, and neither reaches the iPad. The OBS password itself never leaves the PC: OBS only gets a one-time response computed from it. The Discord client secret goes only to discord.com, when Tapamori gets or renews its Discord login.
 
 Apart from the OBS address you set yourself and Discord (only after [Connect Discord](integrations.md#connect-discord), to get and renew its login at discord.com), Tapamori's only outbound connection is the update request to `api.github.com`. It is made only when you choose **Check for updates**. GitHub sees your IP address and the Tapamori version, as with any web request. While that check runs, Windows automatic proxy detection (WPAD) may look up a proxy on your local network, as it does for other Windows programs.

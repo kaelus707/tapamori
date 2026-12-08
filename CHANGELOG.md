@@ -10,6 +10,15 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
+## [0.25.0] - 2026-12-08
+
+Release candidate: v0.25.0-rc.1.
+
+### Added
+
+- A volume mixer: the new `mixer` action (preset "Volume mixer" in Media) lists every app with an audio session, with its icon, name and a volume slider, like the Windows volume mixer. Windows is on top, System sounds last. The icon mutes the app, the buttons at the slider's ends step 5 %. It is full width and 3 rows by default and takes any size.
+- The PC reads the apps about once per second, only while a deck shows a mixer. Every paired device sees their names and icons then; nothing reaches the log.
+
 ## [0.24.0] - 2026-12-08
 
 Release candidate: v0.24.0-rc.1.

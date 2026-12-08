@@ -9,6 +9,7 @@ The `action` of a button decides what it does. In the app you pick it from the [
 - [Key names](#key-names)
 - [Live tiles](#live-tiles)
 - [Media player](#media-player)
+- [Volume mixer](#volume-mixer)
 
 ## All actions
 
@@ -32,6 +33,7 @@ The last column says whether the action takes `repeat` (repeat while held).
 | `discord_mute`, `discord_deafen`, `discord_sound`, `mic_mute` | Discord and the microphone. See [Discord](integrations.md#discord). | | no |
 | `now_playing` | Show the current media title. See [Live tiles](#live-tiles). | | no |
 | `player` | A media player (full width by default) for Spotify or any player on the PC. See [Media player](#media-player). | `layout` (`compact` or `cover`, optional) | no |
+| `mixer` | A volume mixer: one slider per app that plays sound, plus Windows (full width by default). See [Volume mixer](#volume-mixer). | | no |
 | `stat` | Show CPU, RAM or the clock. See [Live tiles](#live-tiles). | `stat` (`cpu`, `ram` or `clock`, required) | no |
 
 ## Text, links and macros
@@ -88,7 +90,7 @@ On a deck with pages, put the buttons under a `[[page]]` and write `[[page.butto
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
 - Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock`, the OBS actions except `obs_volume`, the Discord actions, `mic_mute` and `audio_output`. `lock` may only be the last step.
-- Not allowed as steps: `multi`, `page`, `volume`, `obs_volume`, `now_playing`, `player` and `stat`. Steps take no `repeat`, `label`, `symbol`, `image` or `color`. A `volume_up` step fires once.
+- Not allowed as steps: `multi`, `page`, `volume`, `obs_volume`, `now_playing`, `player`, `mixer` and `stat`. Steps take no `repeat`, `label`, `symbol`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
@@ -166,3 +168,32 @@ layout = "cover"
 - Likes, the queue, lyrics, devices and playlists are not available: Windows does not provide them.
 - If several apps have a media session, the player uses a playing Spotify first, then any playing app (Windows' current one first), then a paused Spotify, then Windows' current session. `now_playing` uses the same choice.
 - The cover is sent only to paired devices, only as JPEG or PNG up to 2 MB.
+
+## Volume mixer
+
+`mixer` sets the volume of each app on the PC from the iPad, like the Windows volume mixer. Every app with an audio session gets its own row and slider.
+
+From top to bottom:
+
+- **Windows**: the volume of the default output device. It is the same value as the `volume` slider.
+- **Apps**, sorted by name. An app that closes disappears from the list.
+- **System sounds**, last, when Windows has a session for it.
+
+Each row has the app's icon, its name and a slider. The icon is the mute button. The buttons at the ends of the slider step the volume by 5 % per tap and repeat while held. Volume and mute are independent: a muted row is dimmed, and you can still move its slider.
+
+The apps are read about once per second, and only while a deck shows a mixer. A mixer takes the full width and 3 rows by default; any size is allowed (see [Layout](configuration.md#layout)). When the card is too small, the whole mixer scales down to fit it. When there are more rows than fit, the list scrolls and the Windows row stays on top. With no app playing sound, the card shows "No app is playing sound".
+
+```toml
+[[page]]
+name = "Sound"
+
+[[page.button]]
+label = "Volume mixer"
+action = "mixer"
+color = "#8ab4ff"
+```
+
+- `label` is the mixer's accessible name, and `color` tints its bars.
+- `image`, `repeat`, `layout` and `steps` are not allowed on a mixer, and it cannot be a macro step.
+- At most 32 apps are shown. Apps whose program Windows cannot name are left out.
+- Changing the output device of an app is not available.
