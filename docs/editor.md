@@ -100,4 +100,8 @@ Each design has a dark and a light look. Choose it under **Mode**:
 - **System** (the default) follows each device's own setting: the iPad follows iPadOS, and the editor follows Windows.
 - **Dark** or **Light** forces that look on every device.
 
-A mode change reaches the deck within about 5 seconds, as a design change does. Under System, the iPad's status bar colour follows the mode the deck had when it was opened from the Home Screen. In `tapamori.toml` these are the top-level fields `theme` and `mode`; see [Configuration file](configuration.md#top-level-fields).
+A mode change reaches the deck within about 5 seconds, as a design change does. Under System, the iPad's status bar colour follows the mode the deck had when it was opened from the Home Screen.
+
+**App icon** (Settings, Deck) picks the icon of Tapamori: Leaf, Flower, Gate (the default), Tap or Seal. It changes the tray icon, the iPad Home Screen icon, the browser tab icon and the mark in the editor. On the iPad, remove Tapamori from the Home Screen and add it again to see the new icon. The icon of the EXE file in Explorer is always Gate.
+
+In `tapamori.toml` these are the top-level fields `theme`, `mode` and `icon`; see [Configuration file](configuration.md#top-level-fields).

@@ -6,6 +6,14 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- Five app icons, Leaf, Flower, Gate, Tap and Seal, and an **App icon** choice in Settings, Deck (`icon` in `tapamori.toml`). It changes the tray icon, the iPad Home Screen icon, the browser tab icon and the editor mark. The EXE file icon stays Gate.
+
+### Changed
+
+- The new Gate icon is the default and replaces the key grid icon.
+
 ### Planned after 1.0
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.

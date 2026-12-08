@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0c0e">
 <meta name="color-scheme" content="dark light">
-<link rel="icon" href="/icon.png">
+<link rel="icon" href="/app-icons/gate.png">
 <link rel="stylesheet" href="/editor.css">
 <title>Tapamori</title>
 </head>
@@ -14,7 +14,7 @@
 
 <div class="app" id="app" hidden>
 <nav class="side" aria-label="Tapamori">
-  <p class="brand"><img class="mark" src="/icon.png" alt="" width="24" height="24"> <span class="nav-t">Tapamori</span></p>
+  <p class="brand"><img class="mark" src="/app-icons/gate.png" alt="" width="24" height="24"> <span class="nav-t">Tapamori</span></p>
   <ul class="nav">
     <li><a href="?view=overview" data-view="overview" title="Overview"><svg aria-hidden="true"><use href="/icons.svg#home-simple"/></svg><span class="nav-t">Overview</span></a></li>
     <li><a href="?view=buttons" data-view="buttons" title="Buttons"><svg aria-hidden="true"><use href="/icons.svg#view-columns-2"/></svg><span class="nav-t">Buttons</span></a></li>
@@ -218,6 +218,15 @@
         <option value="dark">Dark</option>
         <option value="light">Light</option>
       </select></label>
+      <fieldset class="field icon-pick" id="icon-pick" aria-describedby="icon-hint">
+        <legend>App icon</legend>
+        <label class="icon-opt"><input type="radio" name="icon" value="leaf"> <img src="/app-icons/leaf.png" alt=""> <span>Leaf</span></label>
+        <label class="icon-opt"><input type="radio" name="icon" value="flower"> <img src="/app-icons/flower.png" alt=""> <span>Flower</span></label>
+        <label class="icon-opt"><input type="radio" name="icon" value="gate"> <img src="/app-icons/gate.png" alt=""> <span>Gate</span></label>
+        <label class="icon-opt"><input type="radio" name="icon" value="tap"> <img src="/app-icons/tap.png" alt=""> <span>Tap</span></label>
+        <label class="icon-opt"><input type="radio" name="icon" value="seal"> <img src="/app-icons/seal.png" alt=""> <span>Seal</span></label>
+      </fieldset>
+      <p class="hint" id="icon-hint">On the iPad, remove Tapamori from the Home Screen and add it again to see the new icon.</p>
       <label class="field">Default columns <input id="columns" type="number" min="1" max="12" step="1" inputmode="numeric"></label>
       <label class="field">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric" aria-describedby="port-hint"></label>
       <p class="hint" id="port-hint">Applies after restarting Tapamori</p>

@@ -1030,6 +1030,7 @@ function renderTop() {
   }
   $("theme").disabled = $("theme-b").disabled = !cfg || loading;
   $("mode").disabled = $("mode-b").disabled = !cfg || loading;
+  for (const r of document.querySelectorAll("#icon-pick input")) r.disabled = !cfg || loading;
   if (cfg) {
     // The page shows the draft's design and mode, so a change previews before saving and Discard (a reload) undoes it.
     const html = document.documentElement;
@@ -1037,12 +1038,21 @@ function renderTop() {
     const m = cfg.mode === "dark" || cfg.mode === "light" ? cfg.mode : "system"; // system: no data-mode, the CSS follows Windows
     $("theme").value = $("theme-b").value = t; // Settings and Buttons both offer them
     $("mode").value = $("mode-b").value = m;
+    showIcon(cfg.icon || "gate");
     if (html.dataset.theme !== t || (html.dataset.mode || "system") !== m) {
       html.dataset.theme = t;
       if (m === "system") delete html.dataset.mode; else html.dataset.mode = m;
       paintBar();
     }
   }
+}
+
+function showIcon(v) {
+  const r = document.querySelector('#icon-pick input[value="' + v + '"]');
+  if (r) r.checked = true;
+  const url = "/app-icons/" + v + ".png";
+  document.querySelector('link[rel="icon"]').href = url;
+  document.querySelector("img.mark").src = url;
 }
 
 function paintBar() {
@@ -2448,6 +2458,12 @@ function wire() {
   });
   for (const id of ["mode", "mode-b"]) $(id).addEventListener("change", (e) => {
     cfg.mode = e.target.value === "system" ? null : e.target.value; // system is the default, never written
+    changed();
+  });
+  $("icon-pick").addEventListener("change", (e) => {
+    const v = e.target.value;
+    cfg.icon = v === "gate" ? null : v; // gate is the default, never written
+    showIcon(v);
     changed();
   });
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", paintBar);

@@ -100,3 +100,18 @@ test('the early head script picks the status bar from the stored mode, or the OS
     new Function('document', 'localStorage', 'window', code)({ documentElement: { setAttribute() {} }, querySelector: () => bar }, blocked, { matchMedia: () => ({ matches: true }) });
     return bar.content; })(), 'default');
 });
+
+test('the App icon field offers the five icons and the editor shows the chosen one', () => {
+  const html = read('editor.html');
+  const pick = between(html, '<fieldset class="field icon-pick" id="icon-pick"', '</fieldset>');
+  const radios = [...pick.matchAll(/<input type="radio" name="icon" value="(\w+)"[^>]*>\s*<img src="\/app-icons\/(\w+)\.png" alt="">\s*<span>([^<]+)<\/span>/g)];
+  assert.deepEqual(radios.map((m) => [m[1], m[2], m[3]]), [
+    ['leaf', 'leaf', 'Leaf'], ['flower', 'flower', 'Flower'], ['gate', 'gate', 'Gate'], ['tap', 'tap', 'Tap'], ['seal', 'seal', 'Seal'],
+  ]);
+  assert.match(pick, /<legend>App icon<\/legend>/);
+  assert.ok(html.includes('<p class="hint" id="icon-hint">On the iPad, remove Tapamori from the Home Screen and add it again to see the new icon.</p>'));
+  const js = read('editor.js');
+  assert.match(js, /cfg\.icon \|\| "gate"/);
+  assert.match(js, /\/app-icons\/" \+ \w+ \+ "\.png"/);
+  assert.match(js, /cfg\.icon = v === "gate" \? null : v/);
+});
