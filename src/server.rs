@@ -1,5 +1,6 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIMED_OUT, MEDIA_COMMAND_TIMEOUT, PLAYER_CHANGED};
+use crate::mixer::{MixerAudio, MIXER_APP_GONE};
 use crate::app_icons::tile_png;
 use crate::config::{self, Action, AppIcon, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
@@ -62,6 +63,7 @@ pub struct AppState {
     pub discord: Arc<dyn crate::discord::DiscordAudio>,
     pub mic: Arc<dyn crate::mic::MicAudio>,
     pub output: Arc<dyn crate::output::OutputSwitch>,
+    pub mixer: Arc<dyn crate::mixer::MixerAudio>,
     pub system: Arc<dyn System>,
     /// HTTPS on now; the listener reads it for every TLS connection.
     pub https: tokio::sync::watch::Sender<bool>,
@@ -118,6 +120,7 @@ pub fn sync_integrations(st: &AppState, deck: &Deck) {
     st.wants.discord.store(deck.shows_discord_sound(), std::sync::atomic::Ordering::Relaxed);
     st.wants.mic.store(deck.shows_mic_mute(), std::sync::atomic::Ordering::Relaxed);
     st.wants.output.store(deck.shows_audio_output(), std::sync::atomic::Ordering::Relaxed);
+    st.wants.mixer.store(deck.shows_mixer(), std::sync::atomic::Ordering::Relaxed);
 }
 
 type Shared = Arc<AppState>;
@@ -292,6 +295,9 @@ fn category(a: &Action) -> &'static str {
         | Action::AppVolume { .. }
         | Action::NowPlaying
         | Action::Player { .. }
+        | Action::Mixer
+        | Action::MixerVolume { .. }
+        | Action::MixerMute { .. }
         | Action::DiscordMute { .. }
         | Action::DiscordDeafen { .. }
         | Action::DiscordSound
@@ -414,6 +420,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Multi { .. } => Some("multi"),
                         Action::NowPlaying => Some("now_playing"),
                         Action::Player { .. } => Some("player"),
+                        Action::Mixer => Some("mixer"),
                         Action::Stat { .. } => Some("stat"),
                         Action::DiscordSound => Some("discord_sound"),
                         Action::MicMute => Some("mic_mute"),
@@ -526,11 +533,10 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
     };
     let action = match (action, req.cmd.as_deref()) {
         (Action::Player { .. }, Some("volume")) => {
-            let level = match req.value.as_ref().map(|v| v.as_u64().filter(|v| *v <= 100)) {
-                Some(Some(level)) => level as u8,
-                bad => {
+            let level = match parse_level(req.value.as_ref()) {
+                Ok(level) => level,
+                Err(reason) => {
                     logln!("[press] rejected: invalid value for {label}");
-                    let reason = if bad.is_none() { "Missing value" } else { "Value must be a whole number from 0 to 100" };
                     return err(StatusCode::BAD_REQUEST, reason);
                 }
             };
@@ -556,6 +562,23 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             };
             logln!("[press] {label}");
             return press_result(&label, run_player_command(&st, cmd).await);
+        }
+        (Action::Mixer, cmd) => {
+            let action = match parse_mixer_command(cmd, req.target.as_deref(), req.value.as_ref()) {
+                Ok(action) => action,
+                Err(message) => {
+                    logln!("[press] rejected: {message} for {label}");
+                    return err(StatusCode::BAD_REQUEST, message);
+                }
+            };
+            logln!("[press] {label}");
+            if let Action::MixerMute { target } = action {
+                return match run_mixer_mute(&st, target).await {
+                    Ok(muted) => Json(json!({ "ok": true, "muted": muted })).into_response(),
+                    Err(f) => press_result(&label, Err(f)),
+                };
+            }
+            return press_result(&label, run_action(&st, action, None).await);
         }
         (_, Some(_)) => {
             logln!("[press] rejected: command for {label}");
@@ -612,6 +635,29 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         run_action(&st, action, None).await
     };
     press_result(&label, result)
+}
+
+/// A volume level: a whole number from 0 to 100.
+fn parse_level(value: Option<&serde_json::Value>) -> Result<u8, &'static str> {
+    let value = value.ok_or("Missing value")?;
+    value.as_u64().filter(|v| *v <= 100).map(|v| v as u8).ok_or("Value must be a whole number from 0 to 100")
+}
+
+/// A mixer row's command: `target` is `"windows"` (the Windows row) or an app's 16-hex id.
+fn parse_mixer_command(cmd: Option<&str>, target: Option<&str>, value: Option<&serde_json::Value>) -> Result<Action, &'static str> {
+    let app = match target {
+        Some("windows") => None,
+        target => Some(target.and_then(parse_target).ok_or("Missing target")?),
+    };
+    match cmd {
+        Some("volume") => {
+            let level = parse_level(value)?;
+            Ok(app.map_or(Action::Volume { level: Some(level) }, |target| Action::MixerVolume { target, level }))
+        }
+        Some("mute") if value.is_some() => Err("This mixer command takes no value"),
+        Some("mute") => Ok(app.map_or(Action::Mute, |target| Action::MixerMute { target })),
+        _ => Err("Unknown mixer command"),
+    }
 }
 
 /// A live `media.target`: 16 hex digits.
@@ -727,6 +773,19 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
     if action == Action::MicMute {
         return run_mic_mute(st).await.map(|_| ());
     }
+    if let Action::MixerVolume { target, level } = action {
+        run_mixer(st, move |mixer| mixer.set_volume(target, level)).await?;
+        // Published at once, so the deck's slider does not fall back to the older polled level after the drag.
+        st.live.send_modify(|s| {
+            if let Some(app) = s.mixer.iter_mut().flatten().find(|app| app.target == target) {
+                app.volume = level;
+            }
+        });
+        return Ok(());
+    }
+    if let Action::MixerMute { target } = action {
+        return run_mixer_mute(st, target).await.map(|_| ());
+    }
     if let Action::AppVolume { level, target } = action {
         return run_player_command(st, PlayerCmd::AppVolume { level, target }).await;
     }
@@ -751,6 +810,41 @@ async fn run_discord_sound(st: &AppState) -> Result<bool, Failure> {
     };
     st.live.send_modify(|s| s.discord_sound = Some(muted));
     Ok(muted)
+}
+
+/// Runs a mixer write off the async threads; an app without a session any more is refused quietly (412).
+async fn run_mixer<T: Send + 'static>(
+    st: &AppState,
+    job: impl FnOnce(&dyn MixerAudio) -> Result<T, String> + Send + 'static,
+) -> Result<T, Failure> {
+    let mixer = st.mixer.clone();
+    let job = tokio::task::spawn_blocking(move || job(&*mixer));
+    match tokio::time::timeout(MEDIA_COMMAND_TIMEOUT, job).await {
+        Ok(Ok(result)) => result.map_err(|e| {
+            Failure::new(if e == MIXER_APP_GONE { StatusCode::PRECONDITION_FAILED } else { StatusCode::BAD_GATEWAY }, &e)
+        }),
+        Ok(Err(_)) => Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "Action panicked")),
+        Err(_) => Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "Windows did not set the app's audio in time")),
+    }
+}
+
+/// One mixer mute toggle at a time: two devices toggling at once would both read the old state and lose one.
+static MIXER_MUTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Toggles an app's mute and lights its row at once, in toggle order.
+async fn run_mixer_mute(st: &AppState, target: u64) -> Result<bool, Failure> {
+    let live = st.live.clone();
+    run_mixer(st, move |mixer| {
+        let _one = MIXER_MUTE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let muted = mixer.toggle_mute(target)?;
+        live.send_modify(|s| {
+            if let Some(app) = s.mixer.iter_mut().flatten().find(|app| app.target == target) {
+                app.muted = muted;
+            }
+        });
+        Ok(muted)
+    })
+    .await
 }
 
 /// Toggles the default microphones' mute off the async threads and publishes the new state at once, in toggle order.
@@ -1164,6 +1258,13 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     }
     if deck.shows_audio_output() {
         message["output"] = json!(s.output);
+    }
+    if deck.shows_mixer() {
+        message["mixer"] = json!(s.mixer.as_ref().map(|apps| {
+            apps.iter()
+                .map(|a| json!({ "id": format!("{:016x}", a.target), "name": a.name, "volume": a.volume, "muted": a.muted, "icon": a.icon, "system": a.system }))
+                .collect::<Vec<_>>()
+        }));
     }
     message.to_string()
 }
@@ -1906,6 +2007,29 @@ async fn get_cover(State(st): State<Shared>, UrlPath(rev): UrlPath<String>, head
     }
 }
 
+/// An app's icon in the volume mixer, for paired devices while a deck shows a mixer; a rev the mixer has not read is 404.
+async fn get_app_icon(State(st): State<Shared>, UrlPath(rev): UrlPath<String>, headers: HeaderMap) -> Response {
+    if !authorized(&st, &headers) {
+        return err(StatusCode::UNAUTHORIZED, "Not paired");
+    }
+    // Served only while a deck shows a mixer.
+    if !st.wants.mixer.load(std::sync::atomic::Ordering::Relaxed) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match st.mixer.icon(&rev) {
+        Some(icon) => (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
+            ],
+            icon.bytes.clone(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn editor_list_images(State(st): State<Shared>) -> Response {
     Json(json!({ "images": images::list(&st.images_dir) })).into_response()
 }
@@ -2059,6 +2183,7 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/api/press", post(press).layer(DefaultBodyLimit::max(4096)))
         .route("/api/image/{name}", get(get_image))
         .route("/api/cover/{rev}", get(get_cover))
+        .route("/api/app-icon/{rev}", get(get_app_icon))
         .route("/api/live", get(live).layer(Extension(PendingLive::default())))
         .route("/secure.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/secure.js")) }))
         .route("/secure-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/secure-core.js")) }))
@@ -2180,6 +2305,7 @@ mod tests {
         discord: Arc<crate::discord::FakeDiscord>,
         mic: Arc<crate::mic::FakeMic>,
         output: Arc<crate::output::FakeOutput>,
+        mixer: Arc<crate::mixer::FakeMixer>,
         live_tx: tokio::sync::watch::Sender<crate::audio::LiveState>,
         // Keeps `send` working before any socket subscribes.
         _live_rx: tokio::sync::watch::Receiver<crate::audio::LiveState>,
@@ -2217,6 +2343,7 @@ mod tests {
         let discord = Arc::new(crate::discord::FakeDiscord(Mutex::new(Some(false))));
         let mic = Arc::new(crate::mic::FakeMic(Mutex::new(vec![false, false])));
         let output = Arc::new(crate::output::FakeOutput::new(&["B", "A"]));
+        let mixer = Arc::new(crate::mixer::FakeMixer::default());
         let system = Arc::new(FakeSystem {
             log_path: dir.join("fake.log"),
             ..Default::default()
@@ -2242,6 +2369,7 @@ mod tests {
             discord: discord.clone(),
             mic: mic.clone(),
             output: output.clone(),
+            mixer: mixer.clone(),
             system: system.clone(),
             https: tokio::sync::watch::channel(false).0,
             icon: tokio::sync::watch::channel(AppIcon::default()).0,
@@ -2260,6 +2388,7 @@ mod tests {
             discord,
             mic,
             output,
+            mixer,
             live_tx,
             _live_rx: live_rx,
             obs: test_obs,
@@ -2443,6 +2572,7 @@ mod tests {
             discord: f.state.discord.clone(),
             mic: f.state.mic.clone(),
             output: f.state.output.clone(),
+            mixer: f.state.mixer.clone(),
             system: f.system.clone(),
             https: tokio::sync::watch::channel(false).0,
             icon: tokio::sync::watch::channel(AppIcon::default()).0,
@@ -7101,5 +7231,177 @@ mod tests {
         let mut ws = live_connect(addr, Some(&t)).await;
         assert_eq!(live_json(next_msg(&mut ws).await).get("discord_sound"), Some(&Value::Null), "no session reads null");
         assert_eq!(f.state.wants.decks.load(Relaxed), 1, "the poller reads Discord only while a deck is connected");
+    }
+
+    const MIXER_TOML: &str = "[[button]]\nlabel='Mix'\naction='mixer'\n";
+    const SPOTIFY: &str = "0123456789abcdef";
+
+    fn mixer_apps() -> Vec<crate::mixer::MixerApp> {
+        use crate::mixer::MixerApp;
+        vec![
+            MixerApp { target: 0x0123456789abcdef, name: "Spotify".into(), volume: 45, muted: false, icon: Some("00112233aabbccdd".into()), system: false },
+            MixerApp { target: 0xfedcba9876543210, name: "System sounds".into(), volume: 50, muted: false, icon: None, system: true },
+        ]
+    }
+
+    /// A mixer deck whose fake and live state both list `mixer_apps`, paired, with its revision.
+    async fn mixer_fx() -> (Fx, String, String) {
+        let f = fx_tiles(MIXER_TOML);
+        *f.mixer.apps.lock().unwrap() = Some(mixer_apps());
+        f.live_tx.send(crate::audio::LiveState { mixer: Some(mixer_apps()), ..Default::default() }).unwrap();
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        (f, t, rev)
+    }
+
+    async fn mixer_press(f: &Fx, t: &str, rev: &str, body: Value) -> (StatusCode, Value) {
+        let (s, v, _) = press_with_revision(f, Some(t), &body.to_string(), rev).await;
+        (s, v)
+    }
+
+    #[tokio::test]
+    async fn sync_sets_wants_mixer() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let f = fx_tiles(MIXER_TOML);
+        let t = pair(&f).await;
+        assert!(f.state.wants.mixer.load(Relaxed));
+        std::fs::write(&f.cfg, PLAIN_TOML).unwrap();
+        deck_rev(&f, &t).await;
+        assert!(!f.state.wants.mixer.load(Relaxed));
+    }
+
+    #[tokio::test]
+    async fn live_sends_mixer_only_with_its_key() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let state = crate::audio::LiveState { mixer: Some(mixer_apps()), ..Default::default() };
+        let expected = json!([
+            {"id": SPOTIFY, "name": "Spotify", "volume": 45, "muted": false, "icon": "00112233aabbccdd", "system": false},
+            {"id": "fedcba9876543210", "name": "System sounds", "volume": 50, "muted": false, "icon": null, "system": true},
+        ]);
+        for (toml, shown) in [(MIXER_TOML, true), (PLAIN_TOML, false)] {
+            let f = fx_tiles(toml);
+            assert_eq!(f.state.wants.mixer.load(Relaxed), shown, "{toml}");
+            let t = pair(&f).await;
+            f.live_tx.send(state.clone()).unwrap();
+            let addr = live_server(&f).await;
+            let mut ws = live_connect(addr, Some(&t)).await;
+            let v = live_json(next_msg(&mut ws).await);
+            assert_eq!(v.get("mixer"), shown.then_some(&expected), "{toml}");
+        }
+    }
+
+    #[tokio::test]
+    async fn live_mixer_null_without_read() {
+        let f = fx_tiles(MIXER_TOML);
+        let t = pair(&f).await;
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        assert_eq!(live_json(next_msg(&mut ws).await).get("mixer"), Some(&Value::Null));
+    }
+
+    #[tokio::test]
+    async fn mixer_volume_routes() {
+        let (f, t, rev) = mixer_fx().await;
+        let ok = (StatusCode::OK, json!({ "ok": true }));
+        assert_eq!(mixer_press(&f, &t, &rev, json!({ "id": 0, "cmd": "volume", "target": SPOTIFY, "value": 70 })).await, ok);
+        assert_eq!(*f.mixer.calls.lock().unwrap(), [format!("volume {SPOTIFY} 70")]);
+        assert!(f.calls.lock().unwrap().is_empty());
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!((&v["mixer"][0]["volume"], &v["mixer"][1]["volume"]), (&json!(70), &json!(50)), "published at once");
+        assert_eq!(mixer_press(&f, &t, &rev, json!({ "id": 0, "cmd": "volume", "target": "windows", "value": 30 })).await, ok);
+        assert_eq!(mixer_press(&f, &t, &rev, json!({ "id": 0, "cmd": "mute", "target": "windows" })).await, ok);
+        assert_eq!(*f.calls.lock().unwrap(), [Action::Volume { level: Some(30) }, Action::Mute]);
+        assert_eq!(f.mixer.calls.lock().unwrap().len(), 1, "the Windows row never touches an app");
+    }
+
+    #[tokio::test]
+    async fn mixer_mute_toggles_and_lights_row() {
+        let (f, t, rev) = mixer_fx().await;
+        let reply = mixer_press(&f, &t, &rev, json!({ "id": 0, "cmd": "mute", "target": SPOTIFY })).await;
+        assert_eq!(reply, (StatusCode::OK, json!({ "ok": true, "muted": true })));
+        assert_eq!(*f.mixer.calls.lock().unwrap(), [format!("mute {SPOTIFY}")]);
+        assert!(f.calls.lock().unwrap().is_empty());
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!((&v["mixer"][0]["muted"], &v["mixer"][1]["muted"]), (&json!(true), &json!(false)));
+    }
+
+    #[tokio::test]
+    async fn mixer_mutes_at_once_are_serialized() {
+        let (f, t, rev) = mixer_fx().await;
+        let body = json!({ "id": 0, "cmd": "mute", "target": SPOTIFY });
+        // The fake reads, waits, then writes, as Windows does: unserialized, both would read unmuted.
+        let (a, b) = tokio::join!(mixer_press(&f, &t, &rev, body.clone()), mixer_press(&f, &t, &rev, body.clone()));
+        let mut muted = [a.1["muted"].clone(), b.1["muted"].clone()];
+        muted.sort_by_key(|m| m.as_bool());
+        assert_eq!(muted, [json!(false), json!(true)], "{a:?} {b:?}");
+        assert!(!f.mixer.read().unwrap()[0].muted, "toggled twice");
+        assert!(!f.state.live.borrow().mixer.as_ref().unwrap()[0].muted, "published in toggle order");
+    }
+
+    #[tokio::test]
+    async fn mixer_bad_bodies_are_400() {
+        let (f, t, rev) = mixer_fx().await;
+        for body in [
+            json!({ "id": 0, "cmd": "volume", "target": SPOTIFY, "value": 101 }),
+            json!({ "id": 0, "cmd": "volume", "target": SPOTIFY, "value": -1 }),
+            json!({ "id": 0, "cmd": "volume", "target": "windows", "value": "50" }),
+            json!({ "id": 0, "cmd": "volume", "target": SPOTIFY }),
+            json!({ "id": 0, "cmd": "volume", "target": "zz", "value": 5 }),
+            json!({ "id": 0, "cmd": "volume", "value": 5 }),
+            json!({ "id": 0, "cmd": "seek", "target": SPOTIFY, "value": 5 }),
+            json!({ "id": 0, "cmd": "mute", "target": SPOTIFY, "value": 1 }),
+            json!({ "id": 0, "target": SPOTIFY }),
+            json!({ "id": 0 }),
+        ] {
+            let (s, v) = mixer_press(&f, &t, &rev, body.clone()).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body} {v}");
+        }
+        let (_, v) = mixer_press(&f, &t, &rev, json!({ "id": 0, "cmd": "volume", "target": "zz", "value": 5 })).await;
+        assert_eq!(v, json!({ "error": "Missing target" }));
+        assert!(f.calls.lock().unwrap().is_empty());
+        assert!(f.mixer.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn mixer_app_gone_is_412() {
+        let (f, t, rev) = mixer_fx().await;
+        let gone = (StatusCode::PRECONDITION_FAILED, json!({ "error": crate::mixer::MIXER_APP_GONE }));
+        for cmd in [json!({ "id": 0, "cmd": "mute", "target": "1111111111111111" }), json!({ "id": 0, "cmd": "volume", "target": "1111111111111111", "value": 5 })] {
+            assert_eq!(mixer_press(&f, &t, &rev, cmd).await, gone);
+        }
+        *f.mixer.fail.lock().unwrap() = Some("could not".into());
+        let reply = mixer_press(&f, &t, &rev, json!({ "id": 0, "cmd": "mute", "target": SPOTIFY })).await;
+        assert_eq!(reply, (StatusCode::BAD_GATEWAY, json!({ "error": "could not" })));
+        assert!(!f.state.live.borrow().mixer.as_ref().unwrap()[0].muted, "a failed toggle lights nothing");
+    }
+
+    #[tokio::test]
+    async fn app_icon_route_auth_and_rev() {
+        let f = fx_tiles(MIXER_TOML);
+        let t = pair(&f).await;
+        let rev = "00112233aabbccdd";
+        let icon = Arc::new(crate::mixer::AppIcon { rev: rev.into(), bytes: COVER_PNG.to_vec() });
+        f.mixer.icons.lock().unwrap().insert(rev.into(), icon);
+        let uri = format!("/api/app-icon/{rev}");
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        for wrong in ["/api/app-icon/0123456789abcdef", "/api/app-icon/..%5Ctapamori.toml"] {
+            let (s, _, _) = send_raw(&f, REMOTE, cover_req(wrong, Some(&t))).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{wrong}");
+        }
+        let (s, h, body) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, COVER_PNG);
+        assert_eq!(h["content-type"], "image/png");
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["cache-control"], "private, max-age=31536000, immutable");
+        std::fs::write(&f.cfg, PLAIN_TOML).unwrap();
+        deck_rev(&f, &t).await;
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "no deck shows a mixer");
     }
 }

@@ -81,8 +81,8 @@ Each page is a grid of `columns` cells per row. A button without `row` and `col`
 
 - `col` is 1 to the page's `columns`, and `row` is 1 to 100.
 - `size` is `"WxH"`: W is 1 to `columns`, H is 1 to 6. `"full"` is the whole width at the button's normal height, and `"fullxH"` sets the height too.
-- The normal size is 1x1. `volume` is `full` x 1, a Compact `player` `full` x 2 and a Cover `player` `full` x 4.
-- The smallest size of `volume` is 2x1 (always one row tall). A `player` takes any size, down to 1x1: the deck scales its content to fit the card.
+- The normal size is 1x1. `volume` is `full` x 1, a Compact `player` `full` x 2 and a Cover `player` `full` x 4. A `mixer` is `full` x 3.
+- The smallest size of `volume` is 2x1 (always one row tall). A `player` and a `mixer` take any size, down to 1x1: the deck scales its content to fit the card.
 - Two buttons on the same cell, a button that sticks out past `columns`, or a size below the smallest are load errors with the button's line number.
 - A larger button shows a larger icon, and a larger `stat` tile a larger value.
 

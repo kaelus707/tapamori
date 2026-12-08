@@ -31,9 +31,10 @@ var ObsCore = (function () {
     return h > 0 ? h + ':' + two(m) + ':' + two(r) : m + ':' + two(r);
   }
 
-  // What a slider sets, so queued values coalesce per volume: the player's app, one OBS input, or Windows.
+  // What a slider sets, so queued values coalesce per volume: the player's app, a mixer app, one OBS input, or Windows.
   function slideKey(sl, target) {
     if (sl.app) return 'app:' + target;
+    if (sl.mixer && sl.mixer !== 'windows') return 'mix:' + sl.mixer;
     return sl.obs !== undefined ? 'obs:' + sl.obs : 'windows';
   }
 

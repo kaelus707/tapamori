@@ -4,11 +4,11 @@ const { GROUPS, ACTION_NAMES, tiles, filterTiles, currentKey, byId, normKeys, ma
 
 test('catalog matches spec', () => {
   assert.deepEqual(GROUPS.map(({ name, presets }) => [name, presets.length]), [
-    ['Open', 9], ['Shortcut', 11], ['Media', 10], ['Discord', 3], ['System', 1], ['OBS', 7],
+    ['Open', 9], ['Shortcut', 11], ['Media', 11], ['Discord', 3], ['System', 1], ['OBS', 7],
   ]);
   const presets = GROUPS.flatMap(group => group.presets);
-  assert.equal(presets.length, 41);
-  assert.equal(new Set(presets.map(preset => preset.id)).size, 41);
+  assert.equal(presets.length, 42);
+  assert.equal(new Set(presets.map(preset => preset.id)).size, 42);
   assert.equal(byId('screenshot').keys, 'win+shift+s');
   assert.equal(byId('screenshot').symbol, 'screenshot');
   assert.equal(byId('unknown'), null);
@@ -240,4 +240,15 @@ test('a recorded key press becomes keys text the PC understands', () => {
   assert.equal(comboOf(ev('F25', 'F25')), '');
   assert.equal(comboOf(ev('Enter', 'NumpadEnter')), '');
   assert.equal(comboOf(ev('Enter', 'Enter', { ctrlKey: true })), 'ctrl+enter');
+});
+
+test('volume mixer preset sits in Media, matches, and apply clears the image', () => {
+  const t = tiles().find(g => g.name === 'Media').tiles.find(x => x.name === 'Volume mixer');
+  assert.equal(t.action, 'mixer');
+  assert.equal(match({ action: 'mixer' }), 'mixer');
+  assert.equal(describe({ action: 'mixer' }), 'Sets the volume of each app on the PC');
+  const button = { image: 'x.png' };
+  apply(button, 'mixer');
+  assert.equal(button.action, 'mixer');
+  assert.equal(button.image, null);
 });

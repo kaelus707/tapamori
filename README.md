@@ -50,7 +50,7 @@ Next, left-click the tray icon to open the Tapamori app and add your buttons. Mo
 ## Features
 
 - **Buttons for everything:** launch programs, files and links, press hotkeys, type text, and chain steps into macros.
-- **Audio and media:** volume slider, mute, media keys, switch the audio output device, and a media player for Spotify and other apps, with cover art.
+- **Audio and media:** volume slider, mute, media keys, switch the audio output device, a volume mixer with every app's volume and mute, and a media player for Spotify and other apps, with cover art.
 - **OBS Studio:** scenes, recording and streaming with a timer, mute and volume per source, sources, filters, replay buffer and more. One click sets up the connection.
 - **Discord:** mute and deafen, with Discord's real state once you connect it, plus muting Discord's sound or the PC microphone.
 - **Live tiles:** CPU, RAM, clock and what is playing now.
@@ -64,7 +64,7 @@ Next, left-click the tray icon to open the Tapamori app and add your buttons. Mo
 |---|---|
 | [Setup and pairing](docs/setup.md) | First start, pairing, Home Screen, devices, tray menu, log, updates |
 | [The Tapamori app](docs/editor.md) | Editing buttons, keyboard shortcuts, images, designs |
-| [Actions](docs/actions.md) | Every button action, macros, key names, live tiles, media player |
+| [Actions](docs/actions.md) | Every button action, macros, key names, live tiles, media player, volume mixer |
 | [Configuration file](docs/configuration.md) | `tapamori.toml` by hand: fields, grid layout, pages |
 | [OBS and Discord](docs/integrations.md) | Connecting OBS and Discord, microphone and Discord sound |
 | [Secure connection (HTTPS)](docs/https.md) | Turning on HTTPS and trusting the certificate on the iPad |

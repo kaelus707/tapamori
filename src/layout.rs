@@ -63,6 +63,7 @@ pub fn kind_default(action: &Action) -> Size {
         Action::Player {
             layout: PlayerLayout::Cover,
         } => Size::Full(4),
+        Action::Mixer => Size::Full(3),
         _ => Size::Cells(1, 1),
     }
 }
@@ -202,6 +203,7 @@ mod tests {
                     "volume" => "action = 'volume'",
                     "player:compact" => "action = 'player'",
                     "player:cover" => "action = 'player'\nlayout = 'cover'",
+                    "mixer" => "action = 'mixer'",
                     kind => panic!("unknown fixture kind {kind}"),
                 };
                 writeln!(toml, "[[button]]\nlabel = 'Fixture'\n{action}").unwrap();
@@ -244,6 +246,11 @@ mod tests {
             }
             assert!(player(1, layout, "1x1").is_ok());
         }
+    }
+
+    #[test]
+    fn mixer_defaults_to_full_three() {
+        assert_eq!(Size::parse("full", &Action::Mixer).unwrap(), Size::Full(3));
     }
 
     #[test]

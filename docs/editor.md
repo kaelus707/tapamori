@@ -71,7 +71,7 @@ The menu has presets for common tasks, grouped as Open, Shortcut, Media, System,
 
 - **Open** includes File Explorer, Calculator, Notepad, Paint, Task Manager, Windows Settings, Control Panel, Command Prompt and Windows Terminal.
 - **Shortcut** includes Screenshot, Copy, Paste, Cut, Undo, Redo, Select all, Show desktop, Task view, Clipboard history and Close window.
-- **Media** includes Play / Pause, Next track, Previous track, Mute, Volume up, Volume down, Volume slider and Mute microphone.
+- **Media** includes Play / Pause, Next track, Previous track, Mute, Volume up, Volume down, Volume slider, Volume mixer and Mute microphone.
 - **System** includes Lock PC.
 - Under **Custom**, choose **Own program, file or link…** to enter a target or **Own key combination…** to enter a shortcut of your own.
 

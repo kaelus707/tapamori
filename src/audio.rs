@@ -293,6 +293,9 @@ pub struct LiveState {
     /// Friendly name of the default playback device; sent only to a deck with an `audio_output` key.
     #[serde(skip)]
     pub output: Option<String>,
+    /// The volume mixer's apps; sent only to a deck with a `mixer` card.
+    #[serde(skip)]
+    pub mixer: Option<Vec<crate::mixer::MixerApp>>,
 }
 
 #[derive(Default)]
@@ -304,6 +307,7 @@ pub struct Wants {
     pub discord: AtomicBool,
     pub mic: AtomicBool,
     pub output: AtomicBool,
+    pub mixer: AtomicBool,
     /// Open live sockets; Discord is only read while one is connected.
     pub decks: AtomicUsize,
 }
@@ -349,11 +353,14 @@ pub fn cpu_percent(prev: CpuTimes, now: CpuTimes) -> Option<u8> {
     Some(((busy * 100 + total / 2) / total) as u8)
 }
 
+/// A character other apps' text may show on the deck: no control characters and no bidi overrides or isolates,
+/// which could make a name read as another app's.
+pub(crate) fn shown_char(ch: char) -> bool {
+    !ch.is_control() && !matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 pub fn clean_media_text(raw: &str) -> Option<String> {
-    let cleaned: String = raw
-        .chars()
-        .filter(|&ch| !ch.is_control() && !matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
-        .collect();
+    let cleaned: String = raw.chars().filter(|&ch| shown_char(ch)).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return None;
@@ -899,11 +906,11 @@ pub fn app_matches(aumid: &str, exe: &str, package_family: Option<&str>) -> bool
     !aumid.is_empty() && bare(aumid) == bare(exe)
 }
 
-fn volume_percent(level: f32) -> u8 {
+pub(crate) fn volume_percent(level: f32) -> u8 {
     (level.clamp(0.0, 1.0) * 100.0).round() as u8
 }
 
-fn package_family(pid: u32) -> Option<String> {
+pub(crate) fn package_family(pid: u32) -> Option<String> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buf = [0u16; 128];
     let mut len = buf.len() as u32;
@@ -913,13 +920,22 @@ fn package_family(pid: u32) -> Option<String> {
     (rc.0 == 0).then(|| String::from_utf16(buf.get(..(len as usize).checked_sub(1)?)?).ok()).flatten()
 }
 
-/// S_OK means this IS the system-sounds session (S_FALSE: an app's); expired sessions are dead.
-fn skip_session(is_system_sounds: windows::core::HRESULT, expired: bool) -> bool {
-    is_system_sounds == S_OK || expired
+/// Whether a live session is the system-sounds one (S_OK; S_FALSE: an app's); `None` for an expired, dead session.
+fn session_kind(is_system_sounds: windows::core::HRESULT, expired: bool) -> Option<bool> {
+    (!expired).then_some(is_system_sounds == S_OK)
 }
 
 /// Every live, non-system audio session on every active render device; COM must be initialized.
 pub(crate) fn each_audio_session(mut f: impl FnMut(IAudioSessionControl2)) -> WindowsResult<()> {
+    each_audio_session_with_system(|control, system| {
+        if !system {
+            f(control);
+        }
+    })
+}
+
+/// Every live audio session on every active render device, flagged when it is system sounds; COM must be initialized.
+pub(crate) fn each_audio_session_with_system(mut f: impl FnMut(IAudioSessionControl2, bool)) -> WindowsResult<()> {
     let enumerator: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }?;
     let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }?;
     for d in 0..unsafe { devices.GetCount() }? {
@@ -932,10 +948,10 @@ pub(crate) fn each_audio_session(mut f: impl FnMut(IAudioSessionControl2)) -> Wi
                 continue;
             };
             let expired = unsafe { control.GetState() }.is_ok_and(|s| s == AudioSessionStateExpired);
-            if skip_session(unsafe { control.IsSystemSoundsSession() }, expired) {
+            let Some(system) = session_kind(unsafe { control.IsSystemSoundsSession() }, expired) else {
                 continue;
-            }
-            f(control);
+            };
+            f(control, system);
         }
     }
     Ok(())
@@ -974,6 +990,11 @@ fn set_app_volume(session: &MediaSession, level: u8, target: u64) -> Result<(), 
 }
 
 pub(crate) fn exe_of_pid(pid: u32) -> Option<String> {
+    exe_file_name(&image_path(pid)?)
+}
+
+/// The full path of a process's exe; `None` for pid 0 and Tapamori itself.
+pub(crate) fn image_path(pid: u32) -> Option<String> {
     if pid == 0 || pid == process::id() {
         return None;
     }
@@ -993,11 +1014,10 @@ pub(crate) fn exe_of_pid(pid: u32) -> Option<String> {
     unsafe { CloseHandle(process) }.ok()?;
     query.ok()?;
 
-    let path = String::from_utf16(path.get(..len as usize)?).ok()?;
-    exe_file_name(&path)
+    String::from_utf16(path.get(..len as usize)?).ok()
 }
 
-fn exe_file_name(path: &str) -> Option<String> {
+pub(crate) fn exe_file_name(path: &str) -> Option<String> {
     let name = path.rsplit(['\\', '/']).next()?;
     (!name.is_empty()).then(|| name.to_lowercase())
 }
@@ -1048,6 +1068,7 @@ pub fn spawn_poller(
     discord: Arc<dyn crate::discord::DiscordAudio>,
     mic: Arc<dyn crate::mic::MicAudio>,
     output: Arc<dyn crate::output::OutputSwitch>,
+    mixer: Arc<dyn crate::mixer::MixerAudio>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let apartment = MediaApartment::initialize();
@@ -1066,13 +1087,14 @@ pub fn spawn_poller(
             next.foreground = foreground_exe();
             // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
-            let (last_discord, last_mic, last_output) = {
+            let (last_discord, last_mic, last_output, last_mixer) = {
                 let live = tx.borrow();
-                (live.discord_sound, live.mic_muted, live.output.clone())
+                (live.discord_sound, live.mic_muted, live.output.clone(), live.mixer.clone())
             };
             next.discord_sound = live_poll(tick, &wants.discord, &wants, last_discord, || discord.muted());
             next.mic_muted = live_poll(tick, &wants.mic, &wants, last_mic, || crate::mic::muted(&*mic));
             next.output = live_poll(tick, &wants.output, &wants, last_output, || output.current());
+            next.mixer = live_poll(tick, &wants.mixer, &wants, last_mixer, || mixer.read());
             tick = tick.wrapping_add(1);
             // Always stored, so a deck that connects gets a fresh media position; only a change notifies.
             tx.send_if_modified(|current| {
@@ -1222,6 +1244,35 @@ mod tests {
             assert_eq!(live_poll(tick, &wants.discord, &wants, Some(true), || read(None)), Some(true), "keeps a press's value");
         }
         assert_eq!(live_poll(4, &wants.discord, &wants, Some(true), || read(None)), None);
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
+    fn mixer_is_read_once_a_second_only_while_wanted_and_watched() {
+        let wants = Wants::default();
+        let reads = std::cell::Cell::new(0);
+        let app = |volume| crate::mixer::MixerApp {
+            target: 1,
+            name: "A".into(),
+            volume,
+            muted: false,
+            icon: None,
+            system: false,
+        };
+        let read = |v: Option<Vec<crate::mixer::MixerApp>>| {
+            reads.set(reads.get() + 1);
+            v
+        };
+        assert_eq!(live_poll(0, &wants.mixer, &wants, Some(vec![app(1)]), || read(Some(vec![]))), None);
+        wants.mixer.store(true, Ordering::Relaxed);
+        assert_eq!(live_poll(0, &wants.mixer, &wants, Some(vec![app(1)]), || read(Some(vec![]))), None, "no deck connected");
+        assert_eq!(reads.get(), 0);
+        wants.decks.store(1, Ordering::Relaxed);
+        assert_eq!(live_poll(0, &wants.mixer, &wants, None, || read(Some(vec![app(2)]))), Some(vec![app(2)]));
+        for tick in 1..4 {
+            assert_eq!(live_poll(tick, &wants.mixer, &wants, Some(vec![app(3)]), || read(None)), Some(vec![app(3)]), "keeps a press's value");
+        }
+        assert_eq!(live_poll(4, &wants.mixer, &wants, Some(vec![app(3)]), || read(None)), None, "a failed read");
         assert_eq!(reads.get(), 2);
     }
 
@@ -1618,11 +1669,12 @@ mod tests {
     }
 
     #[test]
-    fn skip_session_keeps_app_sessions() {
+    fn session_kind_flags_system_sounds_and_drops_expired() {
         use windows::Win32::Foundation::S_FALSE;
-        assert!(skip_session(S_OK, false), "system sounds");
-        assert!(!skip_session(S_FALSE, false), "an app");
-        assert!(skip_session(S_FALSE, true), "expired");
+        assert_eq!(session_kind(S_OK, false), Some(true), "system sounds");
+        assert_eq!(session_kind(S_FALSE, false), Some(false), "an app");
+        assert_eq!(session_kind(S_FALSE, true), None, "expired");
+        assert_eq!(session_kind(S_OK, true), None, "expired system sounds");
     }
 
     #[test]
