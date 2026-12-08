@@ -202,12 +202,16 @@ struct IconCache {
 }
 
 impl IconCache {
-    /// Kept for the process's lifetime, so the whole cache is dropped once it passes 64 paths.
-    fn insert(&mut self, path: &str, info: PathInfo) {
+    /// Kept for the process's lifetime, so the whole cache is dropped once it holds 64 paths; only before a read,
+    /// so no row of a read advertises an icon rev the same read dropped.
+    fn trim(&mut self) {
         if self.by_path.len() >= 64 {
             self.by_path.clear();
             self.by_rev.clear();
         }
+    }
+
+    fn insert(&mut self, path: &str, info: PathInfo) {
         if let Some(icon) = &info.icon {
             self.by_rev.insert(icon.rev.clone(), icon.clone());
         }
@@ -264,6 +268,7 @@ impl WasapiMixer {
 
 impl MixerAudio for WasapiMixer {
     fn read(&self) -> Option<Vec<MixerApp>> {
+        self.cache().trim();
         with_com(|| self.rows().map_err(|e| e.to_string())).ok().map(group)
     }
 
@@ -341,7 +346,10 @@ fn resolvable_indirect(text: &str) -> bool {
         return !name.is_empty() && name_ok && package.contains('}');
     }
     let lower = rest.to_ascii_lowercase();
-    lower.starts_with("%systemroot%\\") || lower.starts_with("%windir%\\")
+    let file = lower.split(',').next().unwrap_or_default();
+    // No `/` and no `.`/`..` segment (Windows drops a segment's trailing dots and spaces), so it stays under the folder.
+    let inside = !file.contains('/') && file.split('\\').all(|seg| !seg.trim_end_matches([' ', '.']).is_empty());
+    (lower.starts_with("%systemroot%\\") || lower.starts_with("%windir%\\")) && inside
 }
 
 /// The session's display name, with a safe indirect `@dll,-id` string resolved; other indirect strings give `None`.
@@ -387,7 +395,18 @@ fn file_description(path: &str) -> Option<String> {
     let (lang, codepage) = unsafe { (*translation, *translation.add(1)) };
     let (text, chars) = value(&format!("\\StringFileInfo\\{lang:04x}{codepage:04x}\\FileDescription"))?;
     // `chars` counts UTF-16 units and may include the nul, which `clean_name` drops.
-    String::from_utf16(unsafe { std::slice::from_raw_parts(text, chars) }).ok()
+    String::from_utf16(units_in(&data, text, chars)?).ok()
+}
+
+/// The `len` units at `ptr` inside `buf`, cut at its end; `None` when `ptr` is not a unit of `buf`. The length
+/// comes from the exe's own version resource, so it is not trusted.
+fn units_in(buf: &[u16], ptr: *const u16, len: usize) -> Option<&[u16]> {
+    let offset = (ptr as usize).checked_sub(buf.as_ptr() as usize)?;
+    if offset % 2 != 0 {
+        return None;
+    }
+    let rest = buf.get(offset / 2..)?;
+    Some(&rest[..len.min(rest.len())])
 }
 
 #[cfg(test)]
@@ -423,11 +442,14 @@ impl MixerAudio for FakeMixer {
         self.with_app(format!("volume {target:016x} {level}"), target, |app| app.volume = level)
     }
 
+    /// Reads, waits, then writes, as Windows does, so unserialized toggles race.
     fn toggle_mute(&self, target: u64) -> Result<bool, String> {
-        self.with_app(format!("mute {target:016x}"), target, |app| {
-            app.muted = !app.muted;
-            app.muted
-        })
+        let next = !self.with_app(format!("mute {target:016x}"), target, |app| app.muted)?;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        if let Some(app) = self.apps.lock().unwrap().iter_mut().flatten().find(|a| a.target == target) {
+            app.muted = next;
+        }
+        Ok(next)
     }
 
     fn icon(&self, rev: &str) -> Option<Arc<AppIcon>> {
@@ -540,6 +562,7 @@ mod tests {
             "@%SystemRoot%\\System32\\AudioSrv.Dll,-202",
             "@%windir%\\system32\\x.dll,-1",
             "@%WINDIR%\\System32\\x.dll,-1",
+            "@%SystemRoot%\\System32\\a..b.dll,-1",
             "@{Microsoft.Foo_8wekyb3d8bbwe?ms-resource://x}",
             "@{Microsoft.Foo_1.0.0.0_x64__8wekyb3d8bbwe?ms-resource://x}",
         ] {
@@ -555,6 +578,12 @@ mod tests {
             "@C:\\Program Files\\A\\a.dll,-1",
             "@C:/x.dll,-1",
             "@%windir%x.dll,-1",
+            "@%SystemRoot%\\..\\Users\\x.dll,-1",
+            "@%windir%\\System32\\..\\..\\x.dll,-1",
+            "@%windir%\\System32\\..",
+            "@%windir%\\.. \\x.dll,-1",
+            "@%windir%\\...\\x.dll,-1",
+            "@%windir%\\System32/../x.dll,-1",
             "@{\\\\host\\share?ms-resource://x}",
             "@{a:b?x}",
             "@{}",
@@ -633,9 +662,24 @@ mod tests {
         }
         assert_eq!(cache.by_path.len(), 64);
         cache.insert("C:\\new.exe", info(Some("new")));
-        assert_eq!(cache.by_path.len(), 1, "cleared past 64 entries");
-        assert!(!cache.by_rev.contains_key("aaaa"));
-        assert!(cache.by_rev.contains_key("new"));
+        assert_eq!(cache.by_path.len(), 65, "never cleared during a read");
+        cache.trim();
+        assert!(cache.by_path.is_empty() && cache.by_rev.is_empty(), "cleared before the next read");
+        cache.insert("C:\\new.exe", info(Some("new")));
+        cache.trim();
+        assert!(cache.by_rev.contains_key("new"), "kept under 64 entries");
+    }
+
+    #[test]
+    fn units_in_stays_in_the_buffer() {
+        let buf = [1u16, 2, 3, 4];
+        let at = |i: usize| buf.as_ptr().wrapping_add(i);
+        assert_eq!(units_in(&buf, at(1), 2), Some(&buf[1..3]));
+        assert_eq!(units_in(&buf, at(2), 1000), Some(&buf[2..]), "cut at the end");
+        assert_eq!(units_in(&buf, at(4), 1), Some(&[][..]));
+        assert_eq!(units_in(&buf, at(5), 1), None);
+        assert_eq!(units_in(&buf, buf.as_ptr().cast::<u8>().wrapping_add(1).cast(), 1), None, "misaligned");
+        assert_eq!(units_in(&buf[1..], at(0), 1), None, "before the buffer");
     }
 
     /// Lists the mixer's apps without changing them (run by hand).

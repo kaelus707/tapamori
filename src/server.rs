@@ -774,7 +774,14 @@ async fn run_action(st: &AppState, action: Action, approved: Option<&Integration
         return run_mic_mute(st).await.map(|_| ());
     }
     if let Action::MixerVolume { target, level } = action {
-        return run_mixer(st, move |mixer| mixer.set_volume(target, level)).await;
+        run_mixer(st, move |mixer| mixer.set_volume(target, level)).await?;
+        // Published at once, so the deck's slider does not fall back to the older polled level after the drag.
+        st.live.send_modify(|s| {
+            if let Some(app) = s.mixer.iter_mut().flatten().find(|app| app.target == target) {
+                app.volume = level;
+            }
+        });
+        return Ok(());
     }
     if let Action::MixerMute { target } = action {
         return run_mixer_mute(st, target).await.map(|_| ());
@@ -821,15 +828,23 @@ async fn run_mixer<T: Send + 'static>(
     }
 }
 
-/// Toggles an app's mute and lights its row at once.
+/// One mixer mute toggle at a time: two devices toggling at once would both read the old state and lose one.
+static MIXER_MUTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Toggles an app's mute and lights its row at once, in toggle order.
 async fn run_mixer_mute(st: &AppState, target: u64) -> Result<bool, Failure> {
-    let muted = run_mixer(st, move |mixer| mixer.toggle_mute(target)).await?;
-    st.live.send_modify(|s| {
-        if let Some(app) = s.mixer.iter_mut().flatten().find(|app| app.target == target) {
-            app.muted = muted;
-        }
-    });
-    Ok(muted)
+    let live = st.live.clone();
+    run_mixer(st, move |mixer| {
+        let _one = MIXER_MUTE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let muted = mixer.toggle_mute(target)?;
+        live.send_modify(|s| {
+            if let Some(app) = s.mixer.iter_mut().flatten().find(|app| app.target == target) {
+                app.muted = muted;
+            }
+        });
+        Ok(muted)
+    })
+    .await
 }
 
 /// Toggles the default microphones' mute off the async threads and publishes the new state at once, in toggle order.
@@ -1992,10 +2007,14 @@ async fn get_cover(State(st): State<Shared>, UrlPath(rev): UrlPath<String>, head
     }
 }
 
-/// An app's icon in the volume mixer, for paired devices; a rev the mixer has not read is 404.
+/// An app's icon in the volume mixer, for paired devices while a deck shows a mixer; a rev the mixer has not read is 404.
 async fn get_app_icon(State(st): State<Shared>, UrlPath(rev): UrlPath<String>, headers: HeaderMap) -> Response {
     if !authorized(&st, &headers) {
         return err(StatusCode::UNAUTHORIZED, "Not paired");
+    }
+    // Served only while a deck shows a mixer.
+    if !st.wants.mixer.load(std::sync::atomic::Ordering::Relaxed) {
+        return StatusCode::NOT_FOUND.into_response();
     }
     match st.mixer.icon(&rev) {
         Some(icon) => (
@@ -7287,6 +7306,10 @@ mod tests {
         assert_eq!(mixer_press(&f, &t, &rev, json!({ "id": 0, "cmd": "volume", "target": SPOTIFY, "value": 70 })).await, ok);
         assert_eq!(*f.mixer.calls.lock().unwrap(), [format!("volume {SPOTIFY} 70")]);
         assert!(f.calls.lock().unwrap().is_empty());
+        let addr = live_server(&f).await;
+        let mut ws = live_connect(addr, Some(&t)).await;
+        let v = live_json(next_msg(&mut ws).await);
+        assert_eq!((&v["mixer"][0]["volume"], &v["mixer"][1]["volume"]), (&json!(70), &json!(50)), "published at once");
         assert_eq!(mixer_press(&f, &t, &rev, json!({ "id": 0, "cmd": "volume", "target": "windows", "value": 30 })).await, ok);
         assert_eq!(mixer_press(&f, &t, &rev, json!({ "id": 0, "cmd": "mute", "target": "windows" })).await, ok);
         assert_eq!(*f.calls.lock().unwrap(), [Action::Volume { level: Some(30) }, Action::Mute]);
@@ -7304,6 +7327,19 @@ mod tests {
         let mut ws = live_connect(addr, Some(&t)).await;
         let v = live_json(next_msg(&mut ws).await);
         assert_eq!((&v["mixer"][0]["muted"], &v["mixer"][1]["muted"]), (&json!(true), &json!(false)));
+    }
+
+    #[tokio::test]
+    async fn mixer_mutes_at_once_are_serialized() {
+        let (f, t, rev) = mixer_fx().await;
+        let body = json!({ "id": 0, "cmd": "mute", "target": SPOTIFY });
+        // The fake reads, waits, then writes, as Windows does: unserialized, both would read unmuted.
+        let (a, b) = tokio::join!(mixer_press(&f, &t, &rev, body.clone()), mixer_press(&f, &t, &rev, body.clone()));
+        let mut muted = [a.1["muted"].clone(), b.1["muted"].clone()];
+        muted.sort_by_key(|m| m.as_bool());
+        assert_eq!(muted, [json!(false), json!(true)], "{a:?} {b:?}");
+        assert!(!f.mixer.read().unwrap()[0].muted, "toggled twice");
+        assert!(!f.state.live.borrow().mixer.as_ref().unwrap()[0].muted, "published in toggle order");
     }
 
     #[tokio::test]
@@ -7363,5 +7399,9 @@ mod tests {
         assert_eq!(h["content-type"], "image/png");
         assert_eq!(h["x-content-type-options"], "nosniff");
         assert_eq!(h["cache-control"], "private, max-age=31536000, immutable");
+        std::fs::write(&f.cfg, PLAIN_TOML).unwrap();
+        deck_rev(&f, &t).await;
+        let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "no deck shows a mixer");
     }
 }
