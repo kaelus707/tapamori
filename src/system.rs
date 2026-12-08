@@ -68,9 +68,14 @@ impl System for WinSystem {
     }
 
     fn install_update(&self, release: &update::Release) -> Result<(), String> {
-        update::install(release, &self.exe, &|exe| {
+        tray::set_updating(Some(&release.name));
+        let result = update::install(release, &self.exe, &|exe| {
             std::process::Command::new(exe).arg("--after-update").spawn().map(drop)
-        })?;
+        });
+        if result.is_err() {
+            tray::set_updating(None);
+        }
+        result?;
         // The tray's Quit flushes pairing; exiting then frees the lock and the port for the new process.
         tray::request_quit();
         let flush = self.flush.clone();
