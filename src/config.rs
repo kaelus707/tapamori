@@ -895,7 +895,8 @@ pub fn sniff_https(source: &str) -> bool {
         if line.starts_with('[') {
             break;
         }
-        if let Some(rest) = line.strip_prefix("https") {
+        let key = ["https", "\"https\"", "'https'"].into_iter().find_map(|key| line.strip_prefix(key));
+        if let Some(rest) = key {
             if let Some(value) = rest.trim_start().strip_prefix('=') {
                 return !value.trim().starts_with("false");
             }
@@ -1613,7 +1614,8 @@ fn rename_fields(
     match r {
         ObsRename::Scene { old, new } => match action {
             "obs_scene" | "obs_filter" => set(target, old, new),
-            "obs_source" => set(scene, old, new),
+            // A scene can also be nested in another scene as a source.
+            "obs_source" => set(scene, old, new) | set(target, old, new),
             _ => false,
         },
         ObsRename::Input { old, new } => match action {
@@ -1750,6 +1752,10 @@ https = true
         assert!(!sniff_https("httpsx = true
 "));
         assert!(!sniff_https(""));
+        assert!(sniff_https("\"https\" = true\n"));
+        assert!(sniff_https("'https'=true\n"));
+        assert!(!sniff_https("\"https\" = false\n"));
+        assert!(!sniff_https("\"httpsx\" = true\n"));
     }
 
     #[test]
@@ -2126,6 +2132,7 @@ stat = "cpu"
             [[button]]\nlabel='M'\naction='obs_mute'\ntarget='Mic'\n\
             [[button]]\nlabel='V'\naction='obs_volume'\ntarget='Mic'\n\
             [[button]]\nlabel='L'\naction='launch'\ntarget='Game'\n\
+            [[button]]\nlabel='N'\naction='obs_source'\ntarget='Game'\nscene='Main'\n\
             [[button]]\nlabel='X'\naction='multi'\n[[button.steps]]\naction='obs_scene'\ntarget='Game'\n";
         let mut e = parse_edit(src).unwrap();
         let t = |e: &EditConfig, i: usize| e.pages[0].buttons[i].target.clone().unwrap();
@@ -2134,8 +2141,10 @@ stat = "cpu"
         assert!(rename_obs(&mut e, &scene));
         assert_eq!(t(&e, 0), "Play");
         assert_eq!(e.pages[0].buttons[1].scene.as_deref(), Some("Play"));
-        assert_eq!(e.pages[0].buttons[6].steps.as_ref().unwrap()[0].target.as_deref(), Some("Play"));
+        assert_eq!(e.pages[0].buttons[7].steps.as_ref().unwrap()[0].target.as_deref(), Some("Play"));
         assert_eq!(t(&e, 5), "Game");
+        // A scene nested in another scene is a source with the scene's name.
+        assert_eq!((t(&e, 6), e.pages[0].buttons[6].scene.as_deref()), ("Play".into(), Some("Main")));
 
         let input = ObsRename::Input { old: "Mic".into(), new: "Mic 2".into() };
         assert!(rename_obs(&mut e, &input));
