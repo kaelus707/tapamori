@@ -10,6 +10,26 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
+## [0.24.0] - 2026-12-08
+
+Release candidate: v0.24.0-rc.1.
+
+### Added
+
+- Settings shows the certificate fingerprint (SHA-256) of the local certificate authority when HTTPS is on, and the setup page tells you to compare it with the one the iPad shows under More Details before you install the profile.
+- While an update downloads, the tray tooltip says "downloading" and Windows shows a notification, so the wait after "Yes, install" is no longer silent.
+- OBS keys follow renames: when you rename a scene, a source (input) or a filter in OBS, Tapamori changes the name in every button and macro step that uses it. It logs each change in the Overview log.
+
+### Changed
+
+- An OBS rename rewrites `tapamori.toml` through the editor's writer, so comments in a hand-written file are lost, as on any editor save. `tapamori.toml.bak` keeps the previous file.
+
+### Fixed
+
+- A `tapamori.toml` that does not parse no longer turns HTTPS off at startup; if the file says `https = true`, the deck stays on HTTPS and the Overview shows the parse error.
+- The one-click update no longer leaves a moment without `tapamori.exe`: the old file gets a second name first and the new one then replaces it in one step, so a power loss mid-update cannot break autostart or shortcuts.
+- The OBS record key shows the real elapsed time when a recording was paused or resumed before Tapamori connected, instead of a frozen 0:00.
+
 ## [0.23.0] - 2026-12-08
 
 Release candidate: v0.23.0-rc.1.
