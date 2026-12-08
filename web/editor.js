@@ -1049,10 +1049,12 @@ function renderTop() {
 
 function showIcon(v) {
   const r = document.querySelector('#icon-pick input[value="' + v + '"]');
-  if (r) r.checked = true;
+  if (r && !r.checked) r.checked = true;
   const url = "/app-icons/" + v + ".png";
-  document.querySelector('link[rel="icon"]').href = url;
-  document.querySelector("img.mark").src = url;
+  const fav = document.querySelector('link[rel="icon"]');
+  if (fav.getAttribute("href") !== url) fav.setAttribute("href", url);
+  const mark = document.querySelector("img.mark");
+  if (mark.getAttribute("src") !== url) mark.setAttribute("src", url);
 }
 
 function paintBar() {

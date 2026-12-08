@@ -394,7 +394,8 @@ impl TrayState<'_> {
             && !unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data()) }.as_bool()
         {
             logln!("[tray] could not change the tray icon");
-        }    }
+        }
+    }
 
     fn remove_icon(&self) {
         let previous = self.icon_state.replace(IconState::Stopped);

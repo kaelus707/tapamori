@@ -18,7 +18,7 @@
 - Tray ICO sizes 16, 20, 24, 32, 40, 48; EXE ICO (`assets/tapamori.ico`, Gate) 16, 20, 24, 32, 40, 48, 64, 128, 256. Tile PNGs 180, 192, 512, opaque truecolor (PNG color type 2, 8-bit).
 - `/icon.png`, `/icon-192.png`, `/icon-512.png` and `/app-icons/<value>.png` are public with `Cache-Control: no-cache`.
 - Source drawings (copy, do not redraw): `C:\Users\Phenix\AppData\Local\Temp\claude\79405a509b30cd1a\ff84ddc5-c1de-4d31-bed7-5a7ebb090f14\scratchpad\icons\` — leaf = `08-twin-leaf.svg`/`tile-08.svg`, flower = `09-four-leaf.svg`/`tile-09.svg`, gate = `10-gate-seal.svg`/`tile-10.svg`, tap = `11-tap-seal.svg`/`tile-11.svg`, seal = `12-carved-seal.svg`/`tile-12.svg`.
-- Build/test: Rust `cmd /c "%USERPROFILE%\.xwin-bin\cargo-msvc.cmd test"` (and `build`); JS `node --test web` from the worktree root. Use PowerShell; the Bash tool is broken. Do not run `cargo fmt`.
+- Build/test: Rust `cmd /c "%USERPROFILE%\.xwin-bin\cargo-msvc.cmd test"` (and `build`); JS `node --test (Get-ChildItem web\*.test.js).FullName` from the worktree root (the bare directory form fails on Node 24). Use PowerShell; the Bash tool is broken. Do not run `cargo fmt`.
 - Never use port 7878 for test instances; never trigger real PC actions (keys, volume, media, lock, URLs).
 - Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Work only in the worktree `E:\Development\Tapamori\.worktrees\app-icons` (branch `feat/app-icons`).
@@ -96,7 +96,7 @@
 
 **Interfaces:**
 - Consumes: `app_icons::tray_ico`, `AppIcon`, `AppState.icon`.
-- Produces: `pub fn tray::set_icon(icon: AppIcon)` (posts `WM_APP + 3` with the icon index in `WPARAM` to the tray window, like `request_quit`; no-op before the window exists); `tray::run(tooltip, start_icon: AppIcon, autostart_checked, on_command)`; `SmallIcon::from_ico(bytes: &[u8]) -> Result<SmallIcon, String>` (`LookupIconIdFromDirectoryEx` at `SM_CXSMICON`×`SM_CYSMICON`, then `CreateIconFromResourceEx`, owned).
+- Produces: `pub fn tray::set_icon(icon: AppIcon)` (posts `WM_APP + 3` with the icon index in `WPARAM` to the tray window, like `request_quit`; no-op before the window exists); `tray::run(tooltip, start_icon: AppIcon, autostart_checked, on_command)`; `SmallIcon::from_ico(bytes: &[u8]) -> Result<SmallIcon, String>` (entry picked by `ico_entry`: exact width, else smallest wider, else largest; `LookupIconIdFromDirectoryEx` expects the resource format, not file-format ICOs; then `CreateIconFromResourceEx`, owned).
 
 - [ ] **Step 1: Failing test** `every_tray_ico_makes_an_icon`: for each `AppIcon::ALL`, `SmallIcon::from_ico(tray_ico(icon))` is `Ok` with a non-null handle (real Windows call, harmless).
 - [ ] **Step 2:** Run → FAIL.

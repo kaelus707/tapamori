@@ -86,5 +86,5 @@ The drawings are used as they are. Polishing a drawing later only replaces its S
 ## Left to the builder
 
 - How the tray thread learns of a change: a `watch` channel on the shared state that `replace_deck` updates, read by a small forwarder that posts a window message to the tray, following the pattern of `request_quit`.
-- The exact Windows call to make an HICON from ICO bytes (`LookupIconIdFromDirectoryEx` + `CreateIconFromResourceEx`).
+- The exact Windows call to make an HICON from ICO bytes (pick the entry by width with `ico_entry`, then `CreateIconFromResourceEx`; `LookupIconIdFromDirectoryEx` expects the resource format, not file-format ICOs).
 - Tile layout and CSS of the radio group, within the app's existing styles.
