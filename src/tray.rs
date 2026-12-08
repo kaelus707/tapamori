@@ -4,7 +4,10 @@ use std::{
     cell::{Cell, RefCell},
     mem::size_of,
     ptr::null_mut,
-    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicPtr, Ordering},
+        Mutex,
+    },
 };
 use crate::{app_icons::tray_ico, config::AppIcon};
 use windows::{
@@ -20,8 +23,9 @@ use windows::{
         },
         UI::{
             Shell::{
-                ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
-                NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+                ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
+                NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                NOTIFYICONDATAW,
             },
             WindowsAndMessaging::{
                 AppendMenuW, ChangeWindowMessageFilterEx, CreateIconFromResourceEx, CreatePopupMenu,
@@ -46,12 +50,15 @@ const TITLE: PCWSTR = w!("Tapamori");
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_EVENT: u32 = WM_APP + 2;
 const WM_SET_ICON: u32 = WM_APP + 3;
+const WM_SET_UPDATING: u32 = WM_APP + 4;
 const ICON_RETRY_TIMER: usize = 1;
 const ICON_RETRY_INTERVAL_MS: u32 = 2_000;
 
 /// The running tray window, for `request_quit` from other threads.
 static WINDOW: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// The version being downloaded; the handler reads it so no pointer crosses `PostMessageW`.
+static UPDATING: Mutex<Option<String>> = Mutex::new(None);
 
 /// Quits through the tray's own Quit path (icon removed, pairing flushed), now or as soon as the tray
 /// loop is free again: a modal loop (menu, message box) swallows the wake-up but not the flag.
@@ -69,6 +76,42 @@ pub fn set_icon(icon: AppIcon) {
     let index = AppIcon::ALL.iter().position(|&i| i == icon).unwrap_or(0);
     if !hwnd.is_null() {
         let _ = unsafe { PostMessageW(Some(HWND(hwnd)), WM_SET_ICON, WPARAM(index), LPARAM(0)) };
+    }
+}
+
+/// Tells the user, from any thread, that an update is downloading (`None` restores the normal tooltip).
+pub fn set_updating(version: Option<&str>) {
+    *UPDATING.lock().unwrap_or_else(|e| e.into_inner()) = version.map(str::to_owned);
+    let hwnd = WINDOW.load(Ordering::SeqCst);
+    if !hwnd.is_null() {
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd)), WM_SET_UPDATING, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The tooltip and, while updating, the balloon `(title, text)`.
+fn updating_texts(base_tip: &str, version: Option<&str>) -> (String, Option<(String, String)>) {
+    match version {
+        Some(v) => (
+            format!("Tapamori – downloading v{v}…"),
+            Some((
+                "Updating Tapamori".into(),
+                format!("Downloading v{v}. Tapamori restarts when it is ready."),
+            )),
+        ),
+        None => (base_tip.into(), None),
+    }
+}
+
+/// Truncating UTF-16 copy that leaves room for the terminating NUL.
+fn copy_wide(dst: &mut [u16], s: &str) {
+    let mut offset = 0;
+    for character in s.chars() {
+        let end = offset + character.len_utf16();
+        if end >= dst.len() {
+            break;
+        }
+        character.encode_utf16(&mut dst[offset..end]);
+        offset = end;
     }
 }
 
@@ -179,20 +222,13 @@ pub fn run(
         uCallbackMessage: WM_TRAY_CALLBACK,
         ..Default::default()
     };
-    let mut offset = 0;
-    for character in tooltip.chars() {
-        let end = offset + character.len_utf16();
-        if end >= icon.szTip.len() {
-            break;
-        }
-        character.encode_utf16(&mut icon.szTip[offset..end]);
-        offset = end;
-    }
+    copy_wide(&mut icon.szTip, tooltip);
 
     let state = TrayState {
         instance,
         taskbar_created,
         icon,
+        tip: tooltip.to_owned(),
         small_icon: RefCell::new(small_icon),
         icon_state: Cell::new(IconState::Pending),
         autostart_checked,
@@ -306,6 +342,8 @@ struct TrayState<'a> {
     taskbar_created: u32,
     /// Template without `hIcon`; `data()` adds the current handle for each call.
     icon: NOTIFYICONDATAW,
+    /// The start tooltip, restored when an update ends.
+    tip: String,
     /// Never borrowed across a Win32 call: Shell_NotifyIconW can re-enter the window proc.
     small_icon: RefCell<SmallIcon>,
     icon_state: Cell<IconState>,
@@ -375,11 +413,16 @@ impl TrayState<'_> {
         }
     }
 
+    /// Also carries the downloading tooltip, so an icon change or an Explorer restart keeps it.
     fn data(&self) -> NOTIFYICONDATAW {
-        NOTIFYICONDATAW {
+        let version = UPDATING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut data = NOTIFYICONDATAW {
             hIcon: self.small_icon.borrow().handle,
+            szTip: [0; 128],
             ..self.icon
-        }
+        };
+        copy_wide(&mut data.szTip, &updating_texts(&self.tip, version.as_deref()).0);
+        data
     }
 
     /// On error the old icon stays.
@@ -394,6 +437,24 @@ impl TrayState<'_> {
             && !unsafe { Shell_NotifyIconW(NIM_MODIFY, &self.data()) }.as_bool()
         {
             logln!("[tray] could not change the tray icon");
+        }
+    }
+
+    fn show_updating(&self) {
+        if self.icon_state.get() != IconState::Added {
+            return;
+        }
+        let version = UPDATING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (_, balloon) = updating_texts(&self.tip, version.as_deref());
+        let mut data = self.data();
+        if let Some((title, text)) = balloon {
+            data.uFlags |= NIF_INFO;
+            copy_wide(&mut data.szInfoTitle, &title);
+            copy_wide(&mut data.szInfo, &text);
+            data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        }
+        if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+            logln!("[tray] could not update the tray tooltip");
         }
     }
 
@@ -430,6 +491,10 @@ unsafe extern "system" fn window_proc(
         let taskbar_created = message == state.taskbar_created;
         if taskbar_created || (message == WM_TIMER && wparam.0 == ICON_RETRY_TIMER) {
             state.try_add_icon(taskbar_created);
+            return LRESULT(0);
+        }
+        if message == WM_SET_UPDATING {
+            state.show_updating();
             return LRESULT(0);
         }
         if message == WM_SET_ICON {
@@ -586,6 +651,22 @@ fn last_error(action: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updating_texts_rules() {
+        let base = "Tapamori – http://x";
+        assert_eq!(
+            updating_texts(base, Some("0.25.0")),
+            (
+                "Tapamori – downloading v0.25.0…".into(),
+                Some((
+                    "Updating Tapamori".into(),
+                    "Downloading v0.25.0. Tapamori restarts when it is ready.".into()
+                ))
+            )
+        );
+        assert_eq!(updating_texts(base, None), (base.into(), None));
+    }
 
     #[test]
     fn icon_registration_retries_until_added_or_stopped() {

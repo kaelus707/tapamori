@@ -7,7 +7,7 @@ use crate::lan::{lan_urls, qr_svg};
 use crate::listener::{Certs, Peer};
 use crate::obs::{self, ObsCommand, ObsError, ObsReply};
 use crate::pairing::{self, same_secret, Change, PairResult, Pairing};
-use crate::{system::System, update};
+use crate::{system::System, tls, update};
 use axum::{
     body::Bytes,
     extract::{
@@ -337,6 +337,52 @@ fn reload_config(st: &Shared, deck: &mut Deck) -> Option<String> {
             }
             Some(e)
         }
+    }
+}
+
+/// Rewrites tapamori.toml so keys follow a name OBS changed, then publishes the deck as `reload_config` does.
+pub fn apply_obs_rename(st: &AppState, url: &str, rename: &obs::ObsRename) {
+    let (old, new) = match rename {
+        obs::ObsRename::Scene { old, new } | obs::ObsRename::Input { old, new } | obs::ObsRename::Filter { old, new, .. } => (old, new),
+    };
+    // The deck lock also serializes saves; save_with_backup uses fixed temp names.
+    let mut deck = st.deck.lock().unwrap();
+    let rewritten = std::fs::read(&st.config_path)
+        .map_err(|e| e.to_string())
+        .and_then(|current| {
+            let (file, mut edit) = config::parse_models(std::str::from_utf8(&current).map_err(|e| e.to_string())?)?;
+            // Queued before a switch of OBS server: the names belong to the other OBS.
+            if file.obs.as_ref().map(|o| o.url.as_str()) != Some(url) {
+                logln!("[obs] rename from a previous OBS connection skipped");
+                return Ok(None);
+            }
+            if !config::rename_obs(&mut edit, rename) {
+                return Ok(None);
+            }
+            let toml = config::to_toml(&edit)?;
+            // Parsed before the save, so a file the deck cannot load is never written.
+            let parsed = config::parse(&toml)?;
+            let saved = config::save_with_backup(&st.config_path, &toml, |disk| disk == current.as_slice())
+                .map_err(|e| e.to_string())?;
+            Ok(Some((parsed, saved)))
+        });
+    match rewritten {
+        Ok(None) => {}
+        Ok(Some((_, config::Saved::Conflict))) => {
+            logln!("[obs] tapamori.toml changed on disk; rename \"{old}\" skipped");
+        }
+        Ok(Some((parsed, saved))) => {
+            if let config::Saved::BackupAt(kept) = saved {
+                logln!(
+                    "[obs] could not replace tapamori.toml.bak; the previous file is kept as {}",
+                    kept.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+            logln!("[obs] renamed \"{old}\" to \"{new}\" in tapamori.toml");
+            replace_deck(st, &mut deck, parsed);
+            *st.last_error.lock().unwrap() = None;
+        }
+        Err(e) => logln!("[obs] could not apply rename: {e}"),
     }
 }
 
@@ -1267,6 +1313,7 @@ async fn editor_status(State(st): State<Shared>) -> Response {
         "discord": discord_status(&st),
         "error": error,
         "autostart": st.system.autostart(),
+        "ca_fingerprint": st.certs.lock().unwrap().as_ref().map(|c| tls::fingerprint(c.ca_der())),
     });
     ([(header::CACHE_CONTROL, "no-store")], Json(status)).into_response()
 }
@@ -2626,6 +2673,54 @@ mod tests {
         assert_eq!(persisted.tokens, [token, new_token]);
     }
 
+    const RENAME_TOML: &str = "[obs]\n[[button]]\nlabel='Scene'\naction='obs_scene'\ntarget='Game'\n";
+
+    const OBS_URL: &str = "ws://127.0.0.1:4455";
+
+    #[tokio::test]
+    async fn obs_rename_from_another_connection_writes_nothing() {
+        let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
+        apply_obs_rename(&f.state, "ws://other:4455", &scene_rename());
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), RENAME_TOML);
+        assert!(!f.cfg.with_extension("toml.bak").exists());
+    }
+
+    fn scene_rename() -> obs::ObsRename {
+        obs::ObsRename::Scene { old: "Game".into(), new: "Play".into() }
+    }
+
+    #[tokio::test]
+    async fn obs_rename_rewrites_the_toml_and_reloads() {
+        let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
+        apply_obs_rename(&f.state, OBS_URL, &scene_rename());
+        let saved = config::parse(&std::fs::read_to_string(&f.cfg).unwrap()).unwrap();
+        let play = Action::ObsScene { scene: "Play".into() };
+        assert_eq!(saved.pages[0].buttons[0].action, play);
+        assert_eq!(f.state.deck.lock().unwrap().pages[0].buttons[0].action, play);
+        assert_eq!(std::fs::read_to_string(f.cfg.with_extension("toml.bak")).unwrap(), RENAME_TOML);
+    }
+
+    #[tokio::test]
+    async fn obs_rename_without_a_match_writes_nothing() {
+        let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
+        let mtime = || std::fs::metadata(&f.cfg).unwrap().modified().unwrap();
+        let before = mtime();
+        apply_obs_rename(&f.state, OBS_URL, &obs::ObsRename::Scene { old: "Other".into(), new: "Play".into() });
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), RENAME_TOML);
+        assert_eq!(mtime(), before);
+        assert!(!f.cfg.with_extension("toml.bak").exists());
+    }
+
+    #[tokio::test]
+    async fn obs_rename_skips_a_broken_toml() {
+        let f = fx_with(RENAME_TOML, config::parse(RENAME_TOML).unwrap());
+        std::fs::write(&f.cfg, "columns = \n").unwrap();
+        apply_obs_rename(&f.state, OBS_URL, &scene_rename());
+        assert_eq!(std::fs::read_to_string(&f.cfg).unwrap(), "columns = \n");
+        let game = Action::ObsScene { scene: "Game".into() };
+        assert_eq!(f.state.deck.lock().unwrap().pages[0].buttons[0].action, game);
+    }
+
     #[tokio::test]
     async fn broken_toml_keeps_last_valid_deck() {
         let f = fx();
@@ -3017,6 +3112,7 @@ mod tests {
                 "discord": "off",
                 "error": null,
                 "autostart": true,
+                "ca_fingerprint": null,
             }),
         );
         std::fs::write(&f.state.config_path, "port = [").unwrap();
@@ -4574,6 +4670,17 @@ mod tests {
         assert_eq!(send(&f, LOCAL, lan_get("/api/deck")).await.0, StatusCode::UNAUTHORIZED);
         let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
         assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn editor_status_shows_the_ca_fingerprint_once_https_made_it() {
+        let f = fx();
+        let (_, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert!(v["ca_fingerprint"].is_null(), "{v}");
+        set_https(&f.state, true).unwrap();
+        let der = f.state.certs.lock().unwrap().as_ref().unwrap().ca_der().to_vec();
+        let (_, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert_eq!(v["ca_fingerprint"], tls::fingerprint(&der));
     }
 
     #[tokio::test]

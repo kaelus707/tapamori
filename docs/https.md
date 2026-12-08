@@ -21,7 +21,7 @@ On each iPad, once:
 
 1. Open the deck address as before (`http://…`, or scan the QR code). Tapamori shows the setup page.
 2. **Download the certificate** and tap Allow.
-3. **Install it:** Settings → Profile Downloaded → Install.
+3. **Install it:** Settings → Profile Downloaded. Before you tap Install, open More Details and check that the SHA-256 fingerprint matches the one in the Tapamori app on your PC (Settings).
 4. **Trust it:** Settings → General → About → Certificate Trust Settings → turn on "Tapamori Local CA".
 5. Back on the setup page, **Continue** becomes available once the iPad trusts the certificate. It opens the deck at `https://…` and brings the pairing along, so no new code is needed.
 

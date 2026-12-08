@@ -258,28 +258,58 @@ fn verified(path: &Path, expected: &[u8; 32]) -> bool {
     }
 }
 
-/// Renames the running EXE to `.old` and `new` into its place, then starts it; undoes both on failure.
+/// Links the running EXE as `.old`, then renames `new` over it in one step, so `tapamori.exe` always exists.
+/// Without hard links, for a read-only EXE or when that step fails, it renames the EXE away first. Starts the new EXE; undoes the swap on failure.
 pub fn swap_and_restart(
     exe: &Path,
     new: &Path,
     spawn: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<(), String> {
-    swap_with(exe, new, spawn, &|from, to| fs::rename(from, to))
+    swap_with(exe, new, spawn, &|from, to| fs::rename(from, to), &|from, to| fs::hard_link(from, to))
 }
 
-/// `swap_and_restart` with the rename injectable, so tests can make the restore fail.
+/// `swap_and_restart` with rename and link injectable, so tests can make them fail.
 fn swap_with(
     exe: &Path,
     new: &Path,
     spawn: &dyn Fn(&Path) -> io::Result<()>,
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    link: &dyn Fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), String> {
     let old = exe.with_file_name(OLD_FILE);
-    // Windows lets a running EXE be renamed, not deleted; rename replaces a stale `.old`.
-    if let Err(error) = rename(exe, &old) {
-        logln!("[update] could not rename {}: {error}", exe.display());
-        let _ = fs::remove_file(new);
-        return Err(NOT_REPLACED.into());
+    // A hard link needs a free name; a stale `.old` is deletable once its process has exited.
+    let _ = fs::remove_file(&old);
+    // A read-only EXE can be moved but not replaced, so it takes the two renames.
+    let linked_in = if fs::metadata(exe).is_ok_and(|meta| meta.permissions().readonly()) {
+        logln!("[update] tapamori.exe is read-only; renaming instead");
+        false
+    } else {
+        match link(exe, &old) {
+            Ok(()) => match rename(new, exe) {
+                Ok(()) => true,
+                Err(error) => {
+                    if fs::remove_file(&old).is_err() {
+                        logln!("[update] could not move the new EXE in: {error}");
+                        let _ = fs::remove_file(new);
+                        return Err(NOT_REPLACED.into());
+                    }
+                    logln!("[update] could not replace in one step ({error}); renaming instead");
+                    false
+                }
+            },
+            Err(error) => {
+                logln!("[update] no hard link ({error}); renaming instead");
+                false
+            }
+        }
+    };
+    // Windows lets a running EXE be renamed, not deleted.
+    if !linked_in {
+        if let Err(error) = rename(exe, &old) {
+            logln!("[update] could not rename {}: {error}", exe.display());
+            let _ = fs::remove_file(new);
+            return Err(NOT_REPLACED.into());
+        }
     }
     let undo = |error: String, message: &str| -> Result<(), String> {
         logln!("[update] {error}");
@@ -292,8 +322,10 @@ fn swap_with(
         let _ = fs::remove_file(new);
         Err(message.into())
     };
-    if let Err(error) = rename(new, exe) {
-        return undo(format!("could not move the new EXE in: {error}"), NOT_REPLACED);
+    if !linked_in {
+        if let Err(error) = rename(new, exe) {
+            return undo(format!("could not move the new EXE in: {error}"), NOT_REPLACED);
+        }
     }
     if let Err(error) = spawn(exe) {
         return undo(
@@ -1393,6 +1425,110 @@ mod tests {
         }
     }
 
+    fn no_link(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("no links"))
+    }
+
+    fn real_link(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::hard_link(from, to)
+    }
+
+    fn swap_dir() -> (PathBuf, PathBuf, PathBuf) {
+        let dir = temp_dir();
+        let exe = dir.join("tapamori.exe");
+        let new = dir.join("tapamori.exe.new");
+        fs::write(&exe, b"MZold").unwrap();
+        fs::write(&new, b"MZnew").unwrap();
+        (dir, exe, new)
+    }
+
+    #[test]
+    fn swap_with_link_never_removes_the_exe_name() {
+        let (dir, exe, new) = swap_dir();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let rename = |from: &Path, to: &Path| {
+            let result = fs::rename(from, to);
+            seen.borrow_mut().push(exe.exists());
+            result
+        };
+        let spawn = |_: &Path| Ok(());
+        assert_eq!(swap_with(&exe, &new, &spawn, &rename, &real_link), Ok(()));
+        assert!(!seen.borrow().is_empty() && seen.borrow().iter().all(|&present| present));
+        assert_eq!(fs::read(&exe).unwrap(), b"MZnew");
+        assert_eq!(fs::read(dir.join("tapamori.exe.old")).unwrap(), b"MZold");
+        assert!(!new.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn swap_with_link_falls_back_when_moving_in_fails() {
+        let (dir, exe, new) = swap_dir();
+        let failed = std::cell::Cell::new(false);
+        // Only the first new→exe rename, the one after the link, fails.
+        let rename = |from: &Path, to: &Path| {
+            if from == new && to == exe && !failed.replace(true) {
+                return Err(std::io::Error::other("injected"));
+            }
+            fs::rename(from, to)
+        };
+        let spawn = |_: &Path| Ok(());
+        assert_eq!(swap_with(&exe, &new, &spawn, &rename, &real_link), Ok(()));
+        assert!(failed.get());
+        assert_eq!(fs::read(&exe).unwrap(), b"MZnew");
+        assert_eq!(fs::read(dir.join("tapamori.exe.old")).unwrap(), b"MZold");
+        assert!(!new.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn swap_skips_the_link_for_a_read_only_exe() {
+        let (dir, exe, new) = swap_dir();
+        let set_read_only = |path: &Path, on: bool| {
+            let mut permissions = fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(on);
+            fs::set_permissions(path, permissions).unwrap();
+        };
+        set_read_only(&exe, true);
+        let linked = std::cell::Cell::new(false);
+        let link = |from: &Path, to: &Path| {
+            linked.set(true);
+            fs::hard_link(from, to)
+        };
+        let spawn = |_: &Path| Ok(());
+        let result = swap_with(&exe, &new, &spawn, &|a, b| fs::rename(a, b), &link);
+        let old = dir.join("tapamori.exe.old");
+        if old.exists() {
+            set_read_only(&old, false);
+        }
+        assert_eq!(result, Ok(()));
+        assert!(!linked.get());
+        assert_eq!(fs::read(&exe).unwrap(), b"MZnew");
+        assert_eq!(fs::read(&old).unwrap(), b"MZold");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn swap_with_link_rolls_back_when_spawn_fails() {
+        let (dir, exe, new) = swap_dir();
+        let spawn = |_: &Path| Err(std::io::Error::other("no"));
+        assert_eq!(
+            swap_with(&exe, &new, &spawn, &|a, b| fs::rename(a, b), &real_link),
+            Err("Could not start the new version. Nothing was changed.".into())
+        );
+        assert_untouched(&dir, &exe);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn swap_with_link_replaces_a_stale_old() {
+        let (dir, exe, new) = swap_dir();
+        fs::write(dir.join("tapamori.exe.old"), b"MZstale").unwrap();
+        let spawn = |_: &Path| Ok(());
+        assert_eq!(swap_with(&exe, &new, &spawn, &|a, b| fs::rename(a, b), &real_link), Ok(()));
+        assert_eq!(fs::read(dir.join("tapamori.exe.old")).unwrap(), b"MZold");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn swap_keeps_old_and_new_when_the_restore_fails() {
         let dir = temp_dir();
@@ -1403,7 +1539,7 @@ mod tests {
         fs::write(&new, b"MZnew").unwrap();
         let rename = rename_failing(vec![(new.clone(), exe.clone()), (old.clone(), exe.clone())]);
         assert_eq!(
-            swap_with(&exe, &new, &no_spawn, &rename),
+            swap_with(&exe, &new, &no_spawn, &rename, &no_link),
             Err("Could not replace tapamori.exe. Rename tapamori.exe.old back to tapamori.exe.".into())
         );
         assert_eq!(fs::read(&old).unwrap(), b"MZold");
@@ -1421,7 +1557,7 @@ mod tests {
         fs::write(&new, b"MZnew").unwrap();
         let rename = rename_failing(vec![(new.clone(), exe.clone())]);
         assert_eq!(
-            swap_with(&exe, &new, &no_spawn, &rename),
+            swap_with(&exe, &new, &no_spawn, &rename, &no_link),
             Err("Could not replace tapamori.exe. Nothing was changed.".into())
         );
         assert_untouched(&dir, &exe);
@@ -1439,7 +1575,7 @@ mod tests {
         let rename = rename_failing(vec![(old.clone(), exe.clone())]);
         let spawn = |_: &Path| Err(std::io::Error::other("no"));
         assert_eq!(
-            swap_with(&exe, &new, &spawn, &rename),
+            swap_with(&exe, &new, &spawn, &rename, &no_link),
             Err("Could not replace tapamori.exe. Rename tapamori.exe.old back to tapamori.exe.".into())
         );
         assert_eq!(fs::read(&old).unwrap(), b"MZold");
@@ -1542,7 +1678,7 @@ mod tests {
             spawned.borrow_mut().push(path.to_owned());
             Ok(())
         };
-        assert_eq!(swap_and_restart(&exe, &new, &spawn), Ok(()));
+        assert_eq!(swap_with(&exe, &new, &spawn, &|a, b| fs::rename(a, b), &no_link), Ok(()));
         assert_eq!(fs::read(&exe).unwrap(), b"MZnew");
         assert_eq!(fs::read(dir.join("tapamori.exe.old")).unwrap(), b"MZold");
         assert!(!new.exists());
@@ -1559,7 +1695,7 @@ mod tests {
         fs::write(&new, b"MZnew").unwrap();
         let spawn = |_: &Path| Err(std::io::Error::other("no"));
         assert_eq!(
-            swap_and_restart(&exe, &new, &spawn),
+            swap_with(&exe, &new, &spawn, &|a, b| fs::rename(a, b), &no_link),
             Err("Could not start the new version. Nothing was changed.".into())
         );
         assert_untouched(&dir, &exe);

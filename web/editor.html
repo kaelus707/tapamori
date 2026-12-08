@@ -232,6 +232,11 @@
       <p class="hint" id="port-hint">Applies after restarting Tapamori</p>
       <label class="check"><input id="https" type="checkbox" role="switch" aria-describedby="https-hint"> Encrypted connection (HTTPS)</label>
       <p class="hint" id="https-hint">iPads set up the certificate once from the deck address</p>
+      <div id="ca-fp-row" class="fp" hidden>
+        <p class="hint">Certificate fingerprint (SHA-256)</p>
+        <code id="ca-fp" class="fp-value"></code>
+        <p class="hint">Compare it on the iPad: Settings → General → VPN &amp; Device Management → Tapamori Local CA → More Details.</p>
+      </div>
     </div>
   </section>
 

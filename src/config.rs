@@ -1,5 +1,6 @@
 use crate::keys::parse_keys;
 use crate::layout::{self, Cell, Size};
+use crate::obs::ObsRename;
 use crate::symbols::is_symbol;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::collections::HashMap;
@@ -888,6 +889,22 @@ fn error_section(src: &str, at: usize) -> Option<&'static str> {
         .map(|(name, _)| name)
 }
 
+/// Best-effort read of the top-level `https` key from a toml that does not parse, so a typo cannot silently drop TLS.
+pub fn sniff_https(source: &str) -> bool {
+    for line in source.lines().map(str::trim_start) {
+        if line.starts_with('[') {
+            break;
+        }
+        let key = ["https", "\"https\"", "'https'"].into_iter().find_map(|key| line.strip_prefix(key));
+        if let Some(rest) = key {
+            if let Some(value) = rest.trim_start().strip_prefix('=') {
+                return !value.trim().starts_with("false");
+            }
+        }
+    }
+    false
+}
+
 pub fn parse(src: &str) -> Result<Deck, String> {
     parse_models(src).map(|(deck, _)| deck)
 }
@@ -1567,6 +1584,50 @@ struct TomlPage<'a> {
     button: Vec<EditButton>,
 }
 
+/// Follows an OBS rename in every button and macro step; true if anything changed.
+pub fn rename_obs(edit: &mut EditConfig, rename: &ObsRename) -> bool {
+    let mut changed = false;
+    for button in edit.pages.iter_mut().flat_map(|p| p.buttons.iter_mut()) {
+        changed |= rename_fields(&button.action, &mut button.target, &mut button.scene, &mut button.filter, rename);
+        for step in button.steps.iter_mut().flatten() {
+            let action = step.action.clone().unwrap_or_default();
+            changed |= rename_fields(&action, &mut step.target, &mut step.scene, &mut step.filter, rename);
+        }
+    }
+    changed
+}
+
+fn rename_fields(
+    action: &str,
+    target: &mut Option<String>,
+    scene: &mut Option<String>,
+    filter: &mut Option<String>,
+    r: &ObsRename,
+) -> bool {
+    fn set(field: &mut Option<String>, old: &str, new: &str) -> bool {
+        if field.as_deref() != Some(old) {
+            return false;
+        }
+        *field = Some(new.to_owned());
+        true
+    }
+    match r {
+        ObsRename::Scene { old, new } => match action {
+            "obs_scene" | "obs_filter" => set(target, old, new),
+            // A scene can also be nested in another scene as a source.
+            "obs_source" => set(scene, old, new) | set(target, old, new),
+            _ => false,
+        },
+        ObsRename::Input { old, new } => match action {
+            "obs_mute" | "obs_volume" | "obs_source" | "obs_filter" => set(target, old, new),
+            _ => false,
+        },
+        ObsRename::Filter { source, old, new } => {
+            action == "obs_filter" && target.as_deref() == Some(source) && set(filter, old, new)
+        }
+    }
+}
+
 pub fn to_toml(c: &EditConfig) -> Result<String, String> {
     let out = TomlOut {
         port: c.port,
@@ -1667,6 +1728,35 @@ pub fn save_with_backup(path: &Path, contents: &str, unchanged: impl FnOnce(&[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sniff_https_reads_top_level_only_and_fails_closed() {
+        assert!(sniff_https("port = 7878
+https = true
+columns = 
+"));
+        assert!(sniff_https("https=true # on
+"));
+        assert!(sniff_https("  https = \"yes\"
+"));
+        assert!(sniff_https("https = tru
+"));
+        assert!(!sniff_https("https = false
+"));
+        assert!(!sniff_https("# https = true
+port = 1
+"));
+        assert!(!sniff_https("[obs]
+https = true
+"));
+        assert!(!sniff_https("httpsx = true
+"));
+        assert!(!sniff_https(""));
+        assert!(sniff_https("\"https\" = true\n"));
+        assert!(sniff_https("'https'=true\n"));
+        assert!(!sniff_https("\"https\" = false\n"));
+        assert!(!sniff_https("\"httpsx\" = true\n"));
+    }
 
     #[test]
     fn overlap_is_line_error() {
@@ -2031,6 +2121,44 @@ stat = "cpu"
         ] {
             assert!(!valid_image_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn rename_obs_follows_scene_input_and_filter() {
+        let src = "[obs]\n\
+            [[button]]\nlabel='S'\naction='obs_scene'\ntarget='Game'\n\
+            [[button]]\nlabel='C'\naction='obs_source'\ntarget='Cam'\nscene='Game'\n\
+            [[button]]\nlabel='F'\naction='obs_filter'\ntarget='Mic'\nfilter='Gate'\n\
+            [[button]]\nlabel='M'\naction='obs_mute'\ntarget='Mic'\n\
+            [[button]]\nlabel='V'\naction='obs_volume'\ntarget='Mic'\n\
+            [[button]]\nlabel='L'\naction='launch'\ntarget='Game'\n\
+            [[button]]\nlabel='N'\naction='obs_source'\ntarget='Game'\nscene='Main'\n\
+            [[button]]\nlabel='X'\naction='multi'\n[[button.steps]]\naction='obs_scene'\ntarget='Game'\n";
+        let mut e = parse_edit(src).unwrap();
+        let t = |e: &EditConfig, i: usize| e.pages[0].buttons[i].target.clone().unwrap();
+
+        let scene = ObsRename::Scene { old: "Game".into(), new: "Play".into() };
+        assert!(rename_obs(&mut e, &scene));
+        assert_eq!(t(&e, 0), "Play");
+        assert_eq!(e.pages[0].buttons[1].scene.as_deref(), Some("Play"));
+        assert_eq!(e.pages[0].buttons[7].steps.as_ref().unwrap()[0].target.as_deref(), Some("Play"));
+        assert_eq!(t(&e, 5), "Game");
+        // A scene nested in another scene is a source with the scene's name.
+        assert_eq!((t(&e, 6), e.pages[0].buttons[6].scene.as_deref()), ("Play".into(), Some("Main")));
+
+        let input = ObsRename::Input { old: "Mic".into(), new: "Mic 2".into() };
+        assert!(rename_obs(&mut e, &input));
+        assert_eq!((t(&e, 2), t(&e, 3), t(&e, 4)), ("Mic 2".into(), "Mic 2".into(), "Mic 2".into()));
+
+        let other = ObsRename::Filter { source: "Other".into(), old: "Gate".into(), new: "x".into() };
+        assert!(!rename_obs(&mut e, &other));
+        let filter = ObsRename::Filter { source: "Mic 2".into(), old: "Gate".into(), new: "Noise gate".into() };
+        assert!(rename_obs(&mut e, &filter));
+        assert_eq!(e.pages[0].buttons[2].filter.as_deref(), Some("Noise gate"));
+
+        let case = ObsRename::Input { old: "mic".into(), new: "x".into() };
+        assert!(!rename_obs(&mut e, &case));
+        parse(&to_toml(&e).unwrap()).unwrap();
     }
 
     #[test]

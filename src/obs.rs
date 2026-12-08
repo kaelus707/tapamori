@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::{
     net::TcpStream,
-    sync::{mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     time::{self, Instant, MissedTickBehavior},
 };
 use tokio_tungstenite::{
@@ -100,6 +100,14 @@ pub fn db_to_def(db: f64) -> f64 {
     }
 }
 
+/// A rename OBS reported; the deck follows it in `tapamori.toml`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObsRename {
+    Scene { old: String, new: String },
+    Input { old: String, new: String },
+    Filter { source: String, old: String, new: String },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObsCommand {
     SetScene(String),
@@ -184,6 +192,7 @@ pub struct ObsHandle {
     commands: mpsc::Sender<Command>,
     request_timeout: Duration,
     studio_toggle: Arc<tokio::sync::Mutex<()>>,
+    renames: broadcast::Sender<(String, ObsRename)>,
 }
 
 impl ObsHandle {
@@ -202,6 +211,10 @@ impl ObsHandle {
 
     pub fn settings(&self) -> Option<ObsSettings> {
         self.settings.borrow().clone()
+    }
+
+    pub fn renames(&self) -> broadcast::Receiver<(String, ObsRename)> {
+        self.renames.subscribe()
     }
 
     /// With `approved`, the worker answers `Changed` instead of sending `cmd` on a session with other settings.
@@ -264,6 +277,7 @@ fn channels(timing: Timing) -> (ObsHandle, Worker) {
     let (settings_tx, settings) = watch::channel(None);
     let (state, state_rx) = watch::channel(None);
     let (command_tx, commands) = mpsc::channel(32);
+    let (renames, _) = broadcast::channel(16);
     (
         ObsHandle {
             settings: settings_tx,
@@ -271,12 +285,14 @@ fn channels(timing: Timing) -> (ObsHandle, Worker) {
             commands: command_tx,
             request_timeout: timing.request,
             studio_toggle: Default::default(),
+            renames: renames.clone(),
         },
         Worker {
             settings,
             state,
             commands,
             timing,
+            renames,
         },
     )
 }
@@ -505,6 +521,16 @@ fn timer_from(active: bool, status: &Value) -> Option<(u64, Instant)> {
     status["outputDuration"].as_u64().filter(|_| active).map(|ms| (ms, Instant::now()))
 }
 
+/// A pause or resume before the recording is known: the elapsed time is only in GetRecordStatus.
+fn record_requery(recording_before: bool, d: &Value) -> bool {
+    !recording_before
+        && d["eventType"] == "RecordStateChanged"
+        && matches!(
+            d["eventData"]["outputState"].as_str(),
+            Some("OBS_WEBSOCKET_OUTPUT_PAUSED" | "OBS_WEBSOCKET_OUTPUT_RESUMED")
+        )
+}
+
 fn replace_if_changed<T: PartialEq>(current: &mut T, new: T) -> bool {
     if *current == new {
         return false;
@@ -519,6 +545,12 @@ fn apply_event(state: &mut ObsState, d: &Value) -> bool {
         Some("CurrentProgramSceneChanged") => data["sceneName"]
             .as_str()
             .is_some_and(|name| replace_if_changed(&mut state.scene, Some(name.to_owned()))),
+        Some("SceneNameChanged") => {
+            let (Some(old), Some(new)) = (data["oldSceneName"].as_str(), data["sceneName"].as_str()) else {
+                return false;
+            };
+            state.scene.as_deref() == Some(old) && replace_if_changed(&mut state.scene, Some(new.to_owned()))
+        }
         Some("RecordStateChanged") => {
             let (active, paused) = match data["outputState"].as_str() {
                 // A pause event can report outputActive false while the recording still exists.
@@ -640,6 +672,7 @@ struct Worker {
     state: watch::Sender<Option<ObsState>>,
     commands: mpsc::Receiver<Command>,
     timing: Timing,
+    renames: broadcast::Sender<(String, ObsRename)>,
 }
 
 impl Worker {
@@ -668,7 +701,7 @@ impl Worker {
                     let result = tokio::select! {
                         biased;
                         _ = self.settings.changed() => Err(SessionEnd::ConfigChanged),
-                        result = serve(&mut socket, &settings, &mut self.commands, &self.state, &self.timing, &secrets) => result,
+                        result = serve(&mut socket, &settings, &mut self.commands, &self.state, &self.renames, &self.timing, &secrets) => result,
                     };
                     self.state.send_replace(None);
                     match result {
@@ -1144,6 +1177,7 @@ async fn serve(
     session: &ObsSettings,
     commands: &mut mpsc::Receiver<Command>,
     state: &watch::Sender<Option<ObsState>>,
+    renames: &broadcast::Sender<(String, ObsRename)>,
     timing: &Timing,
     secrets: &[String],
 ) -> Result<(), SessionEnd> {
@@ -1189,6 +1223,12 @@ async fn serve(
                             }
                             Some(5) => {
                                 let kind = d["eventType"].as_str();
+                                // Published first: a failed re-query below ends the session, and a reconnect reads no renames.
+                                if let Some(rename) = rename_of(d) {
+                                    // No receiver is fine: nothing follows renames then.
+                                    let _ = renames.send((session.url.clone(), rename));
+                                }
+                                let mut record_dropped = false;
                                 // A mute reply OBS read before this event is stale: drop its request.
                                 if matches!(kind, Some("InputMuteStateChanged" | "InputCreated" | "InputRemoved" | "InputNameChanged")) {
                                     let touched = [&d["eventData"]["inputName"], &d["eventData"]["oldInputName"]].map(Value::as_str);
@@ -1197,7 +1237,9 @@ async fn serve(
                                     });
                                 } else if matches!(kind, Some("ReplayBufferStateChanged" | "VirtualcamStateChanged" | "StudioModeStateChanged" | "RecordStateChanged")) {
                                     requests.pending.retain(|_, pending| {
-                                        !matches!(pending, Pending::Query(query) if query.superseded_by(d))
+                                        let stale = matches!(pending, Pending::Query(query) if query.superseded_by(d));
+                                        record_dropped |= stale && matches!(pending, Pending::Query(Query::Record));
+                                        !stale
                                     });
                                 }
                                 let data = &d["eventData"];
@@ -1258,9 +1300,14 @@ async fn serve(
                                     }
                                     _ => {}
                                 }
+                                let recording_before = state.borrow().as_ref().is_some_and(|s| s.recording);
                                 state.send_if_modified(|current| {
                                     current.as_mut().is_some_and(|current| apply_event(current, d))
                                 });
+                                // A dropped status query is read again: only its reply has the elapsed time.
+                                if record_dropped || record_requery(recording_before, d) {
+                                    send_query(socket, &mut requests, deadline, Query::Record).await?;
+                                }
                             }
                             _ => {}
                         }
@@ -1302,6 +1349,22 @@ async fn send_query(
     let (kind, data) = query.request();
     let message = requests.message(kind, data, Pending::Query(query));
     before_deadline(deadline, socket.send(message)).await
+}
+
+/// The rename a scene, input or filter name event reports; `None` if a field is missing.
+fn rename_of(d: &Value) -> Option<ObsRename> {
+    let data = &d["eventData"];
+    let name = |key: &str| data[key].as_str().map(str::to_owned);
+    Some(match d["eventType"].as_str()? {
+        "SceneNameChanged" => ObsRename::Scene { old: name("oldSceneName")?, new: name("sceneName")? },
+        "InputNameChanged" => ObsRename::Input { old: name("oldInputName")?, new: name("inputName")? },
+        "SourceFilterNameChanged" => ObsRename::Filter {
+            source: name("sourceName")?,
+            old: name("oldFilterName")?,
+            new: name("filterName")?,
+        },
+        _ => return None,
+    })
 }
 
 /// The new state a scene item or filter event reports for a configured pair: `(is_item, key, on)`.
@@ -1374,6 +1437,8 @@ pub mod fake {
         state: ObsState,
         record_directory: PathBuf,
         hold_mute_replies: bool,
+        /// Holds the next reply to a request of this type until after the next event.
+        hold_next: Option<String>,
         /// Refuses the next request of this type with this code and comment.
         fail_next: Option<(String, i64, String)>,
         /// Closes the connection, unanswered, on the next request of this type.
@@ -1390,6 +1455,7 @@ pub mod fake {
             record_directory: std::env::temp_dir()
                 .join(format!("tapamori-fake-records-{}", rand::random::<u64>())),
             hold_mute_replies: false,
+            hold_next: None,
             fail_next: None,
             drop_on: None,
             state: ObsState {
@@ -1473,6 +1539,14 @@ pub mod fake {
             state.record_paused = Some(paused);
         }
 
+        /// Sets what GetRecordStatus reports: recording, paused and the elapsed time.
+        pub fn set_record(&self, active: bool, paused: bool, ms: u64) {
+            let state = &mut self.shared.lock().unwrap().state;
+            state.recording = active;
+            state.record_paused = Some(paused);
+            state.record_ms = Some((ms, Instant::now()));
+        }
+
         pub fn fail_next(&self, request_type: &str, code: i64, comment: &str) {
             self.shared.lock().unwrap().fail_next = Some((request_type.into(), code, comment.into()));
         }
@@ -1539,6 +1613,11 @@ pub mod fake {
         /// Holds the next GetInputMute reply, read now, until after the next event.
         pub fn hold_mute_replies(&self, hold: bool) {
             self.shared.lock().unwrap().hold_mute_replies = hold;
+        }
+
+        /// Holds the next reply to a request of this type until after the next event.
+        pub fn hold_next(&self, request_type: &str) {
+            self.shared.lock().unwrap().hold_next = Some(request_type.into());
         }
     }
 
@@ -1629,7 +1708,8 @@ pub mod fake {
                     return None;
                 }
                 let forced = shared.fail_next.take_if(|(kind, ..)| request["requestType"] == kind.as_str());
-                let hold = shared.hold_mute_replies && request["requestType"] == "GetInputMute";
+                let hold = (shared.hold_mute_replies && request["requestType"] == "GetInputMute")
+                    || shared.hold_next.take_if(|kind| request["requestType"] == kind.as_str()).is_some();
                 let Shared {
                     state,
                     record_directory,
@@ -1714,7 +1794,7 @@ pub mod fake {
         match kind {
             "GetCurrentProgramScene" => Ok((json!({"currentProgramSceneName": state.scene}), None)),
             "GetRecordStatus" => Ok((
-                json!({"outputActive": state.recording, "outputPaused": state.record_paused.unwrap_or(false)}),
+                json!({"outputActive": state.recording, "outputPaused": state.record_paused.unwrap_or(false), "outputDuration": state.record_ms.map(|(ms, _)| ms)}),
                 None,
             )),
             "GetStreamStatus" => Ok((json!({"outputActive": state.streaming}), None)),
@@ -2546,6 +2626,73 @@ mod tests {
                 .collect()
         }
 
+        #[test]
+        fn record_requery_only_when_the_recording_was_unknown() {
+            let event = |state: &str| json!({"eventType": "RecordStateChanged", "eventData": {"outputState": state}});
+            let (paused, resumed, started) = (
+                event("OBS_WEBSOCKET_OUTPUT_PAUSED"),
+                event("OBS_WEBSOCKET_OUTPUT_RESUMED"),
+                event("OBS_WEBSOCKET_OUTPUT_STARTED"),
+            );
+            assert!(record_requery(false, &paused) && record_requery(false, &resumed));
+            assert!(!record_requery(true, &paused) && !record_requery(true, &resumed));
+            assert!(!record_requery(false, &started));
+        }
+
+        #[tokio::test]
+        async fn early_pause_reads_the_record_status_again() {
+            let (fake, obs) = connected().await;
+            fake.set_record(true, true, 600_000);
+            fake.event("RecordStateChanged", json!({"outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_PAUSED"}));
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| s.record_ms.is_some_and(|(ms, _)| ms >= 600_000) && s.record_paused == Some(true))
+            })
+            .await;
+            assert_eq!(requests_of(&fake, &["GetRecordStatus"]).len(), 2);
+        }
+
+        #[tokio::test]
+        async fn pause_and_resume_before_the_record_reply_read_the_status_again() {
+            let (fake, obs) = connected().await;
+            fake.set_record(true, false, 600_000);
+            fake.hold_next("GetRecordStatus");
+            fake.event("RecordStateChanged", json!({"outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_PAUSED"}));
+            timeout(Duration::from_secs(2), async {
+                while requests_of(&fake, &["GetRecordStatus"]).len() < 2 {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("no second GetRecordStatus");
+            // RESUMED reaches Tapamori before the held reply to the pause's query.
+            fake.event("RecordStateChanged", json!({"outputActive": true, "outputState": "OBS_WEBSOCKET_OUTPUT_RESUMED"}));
+            wait_state(&obs, |s| {
+                s.is_some_and(|s| s.record_ms.is_some_and(|(ms, _)| ms >= 600_000) && s.record_paused == Some(false))
+            })
+            .await;
+            assert_eq!(requests_of(&fake, &["GetRecordStatus"]).len(), 3);
+        }
+
+        #[tokio::test]
+        async fn active_scene_rename_keeps_the_scene() {
+            let (fake, obs) = connected().await;
+            fake.event("SceneNameChanged", json!({"oldSceneName": "Other", "sceneName": "X"}));
+            fake.event("SceneNameChanged", json!({"oldSceneName": "Szene A", "sceneName": "Play"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.scene.as_deref() == Some("Play"))).await;
+        }
+
+        #[tokio::test]
+        async fn pause_while_recording_known_sends_no_query() {
+            let fake = fake::start("127.0.0.1:0", None).await;
+            fake.set_record(true, false, 1_000);
+            let obs = spawn_with(Timing::FAST);
+            obs.configure(Some(settings(&fake, None, &["Mic"])));
+            wait_state(&obs, |s| s.is_some_and(|s| s.recording && s.inputs_muted.contains_key("Mic"))).await;
+            fake.event("RecordStateChanged", json!({"outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_PAUSED"}));
+            wait_state(&obs, |s| s.is_some_and(|s| s.record_paused == Some(true))).await;
+            assert_eq!(requests_of(&fake, &["GetRecordStatus"]).len(), 1);
+        }
+
         #[tokio::test]
         async fn toggle_source_sends_get_id_get_enabled_then_set_opposite() {
             let (fake, obs) = connected().await;
@@ -2687,6 +2834,31 @@ mod tests {
             fake.set_filter("Cam", "Blur", None);
             fake.event("SourceFilterRemoved", json!({"sourceName": "Cam", "filterName": "Blur"}));
             wait_state(&obs, |s| s.is_some_and(|s| s.filters.is_empty())).await;
+        }
+
+        #[tokio::test]
+        async fn rename_events_are_published() {
+            let (fake, obs) = connected().await;
+            let mut renames = obs.renames();
+            // An event that lacks a field yields nothing.
+            fake.event("SceneNameChanged", json!({"sceneName": "B"}));
+            fake.event("SceneNameChanged", json!({"oldSceneName": "A", "sceneName": "B"}));
+            fake.event("InputNameChanged", json!({"oldInputName": "Mic", "inputName": "Mic 2"}));
+            fake.event("SourceFilterNameChanged", json!({"sourceName": "Mic 2", "oldFilterName": "G", "filterName": "H"}));
+            let mut got = Vec::new();
+            for _ in 0..3 {
+                let (url, rename) = time::timeout(Duration::from_secs(2), renames.recv()).await.unwrap().unwrap();
+                assert_eq!(url, fake.url);
+                got.push(rename);
+            }
+            assert_eq!(
+                got,
+                [
+                    ObsRename::Scene { old: "A".into(), new: "B".into() },
+                    ObsRename::Input { old: "Mic".into(), new: "Mic 2".into() },
+                    ObsRename::Filter { source: "Mic 2".into(), old: "G".into(), new: "H".into() },
+                ]
+            );
         }
 
         #[tokio::test]
