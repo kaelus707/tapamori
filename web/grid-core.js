@@ -3,10 +3,10 @@
 var TapamoriGrid = (function () {
   'use strict';
 
-  // Default size and smallest sizes per kind ('key', 'volume', 'player:compact', 'player:cover'). A kind may have
+  // Default size and smallest sizes per kind ('key', 'volume', 'player:compact', 'player:cover', 'mixer'). A kind may have
   // several smallest shapes: a size is allowed when it reaches one of them. A player takes any size: its content scales
   // to the card on the deck. Mirrors src/layout.rs.
-  var DEFAULTS = { volume: [0, 1], 'player:compact': [0, 2], 'player:cover': [0, 4] }; // width 0 = full
+  var DEFAULTS = { volume: [0, 1], 'player:compact': [0, 2], 'player:cover': [0, 4], mixer: [0, 3] }; // width 0 = full
   var MINS = { volume: [[2, 1]] };
   var MAX_ROW = 100;
 
@@ -79,7 +79,7 @@ var TapamoriGrid = (function () {
   // A player lists its own sizes (small to large) instead of the key sizes.
   function sizeOptions(kind, columns) {
     var b = bounds(kind, columns), out = [], seen = {};
-    var player = kind.indexOf('player') === 0;
+    var player = kind.indexOf('player') === 0 || kind === 'mixer';
     var fixed = player ? [['1x1', 1, 1], ['2x1', 2, 1], ['2x2', 2, 2], ['3x2', 3, 2], ['2x3', 2, 3], ['4x2', 4, 2], ['4x4', 4, 4]] : [['1x1', 1, 1], ['2x1', 2, 1], ['1x2', 1, 2], ['2x2', 2, 2], ['4x2', 4, 2]];
     [['Default', b.w, b.h]].concat(fixed, [['Full width', columns, b.h]]).forEach(function (o) {
       var key = o[1] + 'x' + o[2];

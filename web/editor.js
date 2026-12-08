@@ -19,13 +19,13 @@ const ACTIONS = {
   volume_up: [], volume_down: [], mute: [], play_pause: [], next: [], previous: [], lock: [], volume: [],
   obs_scene: ["target"], obs_mute: ["target"], obs_volume: ["target"], obs_source: ["target", "scene"], obs_filter: ["target", "filter"], obs_record: [], obs_stream: [],
   obs_replay: [], obs_replay_save: [], obs_virtualcam: [], obs_studio: [], obs_transition: [], obs_record_pause: [], obs_screenshot: [],
-  now_playing: [], stat: ["stat"], player: [],
+  now_playing: [], stat: ["stat"], player: [], mixer: [],
   discord_mute: ["keys"], discord_deafen: ["keys"], discord_sound: [], mic_mute: [], audio_output: ["target"],
 };
 // Discord's default keybinds (config.rs); the keys field shows them as placeholder, even under the preset.
 const DISCORD_KEYS = { discord_mute: "Ctrl+Shift+F13", discord_deafen: "Ctrl+Shift+F14" };
 const STATS = { cpu: "CPU", ram: "RAM", clock: "Clock" };
-const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_volume", "obs_source", "obs_filter", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "discord_mute", "discord_deafen", "discord_sound", "mic_mute", "audio_output"];
+const NO_REPEAT = ["volume", "page", "obs_scene", "obs_record", "obs_stream", "obs_mute", "obs_volume", "obs_source", "obs_filter", "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "text", "url", "multi", "now_playing", "stat", "player", "mixer", "discord_mute", "discord_deafen", "discord_sound", "mic_mute", "audio_output"];
 // What `target` means per action: the field's name and its example.
 const TARGET_FIELD = {
   launch: ["Target", "C:\\Program Files\\App\\app.exe"],
@@ -46,7 +46,7 @@ const STEP_ACTIONS = ["launch", "hotkey", "text", "url", "volume_up", "volume_do
   "obs_replay", "obs_replay_save", "obs_virtualcam", "obs_studio", "obs_transition", "obs_record_pause", "obs_screenshot", "discord_mute", "discord_deafen", "discord_sound", "mic_mute", "audio_output"];
 // Each key's category, derived from the action as on the deck (data-cat).
 const CAT = {
-  play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media",
+  play_pause: "media", next: "media", previous: "media", mute: "media", volume_up: "media", volume_down: "media", volume: "media", now_playing: "media", player: "media", mixer: "media", mixer_volume: "media", mixer_mute: "media",
   discord_mute: "media", discord_deafen: "media", discord_sound: "media", mic_mute: "media", app_volume: "media",
   launch: "app", url: "app", hotkey: "key", text: "key", multi: "key", lock: "system", page: "system", stat: "tile",
 };
@@ -1104,7 +1104,7 @@ function renderPages() {
 
 const colsOf = (pg) => Math.max(1, Math.min(12, Math.round(pg.columns ?? cfg.columns) || 1));
 const isSlider = (k) => k.action === "volume" || k.action === "obs_volume"; // both lay out and draw as the volume slider
-const kindOf = (k) => (isSlider(k) ? "volume" : k.action === "player" ? (k.layout === "cover" ? "player:cover" : "player:compact") : "key");
+const kindOf = (k) => (isSlider(k) ? "volume" : k.action === "player" ? (k.layout === "cover" ? "player:cover" : "player:compact") : k.action === "mixer" ? "mixer" : "key");
 const specOf = (k) => ({ kind: kindOf(k), row: k.row, col: k.col, size: k.size });
 /** The cell of each key as the deck will lay it out. A draft the server would refuse still draws, from the kinds' defaults. */
 function cellsOf(pg, cols = colsOf(pg)) {
@@ -1597,8 +1597,8 @@ function renderForm() {
   $("b-earlier").disabled = sel.b === 0;
   $("b-later").disabled = sel.b === page().buttons.length - 1;
   $("f-repeat-row").hidden = NO_REPEAT.includes(k.action);
-  // A player takes no image; its two layouts are its two presets.
-  $("f-image-row").hidden = k.action === "player";
+  // A player or mixer takes no image; its two layouts are its two presets.
+  $("f-image-row").hidden = k.action === "player" || k.action === "mixer";
   $("f-layout-row").hidden = k.action !== "player";
   // From the layout, not the matched preset: an own label or an unknown layout would leave the select blank.
   if (k.action === "player") $("f-layout").value = k.layout === "cover" ? "player-cover" : "player-compact";

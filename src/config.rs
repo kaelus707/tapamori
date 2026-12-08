@@ -136,6 +136,17 @@ pub enum Action {
     Player {
         layout: PlayerLayout,
     },
+    /// Volume mixer card: one slider and mute per playing app.
+    Mixer,
+    /// One mixer row's volume; made by the server from a mixer press, never parsed from the TOML.
+    MixerVolume {
+        target: u64,
+        level: u8,
+    },
+    /// One mixer row's mute toggle; made by the server, never parsed from the TOML.
+    MixerMute {
+        target: u64,
+    },
     /// Display tile: shows a live value, does nothing when pressed.
     Stat {
         stat: StatKind,
@@ -465,6 +476,11 @@ impl Deck {
     pub fn shows_media(&self) -> bool {
         self.buttons()
             .any(|b| matches!(b.action, Action::NowPlaying | Action::Player { .. }))
+    }
+
+    /// True if any top-level button is `mixer`.
+    pub fn shows_mixer(&self) -> bool {
+        self.buttons().any(|b| b.action == Action::Mixer)
     }
 
     /// The `stat` of every `stat` tile, sorted and without duplicates.
@@ -1275,6 +1291,12 @@ fn parse_action(
             };
             Action::Player { layout }
         }
+        "mixer" => {
+            if b.image.is_some() {
+                return Err(err(span, "`mixer` does not take `image`".into()));
+            }
+            Action::Mixer
+        }
         "stat" => {
             let stat = match b.stat.as_ref().map(|f| f.get_ref()) {
                 Some(toml::Value::String(v)) if v == "cpu" => StatKind::Cpu,
@@ -1311,7 +1333,7 @@ fn parse_step(
         ("col", s.col.is_some()),
         ("size", s.size.is_some()),
         ("steps", s.steps.is_some()),
-        // A stat or player step says `cannot be a step` below instead.
+        // A stat, player or mixer step says `cannot be a step` below instead.
         ("stat", s.stat.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "stat")),
         ("layout", s.layout.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "player")),
         ("scene", s.scene.is_some() && s.action.as_ref().is_none_or(|a| a.get_ref() != "obs_source")),
@@ -1351,7 +1373,7 @@ fn parse_step(
             let name = act.get_ref();
             if matches!(
                 name.as_str(),
-                "multi" | "page" | "volume" | "obs_volume" | "now_playing" | "stat" | "player"
+                "multi" | "page" | "volume" | "obs_volume" | "now_playing" | "stat" | "player" | "mixer"
             ) {
                 return Err(err(format!("`{name}` cannot be a step")));
             }
@@ -1472,6 +1494,7 @@ fn parse_button(
                 | Action::Url { .. }
                 | Action::NowPlaying
                 | Action::Player { .. }
+                | Action::Mixer
                 | Action::Stat { .. }
                 | Action::DiscordMute { .. }
                 | Action::DiscordDeafen { .. }
@@ -2023,6 +2046,57 @@ https = true
             }
             assert_eq!(parse(&written).unwrap(), parse(&src).unwrap());
         }
+    }
+
+    #[test]
+    fn mixer_parses() {
+        let deck = parse("[[button]]
+label='Mix'
+action='mixer'
+").unwrap();
+        assert_eq!(deck.pages[0].buttons[0].action, Action::Mixer);
+        assert!(deck.shows_mixer());
+        assert!(!parse("[[button]]
+label='M'
+action='mute'
+").unwrap().shows_mixer());
+    }
+
+    #[test]
+    fn mixer_rejects_fields() {
+        for (field, message) in [
+            ("image='a.png'", "`mixer` does not take `image`"),
+            ("repeat=true", "`mixer` does not take `repeat`"),
+            ("layout='cover'", "only `player` takes `layout`"),
+        ] {
+            let error = parse(&format!("[[button]]
+label='Mix'
+action='mixer'
+{field}
+")).unwrap_err();
+            assert!(error.ends_with(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn mixer_not_a_step() {
+        let src = "[[button]]
+label='Macro'
+action='multi'
+[[button.steps]]
+action='mixer'
+";
+        assert!(parse(src).unwrap_err().ends_with("step 1: `mixer` cannot be a step"));
+    }
+
+    #[test]
+    fn mixer_round_trip() {
+        let src = "[[button]]
+label='Mix'
+action='mixer'
+";
+        let written = to_toml(&parse_edit(src).unwrap()).unwrap();
+        assert_eq!(parse(&written).unwrap(), parse(src).unwrap());
     }
 
     #[test]

@@ -292,6 +292,9 @@ fn category(a: &Action) -> &'static str {
         | Action::AppVolume { .. }
         | Action::NowPlaying
         | Action::Player { .. }
+        | Action::Mixer
+        | Action::MixerVolume { .. }
+        | Action::MixerMute { .. }
         | Action::DiscordMute { .. }
         | Action::DiscordDeafen { .. }
         | Action::DiscordSound
@@ -414,6 +417,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         Action::Multi { .. } => Some("multi"),
                         Action::NowPlaying => Some("now_playing"),
                         Action::Player { .. } => Some("player"),
+                        Action::Mixer => Some("mixer"),
                         Action::Stat { .. } => Some("stat"),
                         Action::DiscordSound => Some("discord_sound"),
                         Action::MicMute => Some("mic_mute"),

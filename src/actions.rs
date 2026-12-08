@@ -118,7 +118,8 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::MicMute => Err("The microphone mute is handled by the server".into()),
         Action::AudioOutput { .. } => Err("The audio output is switched by the server".into()),
         Action::DiscordSound =>Err("Discord sound is handled by the server".into()),
-        Action::Player { .. } => Err("player buttons need a player command".into()),
+        Action::Player { .. } | Action::Mixer => Err("player buttons need a player command".into()),
+        Action::MixerVolume { .. } | Action::MixerMute { .. } => Err("not implemented".into()),
         Action::Stat { .. } => Err("Display tiles do nothing".into()),
         Action::Lock => unsafe { LockWorkStation() }
             .map_err(|error| format!("could not lock workstation: {error}")),
