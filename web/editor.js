@@ -418,6 +418,7 @@ async function save() {
     // A warning (the backup kept under another name) shows in the alert style; the save itself succeeded.
     showBar(data.warning || "", "error");
     if (data.restart) $("restart").hidden = false; // only a page reload hides it
+    loadAutostart(); // the fingerprint row appears once https made the CA
   } else {
     errorBar(status, data, status === 409);
   }
@@ -969,8 +970,11 @@ function sysMsg(text, err) {
 
 async function loadAutostart() {
   const { status, data } = await api("GET", "/api/editor/status");
-  if (status === 200 && data) $("autostart").checked = !!data.autostart;
-  else sysMsg(failText(status, data), true);
+  if (status === 200 && data) {
+    $("autostart").checked = !!data.autostart;
+    $("ca-fp").textContent = data.ca_fingerprint || "";
+    $("ca-fp-row").hidden = !data.ca_fingerprint;
+  } else sysMsg(failText(status, data), true);
 }
 
 /** The PUT can wait on a Windows message box (a legacy Startup shortcut), so the switch is locked until it ends. */

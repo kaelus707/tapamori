@@ -14,6 +14,7 @@ use rcgen::{
     GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, SanType,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 const CA_CRT: &str = "tapamori-ca.crt";
@@ -305,6 +306,11 @@ fn sorted(ips: Vec<Ipv4Addr>) -> Vec<Ipv4Addr> {
     ips
 }
 
+/// SHA-256 of a DER certificate as "AB CD ..", the form iOS shows under More Details.
+pub fn fingerprint(der: &[u8]) -> String {
+    Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +321,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tapamori-tls-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn fingerprint_is_upper_hex_pairs() {
+        assert_eq!(
+            fingerprint(b"abc"),
+            "BA 78 16 BF 8F 01 CF EA 41 41 40 DE 5D AE 22 23 B0 03 61 A3 96 17 7A 9C B4 10 FF 61 F2 00 15 AD"
+        );
     }
 
     #[test]

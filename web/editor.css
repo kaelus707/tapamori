@@ -365,6 +365,9 @@ input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .check { display: flex; align-items: center; gap: 8px; min-height: var(--target); color: var(--text); font-size: 14px; font-weight: 400; cursor: pointer; }
 .check input { flex: none; width: 16px; height: 16px; margin: 0; }
+.fp { display: flex; flex-direction: column; gap: 6px; }
+.fp .hint { margin: 0; }
+.fp-value { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--text); user-select: all; overflow-wrap: anywhere; }
 .hint { margin: -6px 0 0; color: var(--muted); font-size: 12px; }
 .row { display: flex; gap: 8px; }
 .row > .btn { flex: 1; }

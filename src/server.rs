@@ -7,7 +7,7 @@ use crate::lan::{lan_urls, qr_svg};
 use crate::listener::{Certs, Peer};
 use crate::obs::{self, ObsCommand, ObsError, ObsReply};
 use crate::pairing::{self, same_secret, Change, PairResult, Pairing};
-use crate::{system::System, update};
+use crate::{system::System, tls, update};
 use axum::{
     body::Bytes,
     extract::{
@@ -1267,6 +1267,7 @@ async fn editor_status(State(st): State<Shared>) -> Response {
         "discord": discord_status(&st),
         "error": error,
         "autostart": st.system.autostart(),
+        "ca_fingerprint": st.certs.lock().unwrap().as_ref().map(|c| tls::fingerprint(c.ca_der())),
     });
     ([(header::CACHE_CONTROL, "no-store")], Json(status)).into_response()
 }
@@ -3017,6 +3018,7 @@ mod tests {
                 "discord": "off",
                 "error": null,
                 "autostart": true,
+                "ca_fingerprint": null,
             }),
         );
         std::fs::write(&f.state.config_path, "port = [").unwrap();
@@ -4574,6 +4576,17 @@ mod tests {
         assert_eq!(send(&f, LOCAL, lan_get("/api/deck")).await.0, StatusCode::UNAUTHORIZED);
         let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
         assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn editor_status_shows_the_ca_fingerprint_once_https_made_it() {
+        let f = fx();
+        let (_, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert!(v["ca_fingerprint"].is_null(), "{v}");
+        set_https(&f.state, true).unwrap();
+        let der = f.state.certs.lock().unwrap().as_ref().unwrap().ca_der().to_vec();
+        let (_, v, _, _) = send(&f, LOCAL, editor_req(&f, "GET", "/api/editor/status", None)).await;
+        assert_eq!(v["ca_fingerprint"], tls::fingerprint(&der));
     }
 
     #[tokio::test]
