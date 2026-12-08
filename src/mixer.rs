@@ -213,21 +213,22 @@ fn session_app(control: &IAudioSessionControl2, system: bool) -> Option<(String,
     Some((key, Some(path)))
 }
 
-/// Whether an indirect `@file,-id` name is safe to resolve: a package resource or a local DLL. Any app can set
-/// its display name, and a UNC path would make Tapamori load a remote DLL (and leak NTLM credentials).
+/// Whether an indirect name is safe to resolve: a DLL under the Windows folder or a package resource. Any app can
+/// set its display name, and a UNC path (or a drive mapped to a share) would make Tapamori load a remote DLL and
+/// leak NTLM credentials; any other DLL name falls back to the exe's description.
 fn resolvable_indirect(text: &str) -> bool {
     let Some(rest) = text.strip_prefix('@') else { return false };
-    if rest.starts_with('{') {
-        return true;
+    if let Some(package) = rest.strip_prefix('{') {
+        let end = if package.contains('?') { '?' } else { '}' };
+        let name = package.split(end).next().unwrap_or_default();
+        let name_ok = name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        return !name.is_empty() && name_ok && package.contains('}');
     }
-    let file = rest.split(',').next().unwrap_or_default();
-    let lower = file.to_ascii_lowercase();
-    // `X:\` only: `\\host`, `//host`, `\\?\` and `\\.\` all start with a slash, a relative name is searched for.
-    let drive = matches!(file.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic());
-    lower.starts_with("%systemroot%") || lower.starts_with("%windir%") || drive
+    let lower = rest.to_ascii_lowercase();
+    lower.starts_with("%systemroot%\\") || lower.starts_with("%windir%\\")
 }
 
-/// The session's display name, with a local indirect `@dll,-id` string resolved; other indirect strings give `None`.
+/// The session's display name, with a safe indirect `@dll,-id` string resolved; other indirect strings give `None`.
 fn display_name(control: &IAudioSessionControl2) -> Option<String> {
     let raw = unsafe { control.GetDisplayName() }.ok()?;
     if raw.is_null() {
@@ -418,12 +419,13 @@ mod tests {
     }
 
     #[test]
-    fn only_local_indirect_names_are_resolved() {
+    fn only_system_and_package_indirect_names_are_resolved() {
         for ok in [
             "@%SystemRoot%\\System32\\AudioSrv.Dll,-202",
             "@%windir%\\system32\\x.dll,-1",
+            "@%WINDIR%\\System32\\x.dll,-1",
             "@{Microsoft.Foo_8wekyb3d8bbwe?ms-resource://x}",
-            "@C:\\Program Files\\A\\a.dll,-1",
+            "@{Microsoft.Foo_1.0.0.0_x64__8wekyb3d8bbwe?ms-resource://x}",
         ] {
             assert!(resolvable_indirect(ok), "{ok}");
         }
@@ -434,6 +436,13 @@ mod tests {
             "@\\\\.\\C:\\x.dll,-1",
             "@relative.dll,-1",
             "@C:x.dll,-1",
+            "@C:\\Program Files\\A\\a.dll,-1",
+            "@C:/x.dll,-1",
+            "@%windir%x.dll,-1",
+            "@{\\\\host\\share?ms-resource://x}",
+            "@{a:b?x}",
+            "@{}",
+            "@{abc",
             "@",
             "Spotify",
         ] {
