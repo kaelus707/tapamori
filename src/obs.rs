@@ -1217,6 +1217,11 @@ async fn serve(
                             }
                             Some(5) => {
                                 let kind = d["eventType"].as_str();
+                                // Published first: a failed re-query below ends the session, and a reconnect reads no renames.
+                                if let Some(rename) = rename_of(d) {
+                                    // No receiver is fine: nothing follows renames then.
+                                    let _ = renames.send(rename);
+                                }
                                 // A mute reply OBS read before this event is stale: drop its request.
                                 if matches!(kind, Some("InputMuteStateChanged" | "InputCreated" | "InputRemoved" | "InputNameChanged")) {
                                     let touched = [&d["eventData"]["inputName"], &d["eventData"]["oldInputName"]].map(Value::as_str);
@@ -1293,10 +1298,6 @@ async fn serve(
                                 if record_requery(recording_before, d) {
                                     send_query(socket, &mut requests, deadline, Query::Record).await?;
                                 }
-                                if let Some(rename) = rename_of(d) {
-                                    // No receiver is fine: nothing follows renames then.
-                                    let _ = renames.send(rename);
-                                }
                             }
                             _ => {}
                         }
@@ -1340,7 +1341,7 @@ async fn send_query(
     before_deadline(deadline, socket.send(message)).await
 }
 
-/// The new state a scene item or filter event reports for a configured pair: `(is_item, key, on)`.
+/// The rename a scene, input or filter name event reports; `None` if a field is missing.
 fn rename_of(d: &Value) -> Option<ObsRename> {
     let data = &d["eventData"];
     let name = |key: &str| data[key].as_str().map(str::to_owned);
@@ -1356,6 +1357,7 @@ fn rename_of(d: &Value) -> Option<ObsRename> {
     })
 }
 
+/// The new state a scene item or filter event reports for a configured pair: `(is_item, key, on)`.
 fn watched_change(
     d: &Value,
     ids: &HashMap<(String, i64), String>,
