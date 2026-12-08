@@ -50,6 +50,12 @@ Without an `[obs]` section the OBS integration does not run.
 | `obs_screenshot` | Save a PNG of the program scene in OBS's recording folder, named `Tapamori yyyy-mm-dd hh-mm-ss.png`. | |
 
 ```toml
+[obs]
+url = "ws://127.0.0.1:4455"
+
+[[page]]
+name = "Stream"
+
 [[page.button]]
 label = "Scene Game"
 action = "obs_scene"

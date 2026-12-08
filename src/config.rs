@@ -3285,20 +3285,30 @@ repeat=false
 
     #[test]
     fn readme_examples_parse() {
-        let readme = include_str!("../README.md").replace("\r\n", "\n");
-        let blocks: Vec<&str> = readme.split("```toml\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
-        assert!(blocks.len() >= 4, "only {} TOML blocks in the README", blocks.len());
-        for (i, block) in blocks.iter().enumerate() {
-            if let Err(e) = parse(block) {
-                panic!("README TOML block {} does not parse: {e}\n{block}", i + 1);
+        let docs = [
+            ("README.md", include_str!("../README.md")),
+            ("docs/actions.md", include_str!("../docs/actions.md")),
+            ("docs/configuration.md", include_str!("../docs/configuration.md")),
+            ("docs/integrations.md", include_str!("../docs/integrations.md")),
+        ];
+        let mut count = 0;
+        for (name, text) in docs {
+            let text = text.replace("\r\n", "\n");
+            for (i, block) in text.split("```toml\n").skip(1).map(|b| b.split("```").next().unwrap()).enumerate() {
+                count += 1;
+                if let Err(e) = parse(block) {
+                    panic!("{name} TOML block {} does not parse: {e}\n{block}", i + 1);
+                }
             }
         }
+        assert!(count >= 8, "only {count} TOML blocks in the docs");
     }
 
     #[test]
     fn readme_macro_example_parses() {
-        let readme = include_str!("../README.md").replace("\r\n", "\n");
-        let block = readme.split("### Text, links and macros\n\n```toml\n").nth(1).expect("README example");
+        let readme = include_str!("../docs/actions.md").replace("\r\n", "\n");
+        let section = readme.split("## Text, links and macros\n").nth(1).expect("docs/actions.md section");
+        let block = section.split("```toml\n").nth(1).expect("docs/actions.md example");
         let d = parse(block.split("```").next().unwrap()).unwrap();
         let Action::Multi { steps } = &d.button(2).unwrap().action else { panic!("Go live is a macro") };
         assert_eq!(steps.last(), Some(&Step::Run(Action::Text { text: "We are live!\n".into() })));
