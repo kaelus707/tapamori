@@ -25,7 +25,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, ChangeWindowMessageFilterEx, CreateIconFromResourceEx, CreatePopupMenu,
-                CreateWindowExW, LookupIconIdFromDirectoryEx, LR_DEFAULTCOLOR,
+                CreateWindowExW, LR_DEFAULTCOLOR,
                 DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
                 GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer,
                 LoadImageW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
@@ -250,22 +250,29 @@ impl SmallIcon {
         unsafe {
             let width = GetSystemMetrics(SM_CXSMICON);
             let height = GetSystemMetrics(SM_CYSMICON);
-            let offset =
-                LookupIconIdFromDirectoryEx(bytes.as_ptr(), true, width, height, LR_DEFAULTCOLOR);
-            let count = bytes.get(4..6).map_or(0, |n| u16::from_le_bytes([n[0], n[1]]) as usize);
-            let le32 = |at: usize| bytes.get(at..at + 4).map(|n| u32::from_le_bytes(n.try_into().unwrap()) as usize);
-            let image = (0..count)
-                .find_map(|i| {
-                    let entry = 6 + i * 16;
-                    let (len, start) = (le32(entry + 8)?, le32(entry + 12)?);
-                    (offset > 0 && start == offset as usize).then(|| bytes.get(start..start + len)).flatten()
-                })
-                .ok_or_else(|| format!("no {width}x{height} entry in the tray icon (offset {offset})"))?;
+            let (_, image) = ico_entry(bytes, width.max(1) as u32)
+                .ok_or_else(|| format!("no usable entry for a {width}x{height} tray icon"))?;
             let handle = CreateIconFromResourceEx(image, true, 0x0003_0000, width, height, LR_DEFAULTCOLOR)
                 .map_err(|error| format!("could not make the tray icon: {error}"))?;
             Ok(Self { handle, owned: true })
         }
     }
+}
+
+/// The `(width, image bytes)` entry of a file-format ICO for a `size` px icon: the exact width,
+/// else the smallest wider one, else the largest. (`LookupIconIdFromDirectoryEx` wants the resource format.)
+fn ico_entry(ico: &[u8], size: u32) -> Option<(u32, &[u8])> {
+    let count = u16::from_le_bytes(ico.get(4..6)?.try_into().ok()?) as usize;
+    let entries = (0..count).filter_map(|i| {
+        let entry = ico.get(6 + i * 16..6 + i * 16 + 16)?;
+        let width = if entry[0] == 0 { 256 } else { entry[0] as u32 };
+        let le32 = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap()) as usize;
+        let (len, start) = (le32(8), le32(12));
+        Some((width, ico.get(start..start.checked_add(len)?)?))
+    });
+    let (wider, smaller): (Vec<_>, Vec<_>) = entries.partition(|&(width, _)| width >= size);
+    wider.into_iter().min_by_key(|&(width, _)| width)
+        .or_else(|| smaller.into_iter().max_by_key(|&(width, _)| width))
 }
 
 impl Drop for SmallIcon {
@@ -639,6 +646,20 @@ mod tests {
         for icon in AppIcon::ALL {
             let small = SmallIcon::from_ico(tray_ico(icon)).unwrap();
             assert!(!small.handle.is_invalid(), "{}", icon.as_str());
+        }
+    }
+
+    #[test]
+    fn ico_entry_picks_exact_then_next_wider_then_largest() {
+        for icon in AppIcon::ALL {
+            let ico = tray_ico(icon);
+            for size in [16, 20, 24, 32, 40, 48] {
+                let (width, image) = ico_entry(ico, size).unwrap();
+                assert_eq!(width, size, "{} {size}", icon.as_str());
+                assert_eq!(&image[..8], b"\x89PNG\r\n\x1a\n", "{} {size}", icon.as_str());
+            }
+            assert_eq!(ico_entry(ico, 18).unwrap().0, 20, "{}", icon.as_str());
+            assert_eq!(ico_entry(ico, 64).unwrap().0, 48, "{}", icon.as_str());
         }
     }
 
