@@ -1,6 +1,7 @@
 //! HTTP API: pairing, deck and press with bearer auth, plus the embedded web UI.
 use crate::audio::{LiveState, MediaControl, PlayerCmd, Repeat, MEDIA_COMMAND_TIMED_OUT, MEDIA_COMMAND_TIMEOUT, PLAYER_CHANGED};
-use crate::config::{self, Action, Deck, EditConfig, StatKind, Step};
+use crate::app_icons::tile_png;
+use crate::config::{self, Action, AppIcon, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
 use crate::lan::{lan_urls, qr_svg};
 use crate::listener::{Certs, Peer};
@@ -64,6 +65,8 @@ pub struct AppState {
     pub system: Arc<dyn System>,
     /// HTTPS on now; the listener reads it for every TLS connection.
     pub https: tokio::sync::watch::Sender<bool>,
+    /// The deck's app icon; the tray follows it.
+    pub icon: tokio::sync::watch::Sender<AppIcon>,
     /// The server certificate, made when HTTPS is first turned on (the CA lives next to tapamori.toml).
     pub certs: Certs,
     /// Why HTTPS is on without a certificate (startup could not make it); shown in the editor's status.
@@ -255,9 +258,24 @@ fn deck_revision(deck: &Deck, images_dir: &Path) -> String {
 fn replace_deck(st: &AppState, deck: &mut Deck, new: Deck) {
     let changed = *deck != new;
     *deck = new;
+    let icon = deck.icon;
+    st.icon.send_if_modified(|current| std::mem::replace(current, icon) != icon);
     sync_integrations(st, deck);
     if changed {
         st.live.send_modify(|_| {});
+    }
+}
+
+/// The deck's current icon as a home-screen tile.
+fn home_icon(st: &AppState, size: u32) -> Response {
+    asset("image/png", tile_png(st.deck.lock().unwrap().icon, size))
+}
+
+/// `/app-icons/<value>.png`: the editor's picker previews, whatever the deck uses now.
+async fn app_icon_preview(UrlPath(name): UrlPath<String>) -> Response {
+    match name.strip_suffix(".png").and_then(AppIcon::from_str_opt) {
+        Some(icon) => asset("image/png", tile_png(icon, 180)),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -1974,10 +1992,11 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         )
         .route("/app.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/app.css")) }))
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/app.js")) }))
-        .route("/icon.png", get(|| async { asset("image/png", include_bytes!("../web/icon.png")) }))
+        .route("/icon.png", get(|State(st): State<Shared>| async move { home_icon(&st, 180) }))
+        .route("/app-icons/{name}", get(app_icon_preview))
         .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", include_bytes!("../web/manifest.webmanifest")) }))
-        .route("/icon-192.png", get(|| async { asset("image/png", include_bytes!("../web/icon-192.png")) }))
-        .route("/icon-512.png", get(|| async { asset("image/png", include_bytes!("../web/icon-512.png")) }))
+        .route("/icon-192.png", get(|State(st): State<Shared>| async move { home_icon(&st, 192) }))
+        .route("/icon-512.png", get(|State(st): State<Shared>| async move { home_icon(&st, 512) }))
         .route("/icons.svg", get(|| async { asset("image/svg+xml", include_bytes!("../web/icons.svg")) }))
         .route("/presets.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/presets.js")) }))
         .route("/player-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/player-core.js")) }))
@@ -2178,6 +2197,7 @@ mod tests {
             output: output.clone(),
             system: system.clone(),
             https: tokio::sync::watch::channel(false).0,
+            icon: tokio::sync::watch::channel(AppIcon::default()).0,
             certs: Default::default(),
             https_error: Default::default(),
         });
@@ -2378,6 +2398,7 @@ mod tests {
             output: f.state.output.clone(),
             system: f.system.clone(),
             https: tokio::sync::watch::channel(false).0,
+            icon: tokio::sync::watch::channel(AppIcon::default()).0,
             certs: Default::default(),
             https_error: Default::default(),
         });
@@ -2803,12 +2824,6 @@ mod tests {
         (parts.status, parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
     }
 
-    /// (width, height, color type) from the IHDR chunk.
-    fn png_info(b: &[u8]) -> (u32, u32, u8) {
-        let n = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap());
-        (n(16), n(20), b[25])
-    }
-
     #[tokio::test]
     async fn serves_manifest_without_token() {
         let f = fx();
@@ -2822,15 +2837,71 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), want);
     }
 
-    #[tokio::test]
-    async fn home_screen_icons_are_opaque_pngs() {
-        let f = fx();
-        for (uri, want) in [("/icon.png", (180, 180, 2)), ("/icon-192.png", (192, 192, 2)), ("/icon-512.png", (512, 512, 2))] {
-            let (s, h, body) = get_raw(&f, uri, None).await;
+    const HOME_ICONS: [(&str, u32); 3] = [("/icon.png", 180), ("/icon-192.png", 192), ("/icon-512.png", 512)];
+
+    async fn assert_home_icons(f: &Fx, icon: AppIcon) {
+        for (uri, size) in HOME_ICONS {
+            let (s, h, body) = get_raw(f, uri, None).await;
             assert_eq!(s, StatusCode::OK, "{uri}");
             assert_eq!(h["content-type"], "image/png", "{uri}");
-            assert_eq!(png_info(&body), want, "{uri}");
+            assert_eq!(h["cache-control"], "no-cache", "{uri}");
+            assert_eq!(body, tile_png(icon, size), "{uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn home_screen_icons_follow_the_deck() {
+        let f = fx();
+        assert_home_icons(&f, AppIcon::Gate).await;
+        let loaded = get_config(&f).await;
+        let mut config = loaded["config"].clone();
+        config["icon"] = json!("tap");
+        let (status, saved) = put_config(&f, &loaded["rev"], &config).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_home_icons(&f, AppIcon::Tap).await;
+    }
+
+    #[tokio::test]
+    async fn app_icon_previews() {
+        let f = fx();
+        for icon in AppIcon::ALL {
+            let (s, h, body) = get_raw(&f, &format!("/app-icons/{}.png", icon.as_str()), None).await;
+            assert_eq!(s, StatusCode::OK);
+            assert_eq!(h["content-type"], "image/png");
+            assert_eq!(h["cache-control"], "no-cache");
+            assert_eq!(body, tile_png(icon, 180));
+        }
+        for uri in ["/app-icons/pink.png", "/app-icons/leaf", "/app-icons/.png"] {
+            assert_eq!(get_raw(&f, uri, None).await.0, StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn save_publishes_the_icon() {
+        let f = fx();
+        let mut rx = f.state.icon.subscribe();
+        let loaded = get_config(&f).await;
+        let mut config = loaded["config"].clone();
+        config["icon"] = json!("tap");
+        let (status, saved) = put_config(&f, &loaded["rev"], &config).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow_and_update(), AppIcon::Tap);
+    }
+
+    #[tokio::test]
+    async fn bad_icon_reload_keeps_the_icon() {
+        let f = fx();
+        let t = pair(&f).await;
+        std::fs::write(&f.cfg, format!("icon = 'tap'\n{}", config::DEFAULT_TOML)).unwrap();
+        call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(*f.state.icon.borrow(), AppIcon::Tap);
+        std::fs::write(&f.cfg, format!("icon = 'pink'\n{}", config::DEFAULT_TOML)).unwrap();
+        let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(v["error"].as_str().unwrap().contains("`icon` must be one of"), "{v}");
+        assert_eq!(*f.state.icon.borrow(), AppIcon::Tap);
+        assert_home_icons(&f, AppIcon::Tap).await;
     }
 
     #[tokio::test]

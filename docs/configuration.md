@@ -27,9 +27,10 @@ Top-level fields go before any `[[page]]` or `[[button]]` tables.
 | `columns` | Default buttons per row for all pages, 1 to 12 | `5` |
 | `theme` | `default`, `matte` or `neon`. See [Design](editor.md#design). | `"default"` |
 | `mode` | `system`, `dark` or `light`. See [Design](editor.md#design). | `"system"` |
+| `icon` | `leaf`, `flower`, `gate`, `tap` or `seal`. See [Design](editor.md#design). | `"gate"` |
 | `https` | `true` turns on the secure connection. See [HTTPS](https.md). A hand edit applies at the next start. | `false` |
 
-The app leaves `theme` out when it writes Default, and `mode` when it writes System.
+The app leaves out `theme` when it writes Default, `mode` when it writes System, and `icon` when it writes Gate.
 
 Optional sections: `[obs]` and `[discord]`, see [OBS and Discord](integrations.md).
 

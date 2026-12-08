@@ -4,6 +4,7 @@
 mod log;
 mod acl;
 mod actions;
+mod app_icons;
 mod audio;
 mod autostart;
 mod config;
@@ -168,6 +169,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
     let port = deck.port;
     let config_port = deck.port;
     let start_https = deck.https;
+    let start_icon = deck.icon;
     let (https_tx, https_rx) = tokio::sync::watch::channel(false);
     let certs = listener::Certs::default();
     let listener = runtime
@@ -239,6 +241,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
             },
         }),
         https: https_tx,
+        icon: tokio::sync::watch::channel(start_icon).0,
         certs,
         https_error: Default::default(),
     });
@@ -287,7 +290,14 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         Some(url) => format!("Tapamori – {url}"),
         None => "Tapamori".to_owned(),
     };
-    let result = tray::run(&tooltip, &|| state.system.autostart(), &mut |command| {
+    let mut icon_rx = state.icon.subscribe();
+    let start_icon = *icon_rx.borrow_and_update();
+    runtime.spawn(async move {
+        while icon_rx.changed().await.is_ok() {
+            tray::set_icon(*icon_rx.borrow());
+        }
+    });
+    let result = tray::run(&tooltip, start_icon, &|| state.system.autostart(), &mut |command| {
         match command {
             Command::OpenApp => open_editor(None),
             Command::ShowConnect => open_editor(Some("connect")),

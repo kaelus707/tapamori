@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="web/icon-192.png" alt="" width="96" height="96">
+  <img src="web/app-icons/gate-192.png" alt="" width="96" height="96">
 </p>
 
 <h1 align="center">Tapamori</h1>

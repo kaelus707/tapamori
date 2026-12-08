@@ -218,6 +218,15 @@
         <option value="dark">Dark</option>
         <option value="light">Light</option>
       </select></label>
+      <fieldset class="field icon-pick" id="icon-pick" aria-describedby="icon-hint">
+        <legend>App icon</legend>
+        <label class="icon-opt"><input type="radio" name="icon" value="leaf"> <img src="/app-icons/leaf.png" alt=""> <span>Leaf</span></label>
+        <label class="icon-opt"><input type="radio" name="icon" value="flower"> <img src="/app-icons/flower.png" alt=""> <span>Flower</span></label>
+        <label class="icon-opt"><input type="radio" name="icon" value="gate"> <img src="/app-icons/gate.png" alt=""> <span>Gate</span></label>
+        <label class="icon-opt"><input type="radio" name="icon" value="tap"> <img src="/app-icons/tap.png" alt=""> <span>Tap</span></label>
+        <label class="icon-opt"><input type="radio" name="icon" value="seal"> <img src="/app-icons/seal.png" alt=""> <span>Seal</span></label>
+      </fieldset>
+      <p class="hint" id="icon-hint">On the iPad, remove Tapamori from the Home Screen and add it again to see the new icon.</p>
       <label class="field">Default columns <input id="columns" type="number" min="1" max="12" step="1" inputmode="numeric"></label>
       <label class="field">Port <input id="port" type="number" min="0" max="65535" step="1" inputmode="numeric" aria-describedby="port-hint"></label>
       <p class="hint" id="port-hint">Applies after restarting Tapamori</p>
