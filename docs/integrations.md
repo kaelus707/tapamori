@@ -54,6 +54,7 @@ This example is a complete file. In your own `tapamori.toml`, keep the `[obs]` s
 ```toml
 [obs]
 url = "ws://127.0.0.1:4455"
+password = "..."
 
 [[page]]
 name = "Stream"

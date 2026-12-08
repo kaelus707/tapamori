@@ -41,6 +41,7 @@ The OBS steps in this macro need an `[obs]` section; see [OBS and Discord](integ
 ```toml
 [obs]
 url = "ws://127.0.0.1:4455"
+password = "..."
 
 [[button]]
 label = "Mail"
