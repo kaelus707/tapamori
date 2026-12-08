@@ -1,5 +1,6 @@
 use crate::keys::parse_keys;
 use crate::layout::{self, Cell, Size};
+use crate::obs::ObsRename;
 use crate::symbols::is_symbol;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1582,6 +1583,50 @@ struct TomlPage<'a> {
     button: Vec<EditButton>,
 }
 
+/// Follows an OBS rename in every button and macro step; true if anything changed.
+#[allow(dead_code)] // wired in by the rename task
+pub fn rename_obs(edit: &mut EditConfig, rename: &ObsRename) -> bool {
+    let mut changed = false;
+    for button in edit.pages.iter_mut().flat_map(|p| p.buttons.iter_mut()) {
+        changed |= rename_fields(&button.action, &mut button.target, &mut button.scene, &mut button.filter, rename);
+        for step in button.steps.iter_mut().flatten() {
+            let action = step.action.clone().unwrap_or_default();
+            changed |= rename_fields(&action, &mut step.target, &mut step.scene, &mut step.filter, rename);
+        }
+    }
+    changed
+}
+
+fn rename_fields(
+    action: &str,
+    target: &mut Option<String>,
+    scene: &mut Option<String>,
+    filter: &mut Option<String>,
+    r: &ObsRename,
+) -> bool {
+    fn set(field: &mut Option<String>, old: &str, new: &str) -> bool {
+        if field.as_deref() != Some(old) {
+            return false;
+        }
+        *field = Some(new.to_owned());
+        true
+    }
+    match r {
+        ObsRename::Scene { old, new } => match action {
+            "obs_scene" | "obs_filter" => set(target, old, new),
+            "obs_source" => set(scene, old, new),
+            _ => false,
+        },
+        ObsRename::Input { old, new } => match action {
+            "obs_mute" | "obs_volume" | "obs_source" | "obs_filter" => set(target, old, new),
+            _ => false,
+        },
+        ObsRename::Filter { source, old, new } => {
+            action == "obs_filter" && target.as_deref() == Some(source) && set(filter, old, new)
+        }
+    }
+}
+
 pub fn to_toml(c: &EditConfig) -> Result<String, String> {
     let out = TomlOut {
         port: c.port,
@@ -2071,6 +2116,41 @@ stat = "cpu"
         ] {
             assert!(!valid_image_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn rename_obs_follows_scene_input_and_filter() {
+        let src = "[obs]\n\
+            [[button]]\nlabel='S'\naction='obs_scene'\ntarget='Game'\n\
+            [[button]]\nlabel='C'\naction='obs_source'\ntarget='Cam'\nscene='Game'\n\
+            [[button]]\nlabel='F'\naction='obs_filter'\ntarget='Mic'\nfilter='Gate'\n\
+            [[button]]\nlabel='M'\naction='obs_mute'\ntarget='Mic'\n\
+            [[button]]\nlabel='V'\naction='obs_volume'\ntarget='Mic'\n\
+            [[button]]\nlabel='L'\naction='launch'\ntarget='Game'\n\
+            [[button]]\nlabel='X'\naction='multi'\n[[button.steps]]\naction='obs_scene'\ntarget='Game'\n";
+        let mut e = parse_edit(src).unwrap();
+        let t = |e: &EditConfig, i: usize| e.pages[0].buttons[i].target.clone().unwrap();
+
+        let scene = ObsRename::Scene { old: "Game".into(), new: "Play".into() };
+        assert!(rename_obs(&mut e, &scene));
+        assert_eq!(t(&e, 0), "Play");
+        assert_eq!(e.pages[0].buttons[1].scene.as_deref(), Some("Play"));
+        assert_eq!(e.pages[0].buttons[6].steps.as_ref().unwrap()[0].target.as_deref(), Some("Play"));
+        assert_eq!(t(&e, 5), "Game");
+
+        let input = ObsRename::Input { old: "Mic".into(), new: "Mic 2".into() };
+        assert!(rename_obs(&mut e, &input));
+        assert_eq!((t(&e, 2), t(&e, 3), t(&e, 4)), ("Mic 2".into(), "Mic 2".into(), "Mic 2".into()));
+
+        let other = ObsRename::Filter { source: "Other".into(), old: "Gate".into(), new: "x".into() };
+        assert!(!rename_obs(&mut e, &other));
+        let filter = ObsRename::Filter { source: "Mic 2".into(), old: "Gate".into(), new: "Noise gate".into() };
+        assert!(rename_obs(&mut e, &filter));
+        assert_eq!(e.pages[0].buttons[2].filter.as_deref(), Some("Noise gate"));
+
+        let case = ObsRename::Input { old: "mic".into(), new: "x".into() };
+        assert!(!rename_obs(&mut e, &case));
+        parse(&to_toml(&e).unwrap()).unwrap();
     }
 
     #[test]

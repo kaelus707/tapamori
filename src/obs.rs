@@ -100,6 +100,15 @@ pub fn db_to_def(db: f64) -> f64 {
     }
 }
 
+/// A rename OBS reported; the deck follows it in `tapamori.toml`.
+#[allow(dead_code)] // wired in by the rename task
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObsRename {
+    Scene { old: String, new: String },
+    Input { old: String, new: String },
+    Filter { source: String, old: String, new: String },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObsCommand {
     SetScene(String),
