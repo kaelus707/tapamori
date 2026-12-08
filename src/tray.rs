@@ -413,11 +413,16 @@ impl TrayState<'_> {
         }
     }
 
+    /// Also carries the downloading tooltip, so an icon change or an Explorer restart keeps it.
     fn data(&self) -> NOTIFYICONDATAW {
-        NOTIFYICONDATAW {
+        let version = UPDATING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut data = NOTIFYICONDATAW {
             hIcon: self.small_icon.borrow().handle,
+            szTip: [0; 128],
             ..self.icon
-        }
+        };
+        copy_wide(&mut data.szTip, &updating_texts(&self.tip, version.as_deref()).0);
+        data
     }
 
     /// On error the old icon stays.
@@ -436,14 +441,12 @@ impl TrayState<'_> {
     }
 
     fn show_updating(&self) {
-        let version = UPDATING.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (tip, balloon) = updating_texts(&self.tip, version.as_deref());
         if self.icon_state.get() != IconState::Added {
             return;
         }
+        let version = UPDATING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (_, balloon) = updating_texts(&self.tip, version.as_deref());
         let mut data = self.data();
-        data.szTip = [0; 128];
-        copy_wide(&mut data.szTip, &tip);
         if let Some((title, text)) = balloon {
             data.uFlags |= NIF_INFO;
             copy_wide(&mut data.szInfoTitle, &title);
