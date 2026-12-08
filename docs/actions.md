@@ -74,7 +74,7 @@ action = "text"
 text = "We are live!\n"
 ```
 
-On a deck with pages, write `[[page.button.steps]]` instead.
+On a deck with pages, put the buttons under a `[[page]]` and write `[[page.button]]` and `[[page.button.steps]]` instead; a file cannot mix top-level `[[button]]` with `[[page]]` (see [Pages and profiles](configuration.md#pages-and-profiles)).
 
 **`text`**
 - 1 to 500 characters. Only tab and line break are allowed as control characters. A line break is typed as Enter, a tab as Tab.
