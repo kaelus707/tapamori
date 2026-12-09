@@ -185,6 +185,7 @@ var TapamoriPresets = (function () {
     button.filter = null;
     button.steps = null;
     button.repeat = null;
+    button.hold = null;
     button.layout = preset.layout || null;
     if (preset.action === 'player' || preset.action === 'mixer') {
       // The server rejects an image on a player or a mixer.

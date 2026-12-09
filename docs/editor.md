@@ -35,7 +35,7 @@ Open the app's **Buttons** section, or choose **Edit buttons** in the tray menu.
 - Drag the corner of the chosen button, or use the Size menu, to resize it. Moving or resizing a key pins every key on that page to its cell. See [Layout](configuration.md#layout).
 - Design and Mode are above the buttons too, as in Settings.
 
-The form starts with the action, then the action's fields, then the button's look (Label, Symbol, Image, Color), then its size. A `multi` button shows a step list under the action: each step has an action (or Wait), its fields, and buttons to move or remove it, with a counter for steps and waiting time. Every action is described in [Actions](actions.md).
+The form starts with the action, then the action's fields, then the button's look (Label, Symbol, Image, Color), then its size. A `multi` button shows a step list under the action: each step has an action (or Wait), its fields, and buttons to move or remove it, with a counter for steps and waiting time. A `hotkey` also has a Hold while pressed box: the keys stay down while the finger stays on the deck key (push-to-talk), and the Repeat box is hidden. Every action is described in [Actions](actions.md).
 
 ## Keyboard shortcuts
 

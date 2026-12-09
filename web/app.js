@@ -15,6 +15,7 @@ var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch
 var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
 var SLIDE_MS = 100;  // slider: at most one value per this while dragging
 var STEP = 5;        // slider: arrow key and quieter / louder button step
+var HOLD_RESEND_MS = 1000; // a hold key resends "down" this often (the PC lets go after 3 s without one)
 var HOLD_DELAY_MS = 400; // quieter / louder held: the first repeat after this, then every REPEAT_MS
 var SL_BUTTONS_W = 240; // narrowest volume key that keeps its quieter / louder buttons and a usable line
 var MX_W = 320;         // mixer: its rows are laid out at least this wide and scaled down onto a narrower card
@@ -210,6 +211,7 @@ function liveConnect() {
   ws.onclose = function (e) {
     if (live !== ws) return;
     live = null;
+    stopHold();
     livePending = null; // a deck refresh during the outage must not apply a stale switch
     setLive(null);
     if (e.code === 4001) unpair(); else if (e.code !== 4002) liveRetry(); // 4002: over the socket cap, the next render() reconnects
@@ -228,6 +230,7 @@ function liveClose() {
   var ws = live;
   livePending = null;
   live = null; // before close(): its close event must not act
+  stopHold();
   if (ws) ws.close();
   setLive(null);
 }
@@ -605,7 +608,7 @@ function validDeck(d) {
       return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && (p.free === undefined || typeof p.free === 'boolean') && Array.isArray(p.buttons) &&
         p.buttons.every(function (b) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) &&
-            typeof b.repeat === 'boolean' && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
+            typeof b.repeat === 'boolean' && (b.hold === undefined || typeof b.hold === 'boolean') && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
             (b.kind === 'obs_scene' || b.kind === 'obs_mute' || b.kind === 'obs_volume' || b.kind === 'obs_source' || b.kind === 'obs_filter' || b.kind === 'audio_output' ? str(b.target) : b.target === undefined) &&
             (b.kind === 'obs_source' ? str(b.scene) : b.scene === undefined) && (b.kind === 'obs_filter' ? str(b.filter) : b.filter === undefined) &&
@@ -930,7 +933,13 @@ function makeKey(b) {
     lastDown = Date.now();
     var g = gesture = { pointerId: e.pointerId, pointerType: e.pointerType, btn: btn, b: b, live: true, timer: 0 };
     btn.classList.add('is-down');
-    if (b.repeat) {
+    if (b.hold) {
+      // Push to talk: the PC keeps the keys down for 3 s per "down", so resend it every second until released.
+      g.rev = rev;
+      g.chain = Promise.resolve();
+      holdSend(g, 'down');
+      g.timer = setInterval(function () { holdSend(g, 'down'); }, HOLD_RESEND_MS);
+    } else if (b.repeat) {
       // With pages, the first action waits for the touch to become a tap or a hold, so a swipe sends nothing.
       g.held = pages.length < 2; // held: the first action has gone out
       if (g.held) tick(g, false);
@@ -1382,7 +1391,7 @@ window.addEventListener('pointermove', function (e) {
 window.addEventListener('pointerup', function (e) {
   if (!tracks(e)) return;
   // A repeat key on a paged deck has fired nothing until its first interval tick, so a quick tap fires here.
-  var g = gesture, tap = g.live && (!g.b.repeat || !g.held) && inside(g.btn, e);
+  var g = gesture, tap = g.live && !g.b.hold && (!g.b.repeat || !g.held) && inside(g.btn, e);
   endGesture();
   // Taps fire on release, only if the touch never left the key and was not cancelled (e.g. by a scroll).
   if (tap) activate(g.btn, g.b);
@@ -1395,6 +1404,19 @@ function stopHold() {
   gesture.live = false;
   clearInterval(gesture.timer);
   gesture.btn.classList.remove('is-down');
+  if (gesture.b.hold) holdSend(gesture, 'up');
+}
+
+// Hold key down/up go out in order on the rev the finger went down on ("up" is accepted with a stale rev).
+function holdSend(g, cmd) {
+  g.chain = g.chain.then(async function () {
+    if (cmd === 'down' && !g.live) return;
+    var r = await api('POST', '/api/press', { id: g.b.id, cmd: cmd }, g.rev, MEDIA_MS);
+    if (cmd !== 'down' || stale(r) || r.status === 200) return;
+    if (!r.net) toast(r.status === 409 ? 'Deck changed – tap again' : r.data.error || 'Request failed (HTTP ' + r.status + ')');
+    if (r.status === 409) loadDeck();
+    if (gesture === g) stopHold(); // not into errors: release and stop resending
+  });
 }
 
 function endGesture() {
@@ -1834,6 +1856,7 @@ window.addEventListener('pointermove', function (e) {
 
 window.addEventListener('blur', function () { endGesture(); endDrag(); swipe = null; });
 window.addEventListener('resize', layout);
+window.addEventListener('pagehide', function () { endGesture(); });
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) { endGesture(); endDrag(); swipe = null; }
   else if (token && !pollTimer) loadDeck();

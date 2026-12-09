@@ -16,7 +16,7 @@ Release candidate: v0.26.0-rc.1.
 
 ### Added
 
-- Hold keys: a `hotkey` with `hold = true` keeps its keys down while the finger stays on the key, for push-to-talk. The PC releases them 3 seconds after the iPad stops confirming the hold, and on deck change, unpair, a new pairing code and quit.
+- Hold keys: a `hotkey` with `hold = true` keeps its keys down while the finger stays on the key, for push-to-talk. The PC releases them 3 seconds after the iPad stops confirming the hold, and on deck change, unpair, a new pairing code and quit. The deck sends the hold every second and lets go when the finger leaves the key, the page is hidden or the connection drops; the editor has a "Hold while pressed" box for hotkeys.
 
 ### Changed
 
