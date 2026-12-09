@@ -534,6 +534,7 @@ body {
   justify-content: center;
   width: var(--pl-side, 160px);
   height: var(--pl-side, 160px);
+  position: relative; /* the cover image fills this square, not the whole card */
   margin-right: 24px;
   overflow: hidden;
   border-radius: calc(var(--radius) * .7);

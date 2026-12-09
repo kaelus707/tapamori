@@ -2,6 +2,7 @@
 'use strict';
 
 var TOKEN_KEY = 'tapamori.token';
+var RELOAD_KEY = 'tapamori.reloadedFor'; // sessionStorage: the PC version this tab last reloaded for
 var ROTATE_KEY = 'tapamori.rotate';
 var REPEAT_MS = 150;
 var RECONNECT_MS = 3000;
@@ -84,6 +85,7 @@ var inflight = 0;     // presses queued or on the wire; while > 0 repeat ticks a
 var pressQueue = Promise.resolve(); // taps run one after another, in tap order
 var pressGen = 0;     // bumped when queued taps must not run any more (offline, timeout)
 var deckReq = 0, deckSeen = 0; // deck request ids: last started, newest valid reply accepted
+var PC_BUILD = null; // the version this code came with: the PC appends `PC_BUILD = '<version>'` when it serves this file
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
 var buttonCount = 0, columns = 5, placed = []; // placed: the page's cells from the PC, in button order
@@ -548,7 +550,20 @@ async function getDeck() {
   var r = await api('GET', '/api/deck');
   r.superseded = n < deckSeen; // a newer reply is already accepted; older ones must not redraw over it
   if (!r.superseded && r.status === 200 && validDeck(r.data)) deckSeen = n;
+  if (r.status === 200 && typeof r.data.rev === 'string') checkBuild(r.data.version); // before validDeck: a newer deck may not pass it
   return r;
+}
+
+// The PC runs another version than this code (updated or rolled back while the page stayed open; a home screen app can
+// for days): load its code, or keys this code does not know draw as plain keys. Only when the token survives the
+// reload (storage not blocked), and once per version until they match again, so a cached page cannot loop.
+function checkBuild(v) {
+  try {
+    if (v === PC_BUILD) { sessionStorage.removeItem(RELOAD_KEY); return; }
+    if (!token || localStorage.getItem(TOKEN_KEY) !== token || sessionStorage.getItem(RELOAD_KEY) === String(v)) return;
+    sessionStorage.setItem(RELOAD_KEY, String(v));
+  } catch (e) { return; }
+  location.reload();
 }
 
 // While the deck is on screen, check the PC is still there; redraw only when the deck changed.
