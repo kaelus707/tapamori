@@ -10,6 +10,14 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
+## [0.25.3] - 2026-12-09
+
+Release candidate: v0.25.3-rc.1.
+
+### Changed
+
+- Volume mixer: "No app is playing sound" shows only when there is no sound source at all. With only System sounds left, the list just shows that row.
+
 ## [0.25.2] - 2026-12-09
 
 Release candidate: v0.25.2-rc.1.

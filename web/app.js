@@ -1296,8 +1296,8 @@ function paintMixer(el) {
     if (r.el === next) next = next.nextSibling; else mx.list.insertBefore(r.el, next);
     paintMxRow(r, a.name, a.muted, a.icon);
   });
-  // Not read yet: no claim either way; the System sounds row alone is no app playing.
-  mx.none.hidden = !(liveState && liveState.mixer) || apps.some(function (a) { return !a.system; });
+  // Only with no row at all (System sounds counts); not read yet: no claim either way.
+  mx.none.hidden = !(liveState && liveState.mixer) || apps.length > 0;
   if (gone) endDrag(); // last: it repaints
 }
 
