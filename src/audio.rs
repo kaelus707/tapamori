@@ -858,6 +858,8 @@ fn run_media_worker(
     while !tx.is_closed() {
         if !wants.media.load(Ordering::Relaxed) {
             tx.send_if_modified(|media| media.take().is_some());
+        } else if idle(wants) {
+            // No deck: no WinRT read; the last value stays until one connects.
         } else if Instant::now() >= retry_at {
             // The WinRT request may block. Do it before acquiring the watch channel's write lock.
             let media = match read() {
@@ -1067,6 +1069,11 @@ fn idle(wants: &Wants) -> bool {
     wants.decks.load(Ordering::Relaxed) == 0
 }
 
+/// True once, on the first round after an idle stretch.
+fn leave_idle(was_idle: &mut bool) -> bool {
+    std::mem::take(was_idle)
+}
+
 pub fn spawn_poller(
     tx: watch::Sender<LiveState>,
     wants: Arc<Wants>,
@@ -1083,10 +1090,17 @@ pub fn spawn_poller(
         };
         let mut extras = Extras::default();
         let mut tick = 0u64;
+        let mut was_idle = false;
         while !tx.is_closed() {
             if idle(&wants) {
+                was_idle = true;
                 thread::sleep(Duration::from_secs(1));
                 continue;
+            }
+            if leave_idle(&mut was_idle) {
+                // Both tick counters restart so this first round reads everything.
+                tick = 0;
+                extras = Extras::default();
             }
             let mut next = if apartment.is_ok() {
                 read_live_state_in_apartment(&mut playback_manager)
@@ -1244,6 +1258,15 @@ mod tests {
     }
 
     #[test]
+    fn leaving_idle_resets_once() {
+        let mut was_idle = false;
+        assert!(!leave_idle(&mut was_idle));
+        was_idle = true;
+        assert!(leave_idle(&mut was_idle));
+        assert!(!leave_idle(&mut was_idle));
+    }
+
+    #[test]
     fn discord_is_read_once_a_second_only_while_wanted_and_watched() {
         let wants = Wants::default();
         let reads = std::cell::Cell::new(0);
@@ -1377,6 +1400,7 @@ mod tests {
         };
         let wants = Arc::new(Wants::default());
         wants.set(true, false, false, false);
+        wants.decks.store(1, Ordering::Relaxed);
 
         let (cache_tx, mut cache) = watch::channel(None);
         let (started_tx, started_rx) = mpsc::channel();
@@ -1433,6 +1457,7 @@ mod tests {
         thread::spawn(move || {
             let wants = Wants::default();
             wants.set(true, false, false, false);
+            wants.decks.store(1, Ordering::Relaxed);
             run_media_worker(&wants, cache_tx, || {
                 let started = Instant::now();
                 let ready = wait_for_media_properties(
