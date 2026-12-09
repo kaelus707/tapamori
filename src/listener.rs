@@ -1,7 +1,8 @@
 //! One port for plain HTTP and TLS: each connection's first byte decides (0x16 starts a TLS handshake).
 use std::{
     io,
-    net::SocketAddr,
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -31,8 +32,17 @@ use crate::tls::CertCache;
 /// The first byte and the TLS handshake must each come within this, or the connection is dropped.
 const SNIFF_TIMEOUT: Duration = Duration::from_secs(10);
 const TLS_HANDSHAKE: u8 = 0x16;
-/// At most this many connections are served at once; more wait until one ends.
-const MAX_CONNECTIONS: usize = 256;
+/// LAN connections: at most `total` are handled at once (more wait for a slot), and at most `per_ip` may be open
+/// from one address (more are closed at once). `exempt` addresses (this PC) skip both, so a LAN flood never locks
+/// out the editor.
+#[derive(Clone, Copy)]
+struct Limits {
+    total: usize,
+    per_ip: usize,
+    exempt: fn(IpAddr) -> bool,
+}
+
+const LIMITS: Limits = Limits { total: 256, per_ip: 16, exempt: |ip| ip.is_loopback() };
 /// A request's headers must arrive within this (it also closes a keep-alive connection idle this long).
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -46,9 +56,35 @@ pub struct Peer {
 /// The server certificate, present once HTTPS was turned on (shared with the editor's save).
 pub type Certs = Arc<Mutex<Option<Arc<CertCache>>>>;
 
-pub enum TapIo {
+enum Stream {
     Plain(TcpStream),
     Tls(Box<TlsStream<TcpStream>>),
+}
+
+/// A connection with its hold on the limits; an upgraded WebSocket keeps the IO, so it keeps the hold too.
+pub struct TapIo {
+    stream: Stream,
+    _slot: Slot,
+}
+
+/// Frees the connection's place in `Limits` when dropped.
+struct Slot {
+    _permit: Option<OwnedSemaphorePermit>,
+    ip: Option<(Arc<Mutex<HashMap<IpAddr, usize>>>, IpAddr)>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some((open, ip)) = &self.ip {
+            let mut open = open.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(n) = open.get_mut(ip) {
+                *n -= 1;
+                if *n == 0 {
+                    open.remove(ip);
+                }
+            }
+        }
+    }
 }
 
 /// Accepts on its own task; a connection reaches `accept` only once it is sniffed (and handshaked).
@@ -60,15 +96,21 @@ pub struct TapListener {
 impl TapListener {
     /// Binds now (so the caller sees `AddrInUse`); must run inside the runtime.
     pub async fn bind(addr: impl ToSocketAddrs, https: watch::Receiver<bool>, certs: Certs) -> io::Result<Self> {
+        Self::bind_with(addr, https, certs, LIMITS).await
+    }
+
+    async fn bind_with(addr: impl ToSocketAddrs, https: watch::Receiver<bool>, certs: Certs, limits: Limits) -> io::Result<Self> {
         let listener = TcpListener::bind(addr).await?;
         let local = listener.local_addr()?;
         let (tx, ready) = mpsc::channel(64);
-        tokio::spawn(accept_loop(listener, tx, https, certs));
+        tokio::spawn(accept_loop(listener, tx, https, certs, limits));
         Ok(Self { ready, local })
     }
 }
 
-async fn accept_loop(listener: TcpListener, tx: mpsc::Sender<(TapIo, Peer)>, https: watch::Receiver<bool>, certs: Certs) {
+async fn accept_loop(listener: TcpListener, tx: mpsc::Sender<(TapIo, Peer)>, https: watch::Receiver<bool>, certs: Certs, limits: Limits) {
+    let slots = Arc::new(Semaphore::new(limits.total));
+    let open: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::default();
     loop {
         let accepted = tokio::select! {
             _ = tx.closed() => return,
@@ -83,31 +125,51 @@ async fn accept_loop(listener: TcpListener, tx: mpsc::Sender<(TapIo, Peer)>, htt
                 continue;
             }
         };
-        let (tx, https, certs) = (tx.clone(), https.clone(), certs.clone());
+        let ip = addr.ip().to_canonical();
+        let exempt = (limits.exempt)(ip);
+        let ip = if exempt {
+            None
+        } else {
+            let mut counts = open.lock().unwrap_or_else(|p| p.into_inner());
+            let n = counts.entry(ip).or_default();
+            if *n >= limits.per_ip {
+                continue; // dropping `tcp` closes it
+            }
+            *n += 1;
+            Some((Arc::clone(&open), ip))
+        };
+        let (tx, https, certs, slots) = (tx.clone(), https.clone(), certs.clone(), Arc::clone(&slots));
         tokio::spawn(async move {
-            if let Some(ready) = sniff(tcp, addr, &https, &certs).await {
-                let _ = tx.send(ready).await;
+            let mut slot = Slot { _permit: None, ip };
+            if !exempt {
+                slot._permit = tokio::select! {
+                    _ = tx.closed() => return,
+                    permit = slots.acquire_owned() => Some(permit.expect("the semaphore is never closed")),
+                };
+            }
+            if let Some((stream, peer)) = sniff(tcp, addr, &https, &certs).await {
+                let _ = tx.send((TapIo { stream, _slot: slot }, peer)).await;
             }
         });
     }
 }
 
 /// Plain HTTP passes as is; TLS is handshaked while `https` is on and a certificate exists, and dropped otherwise.
-async fn sniff(tcp: TcpStream, addr: SocketAddr, https: &watch::Receiver<bool>, certs: &Certs) -> Option<(TapIo, Peer)> {
+async fn sniff(tcp: TcpStream, addr: SocketAddr, https: &watch::Receiver<bool>, certs: &Certs) -> Option<(Stream, Peer)> {
     let mut first = [0u8; 1];
     let n = tokio::time::timeout(SNIFF_TIMEOUT, tcp.peek(&mut first)).await.ok()?.ok()?;
     if n == 0 {
         return None;
     }
     if first[0] != TLS_HANDSHAKE {
-        return Some((TapIo::Plain(tcp), Peer { addr, tls: false }));
+        return Some((Stream::Plain(tcp), Peer { addr, tls: false }));
     }
     if !*https.borrow() {
         return None;
     }
     let acceptor = certs.lock().unwrap_or_else(|p| p.into_inner()).as_ref()?.acceptor();
     let tls = tokio::time::timeout(SNIFF_TIMEOUT, acceptor.accept(tcp)).await.ok()?.ok()?;
-    Some((TapIo::Tls(Box::new(tls)), Peer { addr, tls: true }))
+    Some((Stream::Tls(Box::new(tls)), Peer { addr, tls: true }))
 }
 
 impl axum::serve::Listener for TapListener {
@@ -143,16 +205,14 @@ impl Connected<IncomingStream<'_, TcpListener>> for Peer {
 
 /// Serves `app` with every request carrying `ConnectInfo<Peer>`.
 pub async fn serve(listener: TapListener, app: Router) -> io::Result<()> {
-    serve_with(listener, app, MAX_CONNECTIONS, HEADER_TIMEOUT).await
+    serve_with(listener, app, HEADER_TIMEOUT).await
 }
 
-/// axum::serve has no timer (so no header timeout) and no cap; this loop adds both.
-async fn serve_with(mut listener: TapListener, app: Router, cap: usize, header_timeout: Duration) -> io::Result<()> {
-    let slots = Arc::new(Semaphore::new(cap));
+/// axum::serve has no timer, so hyper's header timeout never fired; the connection limits live in the accept task.
+async fn serve_with(mut listener: TapListener, app: Router, header_timeout: Duration) -> io::Result<()> {
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(header_timeout);
     loop {
-        let slot = Arc::clone(&slots).acquire_owned().await.expect("the semaphore is never closed");
         // A failed accept never reaches here: the accept task skips it.
         let (io, peer) = listener.accept().await;
         let app = TowerToHyperService::new(app.clone());
@@ -160,89 +220,55 @@ async fn serve_with(mut listener: TapListener, app: Router, cap: usize, header_t
             req.extensions_mut().insert(ConnectInfo(peer));
             app.call(req)
         });
-        let conn = http.serve_connection(Slotted { io: TokioIo::new(io), _slot: slot }, service).with_upgrades();
+        let conn = http.serve_connection(TokioIo::new(io), service).with_upgrades();
         tokio::spawn(async move {
             let _ = conn.await;
         });
     }
 }
 
-/// The connection's IO with its slot: an upgraded WebSocket keeps the IO, so it keeps the slot too.
-struct Slotted {
-    io: TokioIo<TapIo>,
-    _slot: OwnedSemaphorePermit,
-}
-
-impl hyper::rt::Read for Slotted {
-    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: hyper::rt::ReadBufCursor<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_read(cx, buf)
-    }
-}
-
-impl hyper::rt::Write for Slotted {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
-    }
-
-    fn poll_write_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.io.is_write_vectored()
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
-    }
-}
-
 impl AsyncRead for TapIo {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            TapIo::Plain(s) => Pin::new(s).poll_read(cx, buf),
-            TapIo::Tls(s) => Pin::new(s).poll_read(cx, buf),
+        match &mut self.get_mut().stream {
+            Stream::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Stream::Tls(s) => Pin::new(s).poll_read(cx, buf),
         }
     }
 }
 
 impl AsyncWrite for TapIo {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        match self.get_mut() {
-            TapIo::Plain(s) => Pin::new(s).poll_write(cx, buf),
-            TapIo::Tls(s) => Pin::new(s).poll_write(cx, buf),
+        match &mut self.get_mut().stream {
+            Stream::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Stream::Tls(s) => Pin::new(s).poll_write(cx, buf),
         }
     }
 
     fn poll_write_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
-        match self.get_mut() {
-            TapIo::Plain(s) => Pin::new(s).poll_write_vectored(cx, bufs),
-            TapIo::Tls(s) => Pin::new(s).poll_write_vectored(cx, bufs),
+        match &mut self.get_mut().stream {
+            Stream::Plain(s) => Pin::new(s).poll_write_vectored(cx, bufs),
+            Stream::Tls(s) => Pin::new(s).poll_write_vectored(cx, bufs),
         }
     }
 
     fn is_write_vectored(&self) -> bool {
-        match self {
-            TapIo::Plain(s) => s.is_write_vectored(),
-            TapIo::Tls(s) => s.is_write_vectored(),
+        match &self.stream {
+            Stream::Plain(s) => s.is_write_vectored(),
+            Stream::Tls(s) => s.is_write_vectored(),
         }
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            TapIo::Plain(s) => Pin::new(s).poll_flush(cx),
-            TapIo::Tls(s) => Pin::new(s).poll_flush(cx),
+        match &mut self.get_mut().stream {
+            Stream::Plain(s) => Pin::new(s).poll_flush(cx),
+            Stream::Tls(s) => Pin::new(s).poll_flush(cx),
         }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            TapIo::Plain(s) => Pin::new(s).poll_shutdown(cx),
-            TapIo::Tls(s) => Pin::new(s).poll_shutdown(cx),
+        match &mut self.get_mut().stream {
+            Stream::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Stream::Tls(s) => Pin::new(s).poll_shutdown(cx),
         }
     }
 }
@@ -351,10 +377,21 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     }
 
-    /// The capped server on plain HTTP: `/` answers `plain`, `/ws` echoes WebSocket messages.
-    async fn start_capped(cap: usize, header_timeout: Duration) -> SocketAddr {
+    /// Only 127.0.0.1 counts as this PC here, so `lan` clients (127.0.0.2) stand in for LAN devices.
+    fn limits(total: usize, per_ip: usize) -> Limits {
+        Limits { total, per_ip, exempt: |ip| ip == IpAddr::from([127, 0, 0, 1]) }
+    }
+
+    async fn lan(addr: SocketAddr) -> tokio::net::TcpStream {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from(([127, 0, 0, 2], 0))).unwrap();
+        socket.connect(addr).await.unwrap()
+    }
+
+    /// The limited server on plain HTTP: `/` answers `plain`, `/ws` echoes WebSocket messages.
+    async fn start_capped(limits: Limits, header_timeout: Duration) -> SocketAddr {
         let (_https, rx) = watch::channel(false);
-        let listener = TapListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)), rx, Certs::default()).await.unwrap();
+        let listener = TapListener::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), rx, Certs::default(), limits).await.unwrap();
         let addr = listener.local_addr().unwrap().addr;
         let app = Router::new()
             .route("/", get(|ConnectInfo(peer): ConnectInfo<Peer>| async move { if peer.tls { "tls" } else { "plain" } }))
@@ -370,7 +407,7 @@ mod tests {
                     })
                 }),
             );
-        tokio::spawn(serve_with(listener, app, cap, header_timeout));
+        tokio::spawn(serve_with(listener, app, header_timeout));
         addr
     }
 
@@ -398,7 +435,7 @@ Host: 127.0.0.1
 
     #[tokio::test]
     async fn slow_headers_are_dropped() {
-        let addr = start_capped(MAX_CONNECTIONS, Duration::from_millis(200)).await;
+        let addr = start_capped(LIMITS, Duration::from_millis(200)).await;
         let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
         tcp.write_all(b"GET / HTTP/1.1
 ").await.unwrap();
@@ -410,12 +447,12 @@ Host: 127.0.0.1
 
     #[tokio::test]
     async fn connection_cap_holds_extra_connections() {
-        let addr = start_capped(2, HEADER_TIMEOUT).await;
-        let mut a = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let mut b = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let addr = start_capped(limits(2, 16), HEADER_TIMEOUT).await;
+        let mut a = lan(addr).await;
+        let mut b = lan(addr).await;
         keep_alive_get(&mut a).await;
         keep_alive_get(&mut b).await;
-        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut c = lan(addr).await;
         c.write_all(b"GET / HTTP/1.1
 Host: 127.0.0.1
 
@@ -434,13 +471,13 @@ Host: 127.0.0.1
 
     #[tokio::test]
     async fn websocket_upgrade_works_and_holds_its_slot() {
-        let addr = start_capped(1, HEADER_TIMEOUT).await;
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+        let addr = start_capped(limits(1, 16), HEADER_TIMEOUT).await;
+        let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://{addr}/ws"), lan(addr).await).await.unwrap();
         ws.send(tokio_tungstenite::tungstenite::Message::text("hi")).await.unwrap();
         let echo = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.unwrap().unwrap().unwrap();
         assert_eq!(echo.into_text().unwrap().as_str(), "hi");
         // The upgraded socket still holds the only slot.
-        let mut other = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut other = lan(addr).await;
         other.write_all(b"GET / HTTP/1.1
 Host: 127.0.0.1
 
@@ -450,5 +487,28 @@ Host: 127.0.0.1
         let mut buf = [0u8; 512];
         let n = tokio::time::timeout(Duration::from_secs(3), other.read(&mut buf)).await.expect("not served after the WebSocket closed").unwrap();
         assert!(buf[..n].starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&buf[..n]));
+    }
+
+    #[tokio::test]
+    async fn one_address_is_limited_and_this_pc_is_exempt() {
+        let addr = start_capped(limits(16, 16), HEADER_TIMEOUT).await;
+        let mut held = Vec::new();
+        for _ in 0..16 {
+            let mut tcp = lan(addr).await;
+            keep_alive_get(&mut tcp).await;
+            held.push(tcp);
+        }
+        // The 17th from the same address is closed at once, not queued.
+        let mut extra = lan(addr).await;
+        let mut buf = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(1), extra.read(&mut buf)).await.expect("the 17th connection was kept open");
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        // The global cap is used up too, yet this PC is still served.
+        assert!(plain_get(addr).await.ends_with("plain"));
+        // A freed place counts again.
+        held.pop();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut again = lan(addr).await;
+        keep_alive_get(&mut again).await;
     }
 }
