@@ -314,7 +314,8 @@
   --wash-rest: 0;
   --wash-on: 0;
   --wash-down: 0;
-  --wash-flash: 0;
+  --wash-flash: 1;              /* a result floods the block */
+  --flash-ink: #111;            /* ink and frame on the result colour: 6.9:1 and up on --ok and --err */
   --tile-edge: 0;
   --r: 0px;
   --gap: 8px;
@@ -1098,10 +1099,13 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="transit"] .key.is-on:not(.is-ok):not(.is-err) .label { color: inherit; }
 :root[data-theme="transit"] .key.is-on:not(.is-ok):not(.is-err) > .face > .icon.sym { background: var(--on-ink); color: var(--own-square, var(--own, var(--face-on))); }
 :root[data-theme="transit"] .key.is-on > .face > .dot { box-shadow: 0 0 0 2px var(--on-ink); }
+:root[data-theme="transit"] .key.has-media .np-state { color: var(--text); }
+:root[data-theme="transit"] .key.is-on:not(.is-ok):not(.is-err).has-media .np-state { color: var(--on-ink); } /* the accent is the lit plate itself */
 :root[data-theme="transit"] .key.is-down > .face > .icon.sym { background: var(--text); color: var(--bg); }
 /* Running: a dashed frame in the text colour; offline: the plate is taken down, only its outline stays. */
 :root[data-theme="transit"] .key.is-running:not(.is-ok):not(.is-err) > .face::before { border-width: 2px; border-color: var(--text); }
 :root[data-theme="transit"] .key.is-offline:not(.is-down):not(.is-ok):not(.is-err) > .face { background: transparent; box-shadow: inset 0 0 0 2px var(--line); }
+:root[data-theme="transit"] .key.is-offline:not(.is-down):not(.is-ok):not(.is-err):focus-visible > .face { box-shadow: inset 0 0 0 2px var(--line), 0 0 0 2px var(--bg), 0 0 0 4px var(--focus); }
 :root[data-theme="transit"] .key.is-offline > .face > .icon.sym { background: var(--line); color: var(--text); }
 /* A stat is a departure board: signal yellow on black in both modes. */
 :root[data-theme="transit"] .tile-value { padding: 6px 12px 3px; border-radius: 4px; background: #111417; color: #ffd60a; font-weight: 800; }
@@ -1158,7 +1162,10 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="draft"] .label { margin-top: 8px; font-size: 17px; text-align: left; }
 :root[data-theme="draft"] .face > .icon { color: var(--own, var(--text)); }
 :root[data-theme="draft"] .key.own-dim > .face > .icon { color: var(--text); }
+:root[data-theme="draft"] .key.own-dim { --accent: var(--text); } /* an own colour lost on the dark ground hatches in ink */
 :root[data-theme="draft"] .face::after { background: repeating-linear-gradient(45deg, var(--state) 0, var(--state) 1.5px, transparent 1.5px, transparent 9px); }
+:root[data-theme="draft"] .key.is-err > .face::after { background: repeating-linear-gradient(135deg, var(--state) 0, var(--state) 1.5px, transparent 1.5px, transparent 9px); } /* by line, not only hue: an error hatches the other way, */
+:root[data-theme="draft"] .key.is-ok > .face::after { background: repeating-linear-gradient(45deg, var(--state) 0, var(--state) 1.5px, transparent 1.5px, transparent 9px), repeating-linear-gradient(135deg, var(--state) 0, var(--state) 1.5px, transparent 1.5px, transparent 9px); } /* a success cross-hatches */
 :root[data-theme="draft"] .key.is-on:not(.is-ok):not(.is-err) .label,
 :root[data-theme="draft"] .key.is-ok .label, :root[data-theme="draft"] .key.is-err .label,
 :root[data-theme="draft"] .key.is-offline .label { margin-left: -6px; padding: 0 6px; background: var(--bg); }
@@ -1171,6 +1178,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="draft"] .key.key.is-down:not(.is-ok):not(.is-err) > .face { background: var(--face-down); }
 /* Running: the outline turns dashed. */
 :root[data-theme="draft"] .key.is-running:not(.is-ok):not(.is-err) > .face { box-shadow: none; }
+:root[data-theme="draft"] .key.is-running:not(.is-ok):not(.is-err):focus-visible > .face { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus); }
 :root[data-theme="draft"] .key.is-running:not(.is-ok):not(.is-err) > .face::before { border-width: 1.5px; border-color: var(--text); }
 /* Offline: crossed out, a part that is not fitted. */
 :root[data-theme="draft"] .key.is-offline:not(.is-down):not(.is-ok):not(.is-err) > .face {
@@ -1178,6 +1186,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
               linear-gradient(to bottom right, transparent 49.6%, var(--faint) 49.6%, var(--faint) 50.4%, transparent 50.4%), var(--bg);
   box-shadow: inset 0 0 0 1.5px var(--faint);
 }
+:root[data-theme="draft"] .key.is-offline:not(.is-down):not(.is-ok):not(.is-err):focus-visible > .face { box-shadow: inset 0 0 0 1.5px var(--faint), 0 0 0 2px var(--bg), 0 0 0 4px var(--focus); }
 :root[data-theme="draft"] .tile-value { font-weight: 300; text-align: left; }
 :root[data-theme="draft"] .key.has-media .np-title { text-align: left; }
 :root[data-theme="draft"] .np { align-items: flex-start; }
@@ -1185,6 +1194,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="draft"] .player > .face, :root[data-theme="draft"] .slider > .face { align-items: center; padding: 0; text-align: left; }
 :root[data-theme="draft"] .slider > .face { padding: 0 10px; }
 :root[data-theme="draft"] .pl-track { height: 14px; margin-top: -7px; border-radius: 0; background: linear-gradient(var(--text), var(--text)) 0 50% / 100% 1px no-repeat; box-shadow: inset 1.5px 0 0 var(--text), inset -1.5px 0 0 var(--text); }
+:root[data-theme="draft"] .pl-bar.is-err .pl-track, :root[data-theme="draft"] .sl-bar.is-err .pl-track { background: linear-gradient(var(--err), var(--err)) 0 50% / 100% 3px no-repeat; }
 :root[data-theme="draft"] .pl-fill { height: 5px; margin-top: 4.5px; border-radius: 0; }
 :root[data-theme="draft"] .pl-fill::after, :root[data-theme="draft"] .sl-pill .pl-fill::after {
   width: 20px; height: 20px; margin: -10px -10px 0 0; border-radius: 50%;
@@ -1215,16 +1225,21 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="block"] .face { background: var(--own-square, var(--own, var(--tile))); color: var(--text); }
 :root[data-theme="block"] .tile > .face { background: var(--own-square, var(--own, var(--neutral))); }
 :root[data-theme="block"] .label { font-weight: 500; }
+:root[data-theme="block"] .key.has-media .np-state { color: var(--text); }
 :root[data-theme="block"] .tile-value { font-weight: 300; letter-spacing: -.03em; }
 :root[data-theme="block"] .key.is-on:not(.is-ok):not(.is-err) { --text: #111; --label: #111; --muted: #111; --on-ink: #111; }
 :root[data-theme="block"] .key.is-on:not(.is-ok):not(.is-err) > .face { background: #fff; color: #111; }
 :root[data-theme="block"] .key.is-on:not(.is-ok):not(.is-err) .label { font-weight: 600; }
-:root[data-theme="block"] .key.is-on > .face::before { border-color: var(--own-square, var(--own, var(--tile))); }
+:root[data-theme="block"] .key.is-on:not(.is-ok):not(.is-err) > .face::before { border-color: var(--own-light, var(--own-square, var(--own, var(--tile)))); } /* own-light: a pale colour darkens so the frame shows on the white block */
+/* A result floods the block in --ok or --err, with an ink frame (dashed for an error) that reads on either. */
+:root[data-theme="block"] .key.is-ok, :root[data-theme="block"] .key.is-err { --text: var(--flash-ink); --label: var(--flash-ink); --muted: var(--flash-ink); }
+:root[data-theme="block"] .key.is-ok > .face::before, :root[data-theme="block"] .key.is-err > .face::before { border-color: var(--flash-ink); }
+:root[data-theme="block"] .key.is-err > .face::before { border-style: dashed; }
 :root[data-theme="block"] .key.is-down > .face { transform: perspective(700px) rotateX(9deg) rotateY(-7deg) scale(.97); }
 :root[data-theme="block"] .key.is-running:not(.is-ok):not(.is-err) > .face::before { border-width: 3px; border-color: var(--text); }
 :root[data-theme="block"] .key.is-offline:not(.is-ok):not(.is-err) { --text: var(--fg); --label: var(--fg); --muted: var(--fg); }
 :root[data-theme="block"] .key.is-offline:not(.is-ok):not(.is-err) > .face { background: var(--drained); }
-:root[data-theme="block"] .key.is-on > .face > .dot { background: var(--own-square, var(--own, var(--tile))); }
+:root[data-theme="block"] .key.is-on > .face > .dot { background: var(--own-light, var(--own-square, var(--own, var(--tile)))); }
 :root[data-theme="block"] .face > .level { background: rgba(127, 127, 127, .45); }
 :root[data-theme="block"] .level-fill { background: var(--text); }
 /* Player and slider: the card is the block, its lines and controls in the ink. */
@@ -1395,6 +1410,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   --ok: #157a44;
   --err: #c0262b;
   --offline: #a45f00;
+  --flash-ink: #fff;            /* 5.4:1 and up on --ok and --err */
   --edge-rest: 0;
 }
 /* transit: by day the lit plate is ink, the symbol square keeps its line colour (signal yellow without one). */
@@ -1403,6 +1419,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-mode="light"][data-theme="transit"] .key.ink-light.is-on:not(.is-ok):not(.is-err) > .face > .icon.sym { color: #fff; }
 /* draft: an own colour too pale for the paper darkens (app.js ownInk), as in default. */
 :root[data-mode="light"][data-theme="draft"] .face > .icon, :root[data-mode="light"][data-theme="draft"] .key.own-dim > .face > .icon { color: var(--own-light, var(--own, var(--text))); }
+:root[data-mode="light"][data-theme="draft"] .key { --accent: var(--own-light, var(--own, var(--accent-default))); } /* hatch and frame in the same darkened colour: 3:1 on the paper */
 
 
 :root[data-mode="light"] .toast { box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
@@ -1574,6 +1591,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
   --ok: #157a44;
   --err: #c0262b;
   --offline: #a45f00;
+  --flash-ink: #fff;            /* 5.4:1 and up on --ok and --err */
   --edge-rest: 0;
 }
 /* transit: by day the lit plate is ink, the symbol square keeps its line colour (signal yellow without one). */
@@ -1582,6 +1600,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root:not([data-mode="dark"])[data-theme="transit"] .key.ink-light.is-on:not(.is-ok):not(.is-err) > .face > .icon.sym { color: #fff; }
 /* draft: an own colour too pale for the paper darkens (app.js ownInk), as in default. */
 :root:not([data-mode="dark"])[data-theme="draft"] .face > .icon, :root:not([data-mode="dark"])[data-theme="draft"] .key.own-dim > .face > .icon { color: var(--own-light, var(--own, var(--text))); }
+:root:not([data-mode="dark"])[data-theme="draft"] .key { --accent: var(--own-light, var(--own, var(--accent-default))); } /* hatch and frame in the same darkened colour: 3:1 on the paper */
 
 
 :root:not([data-mode="dark"]) .toast { box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
@@ -1657,6 +1676,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
   .key.is-down > .face, .pair-go:active, .pl-btn:active { transform: none; }
+  :root[data-theme="block"] .key.is-down > .face { transform: none; } /* its tilt outranks the line above; the dimming stays as the cue */
   .toast { transform: translate(-50%, 0); }
 }
 
@@ -1678,6 +1698,11 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 .key.st-muted .dot { opacity: 1; background: #fff; }
 /* No press brightening on the fills, so white ink keeps 4.5:1 while held; the press still scales. */
 .key.st-muted, .key.st-live { --press-filter: none; }
+/* Transit: the symbol square is white on the red or green plate, the glyph in that plate's colour (5.6:1 and 5.1:1); white on the stock near-white square was invisible. */
+:root:root[data-theme="transit"] .key.key.st-muted:not(.is-ok):not(.is-err) > .face > .icon.sym:not(.icon-img),
+:root:root[data-theme="transit"] .key.key.st-live:not(.is-ok):not(.is-err) > .face > .icon.sym:not(.icon-img) { background: #fff; }
+:root:root[data-theme="transit"] .key.key.st-muted:not(.is-ok):not(.is-err) > .face > .icon.sym:not(.icon-img) { color: var(--st-muted); }
+:root:root[data-theme="transit"] .key.key.st-live:not(.is-ok):not(.is-err) > .face > .icon.sym:not(.icon-img) { color: var(--st-live); }
 
 /* Not display:none or visibility:hidden: iOS pauses hidden videos. */
 .keepawake { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
