@@ -2,17 +2,21 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-0.1.0, 0.20.0 and 0.25.3 are final releases. 0.2.0 to 0.19.0, 0.21.0 to 0.25.2 and 0.26.0 are tagged only as release candidates (see the "Pre-release" line under each). A release candidate becomes final once it passes a test on a real Windows PC and a real iPad; 1.0.0 comes later. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
+0.1.0, 0.20.0 and 0.25.3 are final releases. 0.2.0 to 0.19.0, 0.21.0 to 0.25.2, 0.26.0 and 0.27.0 are tagged only as release candidates (see the "Pre-release" line under each). A release candidate becomes final once it passes a test on a real Windows PC and a real iPad; 1.0.0 comes later. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
 
 ## [Unreleased]
-
-### Added
-
-- Three new designs, each with a dark and a light look: **Transit** (station signs, pages as stops on a route line), **Draft** (a technical drawing: line keys on a dot grid, on is hatched) and **Block** (flat blocks of color, large light type). Choose them under Design; `theme` takes `transit`, `draft` and `block`. Their typefaces (Overpass, Barlow Semi Condensed, Onest; SIL Open Font License) are served by the PC, so the iPad needs no internet.
 
 ### Planned after 1.0
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.27.0] - 2026-12-09
+
+Release candidate: v0.27.0-rc.1.
+
+### Added
+
+- Three new designs, each with a dark and a light look: **Transit** (station signs, pages as stops on a route line), **Draft** (a technical drawing: line keys on a dot grid, on is hatched) and **Block** (flat blocks of color, large light type). Choose them under Design; `theme` takes `transit`, `draft` and `block`. Their typefaces (Overpass, Barlow Semi Condensed, Onest; SIL Open Font License) are served by the PC, so the iPad needs no internet.
 
 ## [0.26.0] - 2026-12-09
 
@@ -519,7 +523,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.26.0-rc.1...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.27.0-rc.1...HEAD
+[0.27.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.27.0-rc.1
 [0.26.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.26.0-rc.1
 [0.25.3]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.3
 [0.25.2]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.2-rc.1
