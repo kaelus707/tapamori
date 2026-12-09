@@ -2,7 +2,7 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-0.1.0, 0.20.0 and 0.25.3 are final releases. 0.2.0 to 0.19.0 and 0.21.0 to 0.25.2 are tagged only as release candidates (see the "Pre-release" line under each). A release candidate becomes final once it passes a test on a real Windows PC and a real iPad; 1.0.0 comes later. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
+0.1.0, 0.20.0 and 0.25.3 are final releases. 0.2.0 to 0.19.0, 0.21.0 to 0.25.2 and 0.26.0 are tagged only as release candidates (see the "Pre-release" line under each). A release candidate becomes final once it passes a test on a real Windows PC and a real iPad; 1.0.0 comes later. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
 
 ## [Unreleased]
 
@@ -10,7 +10,7 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
-## [0.26.0-rc.1] - 2026-12-09
+## [0.26.0] - 2026-12-09
 
 Release candidate: v0.26.0-rc.1.
 
@@ -514,7 +514,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.25.3...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.26.0-rc.1...HEAD
+[0.26.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.26.0-rc.1
 [0.25.3]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.3
 [0.25.2]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.2-rc.1
 [0.25.1]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.1-rc.1
