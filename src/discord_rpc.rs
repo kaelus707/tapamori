@@ -517,11 +517,19 @@ impl Ctx {
         *self.pending_save.lock().unwrap() = failed.map(|_| tokens.clone());
     }
 
-    fn retry_save(&self) {
-        let pending = self.pending_save.lock().unwrap().take();
-        if let Some(tokens) = pending {
+    fn retry_save(&self, client_id: &str) {
+        let mut slot = self.pending_save.lock().unwrap();
+        if slot.as_ref().is_some_and(|t| t.client_id == client_id) {
+            let tokens = slot.take().unwrap();
+            drop(slot);
             self.save(&tokens);
         }
+    }
+
+    /// A login is saved on disk or waiting in memory for a save to succeed.
+    fn has_login(&self, client_id: &str) -> bool {
+        load_tokens(&self.path, client_id).is_some()
+            || self.pending_save.lock().unwrap().as_ref().is_some_and(|t| t.client_id == client_id)
     }
 
     async fn token_call(
@@ -540,7 +548,7 @@ impl Ctx {
     /// Opens the pipe and logs in: with AUTHORIZE when `authorize`, else with the saved tokens.
     async fn attempt(&self, settings: &DiscordSettings, authorize: bool) -> Result<(Conn, Voice), Fail> {
         let state = &self.state;
-        self.retry_save();
+        self.retry_save(&settings.client_id);
         let mut conn = Conn::open(&self.prefix, &self.verify)?;
         conn.send(0, &json!({"v": 1, "client_id": settings.client_id})).await?;
         let handshake = async {
@@ -634,7 +642,7 @@ impl Worker {
                 continue;
             };
             let authorize = pending.is_some();
-            let has_tokens = || load_tokens(&self.ctx.path, &settings.client_id).is_some();
+            let has_tokens = || self.ctx.has_login(&settings.client_id);
             if !authorize && !has_tokens() {
                 idle = Some((DiscordStatus::NeedsConnect, None));
                 continue;
@@ -1045,6 +1053,43 @@ mod tests {
         assert_eq!(handle.current(), Some(Voice { mute: true, deaf: false }));
         assert_eq!(handle.status(), DiscordStatus::Connected);
         assert_eq!(handle.connect().await, Ok(()), "already connected");
+    }
+
+    #[tokio::test]
+    async fn unsaved_token_is_used_then_written_once_the_path_works() {
+        let f = fixture(false);
+        // A directory in the way makes the save fail.
+        std::fs::create_dir_all(&f.path).unwrap();
+        let mut server = f.server();
+        let handle = f.handle();
+        wait_status(&handle, DiscordStatus::NeedsConnect).await;
+        let connect = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.connect().await }
+        });
+        ready(&mut server).await;
+        let authorize = expect_cmd(&mut server, "AUTHORIZE").await;
+        answer(&mut server, &authorize, json!({"code": "c"})).await;
+        authenticated(&mut server, "fresh", json!({"mute": true, "deaf": false})).await;
+        assert_eq!(connect.await.unwrap(), Ok(()));
+        assert!(load_tokens(&f.path, ID).is_none());
+        // Discord goes away; the in-memory token still counts as a login and is used.
+        drop(server);
+        wait_status(&handle, DiscordStatus::NotRunning).await;
+        let mut server = f.server();
+        ready(&mut server).await;
+        authenticated(&mut server, "fresh", json!({"mute": true, "deaf": false})).await;
+        wait_status(&handle, DiscordStatus::Connected).await;
+        assert_eq!(f.api.calls(), [format!("exchange {ID} secret c")]);
+        // With the path fixed, the next attempt writes it.
+        drop(server);
+        wait_status(&handle, DiscordStatus::NotRunning).await;
+        std::fs::remove_dir(&f.path).unwrap();
+        let mut server = f.server();
+        ready(&mut server).await;
+        authenticated(&mut server, "fresh", json!({"mute": true, "deaf": false})).await;
+        wait_status(&handle, DiscordStatus::Connected).await;
+        assert_eq!(load_tokens(&f.path, ID).unwrap().access_token, "fresh");
     }
 
     #[tokio::test]
