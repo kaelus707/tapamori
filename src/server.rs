@@ -4,7 +4,7 @@ use crate::mixer::{MixerAudio, MIXER_APP_GONE};
 use crate::app_icons::tile_png;
 use crate::config::{self, Action, AppIcon, Deck, EditConfig, StatKind, Step};
 use crate::images::{self, StoreError, MAX_IMAGE_BYTES};
-use crate::lan::{lan_urls, qr_svg};
+use crate::lan::{lan_urls, lan_urls_with_local, qr_svg};
 use crate::listener::{Certs, Peer};
 use crate::obs::{self, ObsCommand, ObsError, ObsReply};
 use crate::pairing::{self, same_secret, Change, PairResult, Pairing};
@@ -1369,7 +1369,8 @@ fn local_request(port: u16, addr: &SocketAddr, headers: &HeaderMap) -> bool {
 async fn editor_connect(State(st): State<Shared>) -> Response {
     let code = st.pairing.lock().unwrap().code().to_owned();
     let https = *st.https.borrow();
-    ([(header::CACHE_CONTROL, "no-store")], Json(connect_info(&lan_urls(st.port, "http"), https, &code))).into_response()
+    let urls = if https { lan_urls(st.port, "http") } else { lan_urls_with_local(st.port, "http") };
+    ([(header::CACHE_CONTROL, "no-store")], Json(connect_info(&urls, https, &code))).into_response()
 }
 
 fn scheme(st: &AppState) -> &'static str {
@@ -1410,7 +1411,7 @@ async fn editor_status(State(st): State<Shared>) -> Response {
     let status = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "port": st.port,
-        "urls": lan_urls(st.port, scheme(&st)),
+        "urls": lan_urls_with_local(st.port, scheme(&st)),
         "devices": { "total": devices.len(), "online": online },
         "obs": obs,
         "discord": discord_status(&st),
@@ -3241,7 +3242,7 @@ mod tests {
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "port": 54321,
-                "urls": lan_urls(54321, "http"),
+                "urls": lan_urls_with_local(54321, "http"),
                 "devices": { "total": 2, "online": 1 },
                 "obs": "off",
                 "discord": "off",

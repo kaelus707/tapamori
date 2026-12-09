@@ -22,6 +22,7 @@ Release candidate: v0.26.0-rc.1.
 
 - A deck saved in the editor reaches the iPad at once: the live message carries the deck revision and the deck reloads when it differs.
 - Discord no longer treats a rate limit or server error on login as a wrong client ID or secret, answers a ping during the handshake, waits 3 s for replies, and keeps a rotated token it could not save to retry. The update check names the HTTP status GitHub answered instead of blaming the internet connection.
+- Connect also lists the PC's `.local` address (plain HTTP only), which keeps working when the IP changes; the QR code and tray still use the IP.
 - Hotkeys now carry scancodes and stay down for 30 ms, so games and remote-desktop windows that ignored them pick them up.
 - OBS: while a stream reconnects, its key stays lit and the timer keeps counting, so a live stream is not ended by mistake.
 - The web server handles at most 256 LAN connections at once (more wait their turn), keeps at most 16 open from one address (more are closed at once), and closes a connection that does not send its request headers within 10 seconds, including a keep-alive connection idle that long. Connections from this PC are exempt from both limits, so the editor stays reachable during a LAN flood.
