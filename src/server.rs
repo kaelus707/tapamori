@@ -73,6 +73,10 @@ pub struct AppState {
     pub certs: Certs,
     /// Why HTTPS is on without a certificate (startup could not make it); shown in the editor's status.
     pub https_error: Mutex<Option<String>>,
+    /// Presses (`true`) or releases (`false`) keys; a seam so tests record instead of calling SendInput.
+    pub keys: Arc<dyn Fn(&[u16], bool) -> Result<(), String> + Send + Sync>,
+    /// Hold keys that are down, by button id, with the time of their last `down`.
+    pub held: Mutex<HashMap<usize, (Vec<u16>, tokio::time::Instant)>>,
 }
 
 /// Turns HTTPS on or off at once. On needs the CA and the server certificate; if they cannot be made
@@ -265,8 +269,65 @@ fn replace_deck(st: &AppState, deck: &mut Deck, new: Deck) {
     st.icon.send_if_modified(|current| std::mem::replace(current, icon) != icon);
     sync_integrations(st, deck);
     if changed {
+        // Button ids may now name other keys.
+        release_all_held(st);
         st.live.send_modify(|_| {});
     }
+}
+
+/// A hold key lets go this long after its last `down`: a lifted finger, lost Wi-Fi or closed tab ends it.
+pub const HOLD_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn release_held(st: &AppState, keys: &[u16]) {
+    if let Err(e) = (st.keys)(keys, false) {
+        logln!("[hold] could not release keys: {e}");
+    }
+}
+
+/// Releases every hold key that is down: on deck change, unpair, a new pairing code and quit.
+pub fn release_all_held(st: &AppState) {
+    let held = std::mem::take(&mut *st.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    for (keys, _) in held.into_values() {
+        release_held(st, &keys);
+    }
+}
+
+/// Releases the hold keys whose last `down` is `HOLD_TIMEOUT` old or older.
+pub fn sweep_held(st: &AppState, now: tokio::time::Instant) {
+    st.held.lock().unwrap().retain(|_, (keys, at)| {
+        let alive = now.saturating_duration_since(*at) < HOLD_TIMEOUT;
+        if !alive {
+            release_held(st, keys);
+        }
+        alive
+    });
+}
+
+/// `down` presses the keys, or only refreshes the timer if they are down already.
+fn hold_down(st: &AppState, id: usize, keys: &[u16], label: &str) -> Result<(), String> {
+    let now = tokio::time::Instant::now();
+    let mut held = st.held.lock().unwrap();
+    if let Some((_, at)) = held.get_mut(&id) {
+        *at = now;
+        return Ok(());
+    }
+    if let Err(e) = (st.keys)(keys, true) {
+        // A partly sent press must not leave a key down.
+        release_held(st, keys);
+        return Err(e);
+    }
+    logln!("[press] {label} down");
+    held.insert(id, (keys.to_vec(), now));
+    Ok(())
+}
+
+/// `up` releases the keys; a key that is not down is a no-op.
+fn hold_up(st: &AppState, id: usize, label: &str) -> Result<(), String> {
+    let Some((keys, _)) = st.held.lock().unwrap().remove(&id) else {
+        return Ok(());
+    };
+    logln!("[press] {label} up");
+    (st.keys)(&keys, false)
 }
 
 /// The deck's current icon as a home-screen tile.
@@ -430,7 +491,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
                         _ => b.action.obs_kind(),
                     };
                     // "icon": "" only for decks still open from before 0.21, whose check requires a string icon.
-                    let mut button = json!({ "id": id, "label": b.label, "icon": "", "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "kind": kind });
+                    let mut button = json!({ "id": id, "label": b.label, "icon": "", "symbol": b.symbol, "cat": category(&b.action), "image": refs[id], "color": b.color, "repeat": b.repeat, "hold": b.hold, "kind": kind });
                     button["row"] = json!(cell.row);
                     button["col"] = json!(cell.col);
                     button["w"] = json!(cell.w);
@@ -528,6 +589,19 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         }
         if matches!(button.action, Action::Stat { .. }) {
             return err(StatusCode::BAD_REQUEST, "Display tiles do nothing");
+        }
+        // Under the deck lock, so a deck change cannot release all and then see this key pressed.
+        if let (true, Action::Hotkey { keys }) = (button.hold, &button.action) {
+            let label = &button.label;
+            let result = match (req.cmd.as_deref(), &req.value) {
+                (Some("down"), None) => hold_down(&st, req.id, keys, label),
+                (Some("up"), None) => hold_up(&st, req.id, label),
+                _ => {
+                    logln!("[press] rejected: {label} needs down or up");
+                    return err(StatusCode::BAD_REQUEST, "A hold key takes down or up");
+                }
+            };
+            return press_result(label, result.map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, &e)));
         }
         // The handles follow the deck under this lock, so they hold the settings this rev approved.
         (button.label.clone(), button.action.clone(), st.obs.settings())
@@ -1459,11 +1533,10 @@ async fn editor_set_autostart(
 async fn editor_new_pairing_code(State(st): State<Shared>) -> Response {
     let mut pairing = st.pairing.lock().unwrap();
     match pairing.new_code() {
-        Ok(()) => (
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "code": pairing.code() })),
-        )
-            .into_response(),
+        Ok(()) => {
+            release_all_held(&st);
+            ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "code": pairing.code() }))).into_response()
+        }
         Err(error) => {
             let message = format!("Could not generate a new pairing code: {error}");
             logln!("[pairing] {message}");
@@ -2122,6 +2195,7 @@ async fn editor_unpair_device(State(st): State<Shared>, UrlPath(id): UrlPath<Str
     let change = pairing.remove(&id);
     if change == Change::Done {
         logln!("[editor] unpaired {}", label.unwrap_or_default());
+        release_all_held(&st);
     }
     change_response(change)
 }
@@ -2316,6 +2390,8 @@ mod tests {
         obs: obs::TestObs,
         rpc: crate::discord_rpc::TestDiscord,
         system: Arc<FakeSystem>,
+        /// Every hold key press (`true`) and release (`false`).
+        keys: Arc<Mutex<Vec<(Vec<u16>, bool)>>>,
     }
 
     fn fx_with(toml: &str, deck: Deck) -> Fx {
@@ -2330,6 +2406,7 @@ mod tests {
         std::fs::write(&cfg, toml).unwrap();
         let (pairing, _) = Pairing::load_or_create(&dir.join("state.json")).unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
         let rec = calls.clone();
         let runner: Runner = Arc::new(move |a| {
             rec.lock().unwrap().push(a.clone());
@@ -2379,6 +2456,14 @@ mod tests {
             icon: tokio::sync::watch::channel(AppIcon::default()).0,
             certs: Default::default(),
             https_error: Default::default(),
+            keys: {
+                let keys = keys.clone();
+                Arc::new(move |vks: &[u16], down: bool| {
+                    keys.lock().unwrap().push((vks.to_vec(), down));
+                    Ok(())
+                })
+            },
+            held: Default::default(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app =
@@ -2398,6 +2483,7 @@ mod tests {
             obs: test_obs,
             rpc: test_rpc,
             system,
+            keys,
         }
     }
 
@@ -2582,6 +2668,8 @@ mod tests {
             icon: tokio::sync::watch::channel(AppIcon::default()).0,
             certs: Default::default(),
             https_error: Default::default(),
+            keys: Arc::new(|_: &[u16], _: bool| Ok(())),
+            held: Default::default(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(plain(LOCAL)));
         f.state = st;
@@ -7419,5 +7507,132 @@ mod tests {
         deck_rev(&f, &t).await;
         let (s, _, _) = send_raw(&f, REMOTE, cover_req(&uri, Some(&t))).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "no deck shows a mixer");
+    }
+
+    const HOLD_TOML: &str = "[[button]]\nlabel='Talk'\naction='hotkey'\nkeys='F13'\nhold=true\n[[button]]\nlabel='Copy'\naction='hotkey'\nkeys='Ctrl+C'\n";
+    const F13: u16 = 0x7C;
+
+    async fn hold_fx() -> (Fx, String, String) {
+        let f = fx_with(HOLD_TOML, config::parse(HOLD_TOML).unwrap());
+        let t = pair(&f).await;
+        let rev = deck_rev(&f, &t).await;
+        (f, t, rev)
+    }
+
+    async fn hold_cmd(f: &Fx, t: &str, rev: &str, id: usize, cmd: &str) -> StatusCode {
+        press_with_revision(f, Some(t), &json!({ "id": id, "cmd": cmd }).to_string(), rev).await.0
+    }
+
+    fn key_log(f: &Fx) -> Vec<(Vec<u16>, bool)> {
+        f.keys.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn deck_json_carries_hold() {
+        let (f, t, _) = hold_fx().await;
+        let (_, deck, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
+        assert_eq!(deck["pages"][0]["buttons"][0]["hold"], true);
+        assert_eq!(deck["pages"][0]["buttons"][1]["hold"], false);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hold_down_presses_once_and_refreshes() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        let first = f.state.held.lock().unwrap()[&0].1;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        assert_eq!(key_log(&f), [(vec![F13], true)]);
+        assert_eq!(f.state.held.lock().unwrap()[&0].1, first + Duration::from_secs(1));
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn hold_up_releases() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "up").await, StatusCode::OK);
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+        assert!(f.state.held.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn hold_up_without_down_is_ok_noop() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "up").await, StatusCode::OK);
+        assert!(key_log(&f).is_empty());
+    }
+
+    #[tokio::test]
+    async fn plain_press_on_hold_button_is_400() {
+        let (f, t, rev) = hold_fx().await;
+        for body in [r#"{"id":0}"#, r#"{"id":0,"cmd":"toggle"}"#, r#"{"id":0,"cmd":"down","value":1}"#] {
+            let (s, _, _) = press_with_revision(&f, Some(&t), body, &rev).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        }
+        assert!(key_log(&f).is_empty());
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn down_on_non_hold_button_is_400() {
+        let (f, t, rev) = hold_fx().await;
+        for cmd in ["down", "up"] {
+            assert_eq!(hold_cmd(&f, &t, &rev, 1, cmd).await, StatusCode::BAD_REQUEST, "{cmd}");
+        }
+        assert!(key_log(&f).is_empty());
+        assert!(f.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn hold_down_with_stale_rev_is_409() {
+        let (f, t, _) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, "stale", 0, "down").await, StatusCode::CONFLICT);
+        assert!(key_log(&f).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sweep_releases_after_3s() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        let at = f.state.held.lock().unwrap()[&0].1;
+        sweep_held(&f.state, at + Duration::from_millis(2900));
+        assert_eq!(key_log(&f).len(), 1, "still held");
+        sweep_held(&f.state, at + Duration::from_millis(3100));
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+        assert!(f.state.held.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deck_change_releases_held() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        // An unchanged reload keeps the key down.
+        deck_rev(&f, &t).await;
+        assert_eq!(key_log(&f).len(), 1);
+        std::fs::write(&f.cfg, HOLD_TOML.replace("Talk", "Speak")).unwrap();
+        deck_rev(&f, &t).await;
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+        assert!(f.state.held.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unpair_releases_held() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        let id = device_id(&f, "Device").await;
+        let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "DELETE", &format!("/api/editor/devices/{id}"), None)).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+        assert!(f.state.held.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn new_pairing_code_releases_held() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "POST", "/api/editor/pairing/new", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
     }
 }

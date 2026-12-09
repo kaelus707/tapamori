@@ -14,6 +14,10 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 Release candidate: v0.26.0-rc.1.
 
+### Added
+
+- Hold keys: a `hotkey` with `hold = true` keeps its keys down while the finger stays on the key, for push-to-talk. The PC releases them 3 seconds after the iPad stops confirming the hold, and on deck change, unpair, a new pairing code and quit.
+
 ### Changed
 
 - The background poller reads nothing and sleeps while no deck is connected, so the app is idle when the iPad is away.

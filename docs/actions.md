@@ -18,7 +18,7 @@ The last column says whether the action takes `repeat` (repeat while held).
 | Action | What it does | Fields | `repeat` |
 |---|---|---|---|
 | `launch` | Open a program, file, folder or URL. | `target` (required), `args` (command-line arguments, optional) | yes |
-| `hotkey` | Press a key combination. See [Key names](#key-names). | `keys` (required) | yes |
+| `hotkey` | Press a key combination. See [Key names](#key-names). | `keys` (required), `hold` (optional, see [Hold keys](#hold-keys)) | yes, unless `hold` is on |
 | `text` | Type a fixed text into the focused window. | `text` (required) | no |
 | `url` | Open a link in the default browser. | `target` (required) | no |
 | `multi` | Run a list of steps in order (a macro). | `steps` (required) | no |
@@ -90,7 +90,7 @@ On a deck with pages, put the buttons under a `[[page]]` and write `[[page.butto
 - 1 to 20 steps. A step is either `{ wait = <ms> }` or an action with the fields it has on a button.
 - `wait` is 1 to 10000 ms, and all waits together are at most 10000 ms.
 - Allowed step actions: `launch`, `hotkey`, `text`, `url`, the media and volume keys (`volume_up`, `volume_down`, `mute`, `play_pause`, `next`, `previous`), `lock`, the OBS actions except `obs_volume`, the Discord actions, `mic_mute` and `audio_output`. `lock` may only be the last step.
-- Not allowed as steps: `multi`, `page`, `volume`, `obs_volume`, `now_playing`, `player`, `mixer` and `stat`. Steps take no `repeat`, `label`, `symbol`, `image` or `color`. A `volume_up` step fires once.
+- Not allowed as steps: `multi`, `page`, `volume`, `obs_volume`, `now_playing`, `player`, `mixer` and `stat`. Steps take no `repeat`, `hold`, `label`, `symbol`, `image` or `color`. A `volume_up` step fires once.
 - Steps can be written as `[[button.steps]]` tables or inline: `steps = [ { action = "mute" }, { wait = 200 } ]`. Both mean the same.
 - The first failing step ends the macro. The iPad shows `Step 3 of 5 failed: ...` and the later steps do not run.
 
@@ -119,6 +119,23 @@ Good to know:
 Examples: `win+d`, `ctrl+shift+esc`, `alt+f4`.
 
 In the app, click **Record** next to Keys and press the shortcut to fill it in; Esc cancels. Shortcuts with the Windows key, and a few the browser keeps for itself (like Ctrl+W), cannot be recorded: type those.
+
+### Hold keys
+
+A `hotkey` with `hold = true` presses its keys when the finger touches the key and releases them when it lifts, for push-to-talk:
+
+```toml
+[[button]]
+label = "Talk"
+action = "hotkey"
+keys = "f13"
+hold = true
+```
+
+- While the finger stays on the key, the iPad tells the PC every second that it is still held. If the PC hears nothing for 3 seconds (Wi-Fi dropped, the tab closed, the iPad slept), it releases the keys.
+- The keys are also released when the deck changes, when a device is unpaired or a new pairing code is made, and when Tapamori quits.
+- `hold` is only for `hotkey`. It cannot be combined with `repeat = true` and is not allowed in macro steps.
+- Set the same keys as the push-to-talk shortcut in the other app, for example Discord's Voice & Video settings. An unused key such as `f13` avoids typing into the focused window.
 
 ## Live tiles
 
