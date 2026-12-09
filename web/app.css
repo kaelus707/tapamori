@@ -256,6 +256,8 @@ body {
 .deck::-webkit-scrollbar { display: none; }
 .bar:not([hidden]) + .deck { padding-top: var(--gap); }
 .deck.has-pages { padding-bottom: var(--gap); } /* the page strip below owns the bottom safe area */
+/* The PC is locked: the deck sleeps (dim, no touches). One rule for all three designs; reduced motion drops the fade below. */
+body.pc-locked .deck { opacity: .15; pointer-events: none; transition: opacity .4s; }
 
 /* Auto margins center the grid vertically while it fits and drop to 0 once it scrolls. */
 .grid {

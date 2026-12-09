@@ -235,6 +235,16 @@ function liveClose() {
   setLive(null);
 }
 
+// The PC is locked: the deck dims, ignores touches and stops holding the screen awake.
+function setLocked(on) {
+  var was = document.body.classList.contains('pc-locked');
+  if (on === was) return;
+  document.body.classList.toggle('pc-locked', on);
+  if (on) { stopHold(); keepAwake(false); } // SendInput fails on the lock screen anyway; the PC retries the release
+  else keepAwake(awakeRule());
+}
+function awakeRule() { return !document.hidden && !deck.hidden && !pollTimer; }
+
 function setLive(s) {
   var bool = function (v) { return typeof v === 'boolean' ? v : null; };
   liveState = s && {
@@ -251,6 +261,7 @@ function setLive(s) {
     stats: liveStats(s.stats),
     mixer: liveMixer(s.mixer)
   };
+  setLocked(!!s && s.locked === true);
   // Fresh live news: a slider that is no longer being set may show it again.
   releaseSliders();
   repaint();
@@ -926,7 +937,7 @@ function makeKey(b) {
   }
 
   btn.addEventListener('pointerdown', function (e) {
-    if (e.button > 0) return;
+    if (e.button > 0 || document.body.classList.contains('pc-locked')) return;
     // A primary pointer means no other pointer of its type is down, so a held one lost its up event.
     if (gesture && e.isPrimary && gesture.pointerType === e.pointerType) endGesture();
     if (gesture) return; // while any tracked pointer is down, no new gesture starts
@@ -1866,7 +1877,7 @@ document.addEventListener('visibilitychange', function () {
   if (document.hidden) { endGesture(); endDrag(); swipe = null; }
   else if (token && !pollTimer) loadDeck();
   clocks();
-  keepAwake(!document.hidden && !deck.hidden && !pollTimer);
+  keepAwake(awakeRule() && !document.body.classList.contains('pc-locked'));
 });
 // Without a wake lock the video may only start from a gesture on iOS.
 var gesturePending = false;

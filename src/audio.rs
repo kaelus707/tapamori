@@ -39,6 +39,7 @@ use windows::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
             },
+            StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP},
             SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{
                 GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -296,6 +297,9 @@ pub struct LiveState {
     /// The volume mixer's apps; sent only to a deck with a `mixer` card.
     #[serde(skip)]
     pub mixer: Option<Vec<crate::mixer::MixerApp>>,
+    /// The PC is locked (or on the secure desktop); the deck sleeps. Sent as `locked` in the live message.
+    #[serde(skip)]
+    pub locked: Option<bool>,
 }
 
 #[derive(Default)]
@@ -898,6 +902,17 @@ pub fn foreground_exe() -> Option<String> {
     exe_of_pid(pid)
 }
 
+/// The PC is locked when the input desktop cannot be opened (secure desktop) or LockApp is in front.
+pub fn pc_locked() -> bool {
+    match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP) } {
+        Ok(desktop) => {
+            let _ = unsafe { CloseDesktop(desktop) };
+            foreground_exe().as_deref() == Some("lockapp.exe")
+        }
+        Err(_) => true,
+    }
+}
+
 /// Whether an audio session's process belongs to the media session's app: `aumid` is an exe name
 /// (`Spotify.exe`, `chrome`) or a packaged `<family>!<app>`, matched by the process's package family.
 pub fn app_matches(aumid: &str, exe: &str, package_family: Option<&str>) -> bool {
@@ -1108,6 +1123,7 @@ pub fn spawn_poller(
                 LiveState::default()
             };
             next.foreground = foreground_exe();
+            next.locked = Some(pc_locked());
             // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
             let (last_discord, last_mic, last_output, last_mixer) = {
@@ -1955,6 +1971,11 @@ mod tests {
         );
         assert_eq!(exe_file_name(""), None);
         assert_eq!(exe_file_name(r"C:\dir\"), None);
+    }
+
+    #[test]
+    fn pc_locked_never_panics() {
+        let _ = pc_locked();
     }
 
     #[test]

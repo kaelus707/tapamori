@@ -1350,6 +1350,7 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     message["stats"] = json!(stats);
     message["page"] = json!(page);
     message["rev"] = json!(deck_revision(&deck, &st.images_dir));
+    message["locked"] = json!(s.locked == Some(true));
     message["obs"] = json!(obs);
     if deck.shows_discord_sound() {
         message["discord_sound"] = json!(s.discord_sound);
@@ -4404,7 +4405,7 @@ mod tests {
         let rev = deck_revision(&f.state.deck.lock().unwrap(), &f.state.images_dir);
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "rev": rev, "volume": 30, "muted": false, "playing": null, "media": null, "stats": null, "page": null, "obs": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "rev": rev, "volume": 30, "muted": false, "playing": null, "media": null, "stats": null, "page": null, "obs": null, "locked": false }));
         f.live_tx
             .send(crate::audio::LiveState {
                 volume: Some(42),
@@ -4413,7 +4414,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "rev": rev, "volume": 42, "muted": true, "playing": true, "media": null, "stats": null, "page": null, "obs": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "rev": rev, "volume": 42, "muted": true, "playing": true, "media": null, "stats": null, "page": null, "obs": null, "locked": false }));
     }
 
     fn live_text(msg: WsMsg) -> String {
@@ -5807,6 +5808,14 @@ mod tests {
         let v: Value = serde_json::from_str(&live_message(&f.state, &LiveState::default())).unwrap();
         let rev = deck_revision(&f.state.deck.lock().unwrap(), &f.state.images_dir);
         assert_eq!(v["rev"], rev);
+    }
+
+    #[test]
+    fn live_message_carries_locked() {
+        let f = fx();
+        let locked = |s: &LiveState| serde_json::from_str::<Value>(&live_message(&f.state, s)).unwrap()["locked"].clone();
+        assert_eq!(locked(&LiveState { locked: Some(true), ..LiveState::default() }), json!(true));
+        assert_eq!(locked(&LiveState::default()), json!(false));
     }
 
     #[tokio::test]
