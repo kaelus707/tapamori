@@ -1,0 +1,131 @@
+/* Transit: the deck as station wayfinding. Every key is an enamel sign with a pictogram square;
+   pages are stops on a route line; "on" inverts the sign. Full palette: each button's colour is its line colour. */
+.d-transit { --font: 'Overpass', system-ui, sans-serif; --stroke: 2; --r: 6px; --accent: #ffd60a; }
+.d-transit.m-light {
+  --ground: #dde1e5; --plate: #fff; --plate-2: #eef1f3; --text: #111417; --muted: #48505a; --hair: #b9c0c7;
+  --line: #111417; --line-ink: #fff; --on-plate: #111417; --on-text: #fff; --on-muted: #c9cfd5;
+  --track: #c4cad0; --fill: #111417; --sel: #111417; --field-line: #7b848d; --err: #c4271b; --danger: #b3261e;
+}
+.d-transit.m-dark {
+  --ground: #0b0d0f; --plate: #1c2024; --plate-2: #262b30; --text: #f3f5f6; --muted: #a9b1b9; --hair: #3a4148;
+  --line: #f3f5f6; --line-ink: #111417; --on-plate: var(--accent); --on-text: #111417; --on-muted: #23262a;
+  --track: #3a4148; --fill: #f3f5f6; --sel: var(--accent); --field-line: #6f7a85; --err: #ff6b5e; --danger: #ff7a6e;
+}
+.d-transit.m-light .c-red { --own: #d92d20; --own-ink: #fff; }
+.d-transit.m-light .c-amber { --own: #f5a000; --own-ink: #111417; }
+.d-transit.m-light .c-green { --own: #12884a; --own-ink: #fff; }
+.d-transit.m-dark .c-red { --own: #ff5a4d; --own-ink: #111417; }
+.d-transit.m-dark .c-amber { --own: #ffb020; --own-ink: #111417; }
+.d-transit.m-dark .c-green { --own: #34c27a; --own-ink: #111417; }
+
+/* The sign */
+.d-transit .key { background: var(--plate); border-radius: var(--r); }
+.d-transit .picto { display: grid; place-items: center; width: calc(var(--ico) + 22px); height: calc(var(--ico) + 22px); border-radius: 4px;
+  background: var(--own, var(--line)); color: var(--own-ink, var(--line-ink)); }
+.d-transit .lab { font-weight: 800; letter-spacing: -.01em; font-size: calc(var(--lab) + 2px); }
+.d-transit .kind { display: block; font-weight: 600; color: var(--muted); margin-top: 2px; }
+
+/* On: the sign inverts (ink plate by day, lit line colour by night). */
+.d-transit .key.is-on:not(.player) { background: var(--on-plate); color: var(--on-text); }
+.d-transit .key.is-on:not(.player) .kind { color: var(--on-muted); }
+.d-transit.m-light .key.is-on:not(.player) .picto { background: var(--own, var(--accent)); color: var(--own-ink, #111417); }
+.d-transit.m-dark .key.is-on:not(.player) { background: var(--own, var(--accent)); }
+.d-transit.m-dark .key.is-on:not(.player) .picto { background: #111417; color: var(--own, var(--accent)); }
+.d-transit .led { display: block; position: absolute; top: 18px; right: 18px; width: 16px; height: 16px; border-radius: 50%; background: var(--err); box-shadow: 0 0 0 3px var(--on-plate); }
+.d-transit.m-dark .led { background: #d92d20; box-shadow: 0 0 0 3px #111417; }
+/* Pressed, running, offline */
+.d-transit .key.is-down { transform: scale(.97); background: var(--plate-2); }
+.d-transit .key.is-down .picto { background: var(--text); color: var(--plate); }
+.d-transit .key.is-running .picto { background: repeating-linear-gradient(-45deg, var(--line) 0 5px, var(--plate) 5px 10px); color: var(--line); }
+.d-transit .key.is-running .picto .i { background: var(--plate); border-radius: 50%; padding: 3px; }
+.d-transit .key.is-running .kind, .d-transit .key.is-offline .kind { font-size: 0; }
+.d-transit .key.is-running .kind::after { content: 'Running · step 2 of 5'; font-size: var(--sub); }
+.d-transit .key.is-offline { background: transparent; box-shadow: inset 0 0 0 2px var(--hair); }
+.d-transit .key.is-offline .picto { background: var(--plate-2); color: var(--muted); }
+.d-transit .key.is-offline .lab { color: var(--muted); }
+.d-transit .key.is-offline .kind::after { content: 'PC offline'; font-size: var(--sub); }
+
+/* Clock: a departure board inside the sign */
+.d-transit .tile-v { display: block; align-self: stretch; padding: 10px 14px; border-radius: 4px; background: #111417; color: var(--accent);
+  font-size: calc(var(--lab) * 2.6); font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+
+/* Route line: pages are stops */
+.d-transit .pages { order: 2; position: relative; display: flex; justify-content: space-between; height: 64px; flex: none; padding: 0 12px; }
+.d-transit .pages::before { content: ''; position: absolute; left: 72px; right: 72px; top: 12px; height: 5px; border-radius: 3px; background: var(--text); }
+.d-transit .pg { position: relative; width: 120px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.d-transit .stop { width: 29px; height: 29px; border-radius: 50%; background: var(--ground); border: 5px solid var(--text); }
+.d-transit .pg .pn { font-size: 16px; font-weight: 700; color: var(--muted); }
+.d-transit .pg.cur .stop { background: var(--accent); border-color: #111417; box-shadow: 0 0 0 3px var(--text); }
+.d-transit .pg.cur .pn { color: #111417; background: var(--accent); padding: 1px 10px 0; border-radius: 4px; font-weight: 800; }
+
+/* Player */
+.d-transit .art { border-radius: 4px; }
+.d-transit .title { font-weight: 800; letter-spacing: -.015em; }
+.d-transit .artist { font-weight: 700; }
+.d-transit .album, .d-transit .t { color: var(--muted); font-weight: 700; }
+.d-transit .track { height: 6px; border-radius: 3px; background: var(--track); }
+.d-transit .fill { background: var(--fill); }
+.d-transit .knob { width: 26px; height: 26px; border-radius: 50%; background: var(--plate); border: 6px solid var(--fill); }
+.d-transit .pb { border-radius: 4px; background: var(--plate-2); }
+.d-transit .pb.play { background: var(--text); color: var(--plate); }
+.d-transit.m-dark .pb.play { background: var(--accent); color: #111417; }
+.d-transit .pb.opt.is-on { background: var(--text); color: var(--accent); }
+.d-transit.m-dark .pb.opt.is-on { background: var(--accent); color: #111417; }
+.d-transit .slider .lab { font-size: calc(var(--lab) + 2px); }
+.d-transit .pct { font-size: calc(var(--lab) * 1.9); font-weight: 800; line-height: 1; }
+.d-transit .pct small { font-size: .5em; margin-left: 2px; }
+
+/* Editor */
+.d-transit .ev { --lab: 14px; }
+.d-transit .side { background: var(--plate); }
+.d-transit .brand { font-weight: 800; }
+.d-transit .mark { width: 24px; height: 24px; border-radius: 50%; border: 6px solid var(--text); background: var(--accent); }
+.d-transit .nv { border-radius: var(--r); font-weight: 700; }
+.d-transit .nv.cur { background: var(--on-plate); color: var(--on-text); }
+.d-transit.m-light .nv.cur .i { color: var(--accent); }
+.d-transit .ver { color: var(--muted); font-weight: 600; }
+.d-transit .top h1 { font-weight: 800; letter-spacing: -.02em; }
+.d-transit .dirty { font-weight: 700; color: var(--muted); }
+.d-transit .dirty .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--text); }
+.d-transit .btn { border-radius: var(--r); background: var(--plate); box-shadow: inset 0 0 0 1.5px var(--hair); font-weight: 700; }
+.d-transit .btn.primary { background: var(--on-plate); color: var(--on-text); box-shadow: none; }
+.d-transit .btn.danger { color: var(--danger); }
+.d-transit .btn.ghost { background: none; box-shadow: none; align-self: flex-start; padding: 0 4px; color: var(--muted); }
+.d-transit .sc kbd { border-radius: 4px; background: var(--plate-2); color: var(--text); }
+.d-transit .col h2 { font-weight: 800; }
+.d-transit .where, .d-transit .hint, .d-transit .none, .d-transit .plist .n { color: var(--muted); font-weight: 600; }
+.d-transit .fl, .d-transit .block h3 { font-weight: 700; color: var(--muted); }
+.d-transit .block h3 { color: var(--text); font-size: 14px; font-weight: 800; }
+.d-transit .inp, .d-transit .sel { border-radius: var(--r); background: var(--plate); box-shadow: inset 0 0 0 1.5px var(--field-line); font-weight: 600; }
+.d-transit .form-col { background: var(--plate); border-radius: 8px; padding: 20px; gap: 18px; }
+.d-transit .form-col .btn:not(.primary) { background: var(--plate-2); box-shadow: none; }
+/* Focus shares the selection frame: one "you are here" mark for keyboard and pointer */
+.d-transit .inp.is-focus { outline: 3px solid var(--sel); outline-offset: 2px; }
+.d-transit .btn.pick .i { --ico: 20px; }
+.d-transit .btn.pick { gap: 10px; }
+.d-transit .btn.pick .act { color: var(--muted); }
+.d-transit .box { border-radius: 4px; box-shadow: inset 0 0 0 2px var(--text); }
+.d-transit .swatch { border-radius: 4px; }
+/* Pages list as a vertical route */
+.d-transit .plist { position: relative; }
+.d-transit .plist::before { content: ''; position: absolute; left: 20px; top: 20px; bottom: 20px; width: 4px; border-radius: 2px; background: var(--text); }
+.d-transit .plist li { position: relative; border-radius: var(--r); font-weight: 700; }
+.d-transit .plist .stop { display: block; width: 20px; height: 20px; border-radius: 50%; background: var(--ground); border: 4px solid var(--text); margin-left: -2px; }
+.d-transit .plist li.cur { background: var(--on-plate); color: var(--on-text); }
+.d-transit .plist li.cur .stop { background: var(--accent); border-color: #111417; }
+.d-transit .plist li.cur .n { color: var(--on-muted); }
+.d-transit.m-dark .plist li.cur .n { color: #4a4520; }
+/* Grid */
+.d-transit .ev .picto { width: 34px; height: 34px; }
+.d-transit .ev .picto .i { --ico: 20px; }
+.d-transit .ev .lab { font-size: 15px; }
+.d-transit .ev .tile-v { font-size: 30px; padding: 6px 8px; }
+.d-transit .ev .led { top: 10px; right: 10px; width: 12px; height: 12px; }
+.d-transit .ev .player { gap: 16px; }
+.d-transit .ev .knob { width: 18px; height: 18px; border-width: 4px; }
+.d-transit .ev .track { height: 4px; }
+.d-transit .ev .pct { font-size: 24px; }
+.d-transit .cell { border-radius: var(--r); box-shadow: inset 0 0 0 2px var(--hair); border: 0; outline: 2px dashed var(--hair); outline-offset: -2px; box-shadow: none; color: var(--muted); }
+/* Selection: a thick frame around the sign, clear of the sign itself */
+.d-transit .key.is-sel { box-shadow: 0 0 0 3px var(--ground), 0 0 0 7px var(--sel); z-index: 1; }
+.d-transit .key.is-sel .grip { display: block; position: absolute; right: -11px; bottom: -11px; width: 16px; height: 16px; border-radius: 50%; background: var(--sel); box-shadow: 0 0 0 3px var(--ground); }

@@ -6,6 +6,10 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- Three new designs, each with a dark and a light look: **Transit** (station signs, pages as stops on a route line), **Draft** (a technical drawing: line keys on a dot grid, on is hatched) and **Block** (flat blocks of color, large light type). Choose them under Design; `theme` takes `transit`, `draft` and `block`. Their typefaces (Overpass, Barlow Semi Condensed, Onest; SIL Open Font License) are served by the PC, so the iPad needs no internet.
+
 ### Planned after 1.0
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.

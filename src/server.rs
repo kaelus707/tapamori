@@ -383,6 +383,20 @@ async fn app_icon_preview(UrlPath(name): UrlPath<String>) -> Response {
     }
 }
 
+/// The Transit, Draft and Block designs' typefaces (SIL OFL 1.1, web/fonts), so the deck needs no internet.
+async fn font(UrlPath(name): UrlPath<String>) -> Response {
+    let body: &'static [u8] = match name.as_str() {
+        "overpass.woff2" => include_bytes!("../web/fonts/overpass.woff2"),
+        "onest.woff2" => include_bytes!("../web/fonts/onest.woff2"),
+        "barlow-300.woff2" => include_bytes!("../web/fonts/barlow-300.woff2"),
+        "barlow-400.woff2" => include_bytes!("../web/fonts/barlow-400.woff2"),
+        "barlow-600.woff2" => include_bytes!("../web/fonts/barlow-600.woff2"),
+        "barlow-700.woff2" => include_bytes!("../web/fonts/barlow-700.woff2"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    asset("font/woff2", body)
+}
+
 /// Colour family of a button's action (data-cat on the key); no `_` arm, so a new action must pick one.
 fn category(a: &Action) -> &'static str {
     match a {
@@ -2309,6 +2323,7 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/icon-192.png", get(|State(st): State<Shared>| async move { home_icon(&st, 192) }))
         .route("/icon-512.png", get(|State(st): State<Shared>| async move { home_icon(&st, 512) }))
         .route("/icons.svg", get(|| async { asset("image/svg+xml", include_bytes!("../web/icons.svg")) }))
+        .route("/fonts/{name}", get(font))
         .route("/presets.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/presets.js")) }))
         .route("/player-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/player-core.js")) }))
         .route("/grid-core.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/grid-core.js")) }))
@@ -3269,6 +3284,24 @@ mod tests {
         }
         for uri in ["/app-icons/pink.png", "/app-icons/leaf", "/app-icons/.png"] {
             assert_eq!(get_raw(&f, uri, None).await.0, StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fonts_are_served_and_others_are_not() {
+        let f = fx();
+        // Every font the stylesheets name is served.
+        let css = [include_str!("../web/app.css"), include_str!("../web/editor.css")].concat();
+        let named: Vec<&str> = css.split("url(\"/fonts/").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
+        assert!(named.len() >= 6);
+        for name in named {
+            let (s, h, body) = get_raw(&f, &format!("/fonts/{name}"), None).await;
+            assert_eq!(s, StatusCode::OK, "{name}");
+            assert_eq!(h["content-type"], "font/woff2");
+            assert_eq!(&body[..4], b"wOF2", "{name}");
+        }
+        for uri in ["/fonts/arial.woff2", "/fonts/../app.css", "/fonts/"] {
+            assert_ne!(get_raw(&f, uri, None).await.0, StatusCode::OK, "{uri}");
         }
     }
 
