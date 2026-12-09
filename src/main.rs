@@ -419,6 +419,8 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
 }
 
 fn before_exit(state: &AppState) {
+    // First: a chord in flight sends its key-ups, and no new one starts after the final release below.
+    actions::stop_keys();
     server::stop_holding(state);
     // A poisoned lock must not stop the update quit fallback from flushing and exiting.
     if let Err(error) = state.pairing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).flush() {

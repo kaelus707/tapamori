@@ -24,6 +24,8 @@ use {
     },
 };
 
+use std::sync::{Mutex, PoisonError};
+
 pub fn key_events(vks: &[u16]) -> Vec<(u16, bool)> {
     vks.iter()
         .copied()
@@ -112,7 +114,7 @@ pub fn run(action: &Action) -> Result<(), String> {
                     }
                 })
                 .collect();
-            send_inputs(&inputs).map_err(|e| format!("Could not type the text: {e}"))
+            gated(&KEYBOARD, true, || send_inputs(&inputs)).map_err(|e| format!("Could not type the text: {e}"))
         }
         Action::Url { url } => shell_open(url, None)
             .map_err(|reason| format!("Could not open the link ({reason})")),
@@ -188,23 +190,51 @@ fn key_inputs(events: Vec<(u16, bool)>) -> Vec<INPUT> {
         .collect()
 }
 
+/// One key sequence at a time, so another request's keys never land in a chord's 30 ms gap
+/// (Alt+Tab while Ctrl is down would be Ctrl+Alt+Tab). `true` once Tapamori is quitting.
+#[cfg(windows)]
+static KEYBOARD: Mutex<bool> = Mutex::new(false);
+
+/// Runs `send` alone under `gate`. A press is refused once quitting; a release never is, so no key stays down.
+fn gated<T>(gate: &Mutex<bool>, press: bool, send: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let quitting = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    if press && *quitting {
+        return Err("Tapamori is quitting".into());
+    }
+    send()
+}
+
+/// Waits for the sequence in flight to send its key-ups, then refuses every later press.
+fn stop(gate: &Mutex<bool>) {
+    *gate.lock().unwrap_or_else(PoisonError::into_inner) = true;
+}
+
+/// On quit: an in-flight chord finishes, and no new one starts.
+#[cfg(windows)]
+pub fn stop_keys() {
+    stop(&KEYBOARD);
+}
+
 #[cfg(windows)]
 pub(crate) fn press_keys(vks: &[u16]) -> Result<(), String> {
-    send_inputs(&key_inputs(split_key_events(vks).0))
+    gated(&KEYBOARD, true, || send_inputs(&key_inputs(split_key_events(vks).0)))
 }
 
 #[cfg(windows)]
 pub(crate) fn release_keys(vks: &[u16]) -> Result<(), String> {
-    send_inputs(&key_inputs(split_key_events(vks).1))
+    gated(&KEYBOARD, false, || send_inputs(&key_inputs(split_key_events(vks).1)))
 }
 
 /// Press, hold 30 ms so games and remote apps see the keys, then release (always attempted).
 #[cfg(windows)]
 pub(crate) fn send_keys(vks: &[u16]) -> Result<(), String> {
-    let pressed = press_keys(vks);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let released = release_keys(vks);
-    pressed.and(released)
+    gated(&KEYBOARD, true, || {
+        let (downs, ups) = split_key_events(vks);
+        let pressed = send_inputs(&key_inputs(downs));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let released = send_inputs(&key_inputs(ups));
+        pressed.and(released)
+    })
 }
 
 #[cfg(windows)]
@@ -247,9 +277,41 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        key_events, split_key_events, text_events,
+        gated, key_events, split_key_events, stop, text_events,
         TextKey::{Unit, Vk},
     };
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Mutex,
+        },
+        time::Duration,
+    };
+
+    #[test]
+    fn stop_waits_for_the_chord_in_flight_then_refuses_presses() {
+        let gate = Mutex::new(false);
+        let released = AtomicBool::new(false);
+        let (started, wait) = mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                gated(&gate, true, || {
+                    started.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                    released.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap();
+            });
+            wait.recv().unwrap();
+            stop(&gate);
+            assert!(released.load(Ordering::SeqCst), "quit went ahead before the chord's key-ups");
+        });
+        let mut ran = false;
+        assert_eq!(gated(&gate, true, || { ran = true; Ok(()) }), Err("Tapamori is quitting".into()));
+        assert!(!ran, "a press after quit must send nothing");
+        assert_eq!(gated(&gate, false, || Ok(7)), Ok(7), "releases still go out");
+    }
 
     #[test]
     fn key_events_press_in_order_release_reversed() {

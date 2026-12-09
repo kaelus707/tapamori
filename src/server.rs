@@ -78,8 +78,8 @@ pub struct AppState {
     pub https_error: Mutex<Option<String>>,
     /// Presses (`true`) or releases (`false`) keys; a seam so tests record instead of calling SendInput.
     pub keys: Arc<dyn Fn(&[u16], bool) -> Result<(), String> + Send + Sync>,
-    /// Hold keys that are down, by button id, with the time of their last `down`.
-    pub held: Mutex<HashMap<usize, (Vec<u16>, tokio::time::Instant)>>,
+    /// Hold keys that are down, by button id, with the time of their last `down` and that gesture's `hold` token.
+    pub held: Mutex<HashMap<usize, (Vec<u16>, tokio::time::Instant, Option<String>)>>,
     /// Releases that failed (a UAC prompt, the lock screen); `sweep_held` retries them until they succeed.
     pub pending_release: Mutex<Vec<Vec<u16>>>,
     /// Set on quit: a `down` after the final release would leave its keys down.
@@ -295,16 +295,23 @@ fn release_held(st: &AppState, keys: Vec<u16>) -> Result<(), String> {
     result
 }
 
-/// On quit: releases every hold key, and any later `down` is refused.
+/// On quit: releases every hold key, gives each failed release one last try, and any later `down` is refused.
 pub fn stop_holding(st: &AppState) {
     st.quitting.store(true, Ordering::SeqCst);
     release_all_held(st);
+    // The sweeper stops with the process.
+    let pending = std::mem::take(&mut *st.pending_release.lock().unwrap_or_else(PoisonError::into_inner));
+    for keys in pending {
+        if let Err(e) = (st.keys)(&keys, false) {
+            logln!("[hold] could not release keys {keys:?} on quit: {e}");
+        }
+    }
 }
 
 /// Releases every hold key that is down: on deck change, unpair, a new pairing code and quit.
 pub fn release_all_held(st: &AppState) {
     let held = std::mem::take(&mut *st.held.lock().unwrap_or_else(PoisonError::into_inner));
-    for (keys, _) in held.into_values() {
+    for (keys, ..) in held.into_values() {
         let _ = release_held(st, keys);
     }
 }
@@ -313,7 +320,7 @@ pub fn release_all_held(st: &AppState) {
 pub fn sweep_held(st: &AppState, now: tokio::time::Instant) {
     // Logged once, when it first failed.
     st.pending_release.lock().unwrap_or_else(PoisonError::into_inner).retain(|keys| (st.keys)(keys, false).is_err());
-    st.held.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (keys, at)| {
+    st.held.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (keys, at, _)| {
         let alive = now.saturating_duration_since(*at) < HOLD_TIMEOUT;
         if !alive {
             let _ = release_held(st, std::mem::take(keys));
@@ -322,16 +329,18 @@ pub fn sweep_held(st: &AppState, now: tokio::time::Instant) {
     });
 }
 
-/// `down` presses the keys, or only refreshes the timer if they are down already.
-fn hold_down(st: &AppState, id: usize, keys: &[u16], label: &str) -> Result<(), Failure> {
+/// `down` presses the keys, or only refreshes the timer if they are down already. The latest `down`'s token
+/// owns the hold: only its gesture's `up` releases it.
+fn hold_down(st: &AppState, id: usize, keys: &[u16], label: &str, token: Option<&str>) -> Result<(), Failure> {
     let now = tokio::time::Instant::now();
     let mut held = st.held.lock().unwrap_or_else(PoisonError::into_inner);
     // Checked under the lock `stop_holding` empties, so no press lands after the final release.
     if st.quitting.load(Ordering::SeqCst) {
         return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, "Tapamori is quitting"));
     }
-    if let Some((_, at)) = held.get_mut(&id) {
+    if let Some((_, at, owner)) = held.get_mut(&id) {
         *at = now;
+        *owner = token.map(str::to_owned);
         return Ok(());
     }
     if let Err(e) = (st.keys)(keys, true) {
@@ -342,13 +351,19 @@ fn hold_down(st: &AppState, id: usize, keys: &[u16], label: &str) -> Result<(), 
     // These keys are down again on purpose; their new `up` releases them, an old retry must not.
     st.pending_release.lock().unwrap_or_else(PoisonError::into_inner).retain(|pending| pending != keys);
     logln!("[press] {label} down");
-    held.insert(id, (keys.to_vec(), now));
+    held.insert(id, (keys.to_vec(), now, token.map(str::to_owned)));
     Ok(())
 }
 
-/// `up` releases the keys; a key that is not down is a no-op.
-fn hold_up(st: &AppState, id: usize) -> Result<(), Failure> {
-    let Some((keys, _)) = st.held.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) else {
+/// `up` releases the keys; a key that is not down, or that a newer gesture holds, is a no-op.
+/// An `up` without a token (an older deck) releases whatever is held at `id`.
+fn hold_up(st: &AppState, id: usize, token: Option<&str>) -> Result<(), Failure> {
+    let removed = {
+        let mut held = st.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let owned = held.get(&id).is_some_and(|(.., owner)| token.is_none() || owner.as_deref() == token);
+        if owned { held.remove(&id) } else { None }
+    };
+    let Some((keys, ..)) = removed else {
         return Ok(());
     };
     logln!("[press] hold {id} up");
@@ -570,6 +585,9 @@ struct PressReq {
     /// A player's `volume`: the live `media.target` the slider gesture started on.
     #[serde(default)]
     target: Option<String>,
+    /// A hold key's gesture id: an `up` releases only the hold its own gesture pressed.
+    #[serde(default)]
+    hold: Option<String>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
@@ -594,10 +612,14 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
     if !authorized(&st, &headers) {
         return err(StatusCode::UNAUTHORIZED, "Not paired");
     }
+    if req.hold.as_ref().is_some_and(|h| h.len() > 64) {
+        return err(StatusCode::BAD_REQUEST, "Invalid hold");
+    }
+    let token = req.hold.as_deref();
     // Before the rev check: an image-only change moves the rev but keeps the key down. Every real deck
-    // change empties `held`, so an entry is exactly what this id pressed.
+    // change empties `held`, so an entry is what this id pressed; the token tells whose gesture it is.
     if req.cmd.as_deref() == Some("up") && st.held.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&req.id) {
-        return press_result("hold key", hold_up(&st, req.id));
+        return press_result("hold key", hold_up(&st, req.id, token));
     }
 
     let (label, action, approved) = {
@@ -622,16 +644,25 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
         }
         // Under the deck lock, so a deck change cannot release all and then see this key pressed.
         if let (true, Action::Hotkey { keys }) = (button.hold, &button.action) {
-            let label = &button.label;
+            let label = button.label.clone();
+            let down = req.cmd.as_deref() == Some("down");
             let result = match (req.cmd.as_deref(), &req.value) {
-                (Some("down"), None) => hold_down(&st, req.id, keys, label),
-                (Some("up"), None) => hold_up(&st, req.id),
+                (Some("down"), None) => hold_down(&st, req.id, keys, &label, token),
+                (Some("up"), None) => hold_up(&st, req.id, token),
                 _ => {
                     logln!("[press] rejected: {label} needs down or up");
                     return err(StatusCode::BAD_REQUEST, "A hold key takes down or up");
                 }
             };
-            return press_result(label, result);
+            drop(deck);
+            // An unpair or new code between the check above and the press emptied `held` before this key
+            // went down, and the revoked deck can send no `up`. Checked without `held` locked: revoking
+            // takes the pairing lock, then `held`.
+            if down && result.is_ok() && !authorized(&st, &headers) {
+                let _ = hold_up(&st, req.id, token);
+                return err(StatusCode::UNAUTHORIZED, "Not paired");
+            }
+            return press_result(&label, result);
         }
         // The handles follow the deck under this lock, so they hold the settings this rev approved.
         (button.label.clone(), button.action.clone(), st.obs.settings())
@@ -2425,6 +2456,8 @@ mod tests {
         keys: Arc<Mutex<Vec<(Vec<u16>, bool)>>>,
         /// The results of the next key calls, in order; `Ok` once empty.
         key_outcomes: Arc<Mutex<VecDeque<Result<(), String>>>>,
+        /// Runs once, inside the next key call.
+        key_hook: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
     }
 
     fn fx_with(toml: &str, deck: Deck) -> Fx {
@@ -2441,6 +2474,7 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let keys = Arc::new(Mutex::new(Vec::new()));
         let key_outcomes = Arc::new(Mutex::new(VecDeque::new()));
+        let key_hook: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> = Arc::default();
         let rec = calls.clone();
         let runner: Runner = Arc::new(move |a| {
             rec.lock().unwrap().push(a.clone());
@@ -2491,9 +2525,12 @@ mod tests {
             certs: Default::default(),
             https_error: Default::default(),
             keys: {
-                let (keys, outcomes) = (keys.clone(), key_outcomes.clone());
+                let (keys, outcomes, hook) = (keys.clone(), key_outcomes.clone(), key_hook.clone());
                 Arc::new(move |vks: &[u16], down: bool| {
                     keys.lock().unwrap().push((vks.to_vec(), down));
+                    if let Some(hook) = hook.lock().unwrap().take() {
+                        hook();
+                    }
                     outcomes.lock().unwrap().pop_front().unwrap_or(Ok(()))
                 })
             },
@@ -2521,6 +2558,7 @@ mod tests {
             system,
             keys,
             key_outcomes,
+            key_hook,
         }
     }
 
@@ -7570,6 +7608,10 @@ mod tests {
         press_with_revision(f, Some(t), &json!({ "id": id, "cmd": cmd }).to_string(), rev).await.0
     }
 
+    async fn hold_gesture(f: &Fx, t: &str, rev: &str, cmd: &str, hold: &str) -> StatusCode {
+        press_with_revision(f, Some(t), &json!({ "id": 0, "cmd": cmd, "hold": hold }).to_string(), rev).await.0
+    }
+
     fn key_log(f: &Fx) -> Vec<(Vec<u16>, bool)> {
         f.keys.lock().unwrap().clone()
     }
@@ -7759,5 +7801,61 @@ mod tests {
         assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
         assert_eq!(hold_cmd(&f, &t, &new_rev, 0, "down").await, StatusCode::OK);
         assert_eq!(key_log(&f)[2], (vec![0x7D], true));
+    }
+
+    #[tokio::test]
+    async fn stop_holding_gives_failed_releases_one_last_try() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        f.key_outcomes.lock().unwrap().push_back(Err("blocked".into()));
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "up").await, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(f.state.pending_release.lock().unwrap().len(), 1);
+        stop_holding(&f.state);
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false), (vec![F13], false)]);
+        assert!(f.state.pending_release.lock().unwrap().is_empty());
+        // One attempt only: a release that still fails is logged, not retried.
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::SERVICE_UNAVAILABLE);
+        f.state.pending_release.lock().unwrap().push(vec![F13]);
+        f.key_outcomes.lock().unwrap().push_back(Err("blocked".into()));
+        stop_holding(&f.state);
+        assert_eq!(key_log(&f).len(), 4);
+        assert!(f.state.pending_release.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn up_releases_only_its_own_gestures_hold() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_gesture(&f, &t, &rev, "down", "aaaa").await, StatusCode::OK);
+        // A save releases the old hold; another tab presses the same id on the new deck.
+        std::fs::write(&f.cfg, HOLD_TOML.replace("Talk", "Speak")).unwrap();
+        let new_rev = deck_rev(&f, &t).await;
+        assert_eq!(hold_gesture(&f, &t, &new_rev, "down", "bbbb").await, StatusCode::OK);
+        assert_eq!(key_log(&f).len(), 3);
+        // The old deck's late up, stale rev or not, leaves the newer hold down.
+        assert_eq!(hold_gesture(&f, &t, &rev, "up", "aaaa").await, StatusCode::OK);
+        assert_eq!(hold_gesture(&f, &t, &new_rev, "up", "aaaa").await, StatusCode::OK);
+        assert_eq!(key_log(&f).len(), 3);
+        assert!(f.state.held.lock().unwrap().contains_key(&0));
+        assert_eq!(hold_gesture(&f, &t, &rev, "up", "bbbb").await, StatusCode::OK);
+        assert_eq!(key_log(&f)[3], (vec![F13], false));
+        assert!(f.state.held.lock().unwrap().is_empty());
+        // Without a token (an older deck), up releases as before.
+        assert_eq!(hold_gesture(&f, &t, &new_rev, "down", "cccc").await, StatusCode::OK);
+        assert_eq!(hold_cmd(&f, &t, &new_rev, 0, "up").await, StatusCode::OK);
+        assert!(f.state.held.lock().unwrap().is_empty());
+        assert_eq!(hold_gesture(&f, &t, &new_rev, "down", &"a".repeat(65)).await, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn down_revoked_mid_press_is_released_at_once() {
+        let (f, t, rev) = hold_fx().await;
+        // A new code lands after the auth check, while the key goes down.
+        let state = Arc::downgrade(&f.state);
+        *f.key_hook.lock().unwrap() = Some(Box::new(move || {
+            state.upgrade().unwrap().pairing.lock().unwrap().new_code().unwrap();
+        }));
+        assert_eq!(hold_gesture(&f, &t, &rev, "down", "aaaa").await, StatusCode::UNAUTHORIZED);
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+        assert!(f.state.held.lock().unwrap().is_empty());
     }
 }
