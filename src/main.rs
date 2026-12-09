@@ -272,9 +272,9 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         }
     });
 
-    let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<listener::Peer>();
+    let app = router(Arc::clone(&state));
     runtime.spawn(async move {
-        if let Err(error) = axum::serve(listener, app).await {
+        if let Err(error) = listener::serve(listener, app).await {
             let error = format!("Tapamori stopped: {error}");
             logln!("[server] {error}");
             tray::error_box(&error);

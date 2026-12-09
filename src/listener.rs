@@ -8,11 +8,21 @@ use std::{
     time::Duration,
 };
 
-use axum::{extract::connect_info::Connected, serve::IncomingStream};
+use axum::{
+    extract::{connect_info::Connected, ConnectInfo},
+    http::Request,
+    serve::{IncomingStream, Listener},
+    Router,
+};
+use hyper::{body::Incoming, server::conn::http1, service::service_fn, service::Service as _};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream, ToSocketAddrs},
-    sync::{mpsc, watch},
+    sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore},
 };
 use tokio_rustls::server::TlsStream;
 
@@ -21,6 +31,10 @@ use crate::tls::CertCache;
 /// The first byte and the TLS handshake must each come within this, or the connection is dropped.
 const SNIFF_TIMEOUT: Duration = Duration::from_secs(10);
 const TLS_HANDSHAKE: u8 = 0x16;
+/// At most this many connections are served at once; more wait until one ends.
+const MAX_CONNECTIONS: usize = 256;
+/// A request's headers must arrive within this (it also closes a keep-alive connection idle this long).
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The router's connect info: who is connected, and whether over TLS.
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +141,66 @@ impl Connected<IncomingStream<'_, TcpListener>> for Peer {
     }
 }
 
+/// Serves `app` with every request carrying `ConnectInfo<Peer>`.
+pub async fn serve(listener: TapListener, app: Router) -> io::Result<()> {
+    serve_with(listener, app, MAX_CONNECTIONS, HEADER_TIMEOUT).await
+}
+
+/// axum::serve has no timer (so no header timeout) and no cap; this loop adds both.
+async fn serve_with(mut listener: TapListener, app: Router, cap: usize, header_timeout: Duration) -> io::Result<()> {
+    let slots = Arc::new(Semaphore::new(cap));
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new()).header_read_timeout(header_timeout);
+    loop {
+        let slot = Arc::clone(&slots).acquire_owned().await.expect("the semaphore is never closed");
+        // A failed accept never reaches here: the accept task skips it.
+        let (io, peer) = listener.accept().await;
+        let app = TowerToHyperService::new(app.clone());
+        let service = service_fn(move |mut req: Request<Incoming>| {
+            req.extensions_mut().insert(ConnectInfo(peer));
+            app.call(req)
+        });
+        let conn = http.serve_connection(Slotted { io: TokioIo::new(io), _slot: slot }, service).with_upgrades();
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+    }
+}
+
+/// The connection's IO with its slot: an upgraded WebSocket keeps the IO, so it keeps the slot too.
+struct Slotted {
+    io: TokioIo<TapIo>,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl hyper::rt::Read for Slotted {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: hyper::rt::ReadBufCursor<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_read(cx, buf)
+    }
+}
+
+impl hyper::rt::Write for Slotted {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+}
+
 impl AsyncRead for TapIo {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
@@ -177,7 +251,11 @@ impl AsyncWrite for TapIo {
 mod tests {
     use super::*;
     use crate::tls::{self, CertCache};
-    use axum::{extract::ConnectInfo, routing::get, serve::Listener as _, Router};
+    use axum::{
+        extract::ws::WebSocketUpgrade,
+        routing::get,
+    };
+    use futures_util::{SinkExt, StreamExt};
     use std::time::{Duration, Instant};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -271,5 +349,106 @@ mod tests {
         assert!(plain_get(addr).await.ends_with("plain"));
         assert!(tls_get(addr, &ca).await.unwrap().ends_with("tls"));
         assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    /// The capped server on plain HTTP: `/` answers `plain`, `/ws` echoes WebSocket messages.
+    async fn start_capped(cap: usize, header_timeout: Duration) -> SocketAddr {
+        let (_https, rx) = watch::channel(false);
+        let listener = TapListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)), rx, Certs::default()).await.unwrap();
+        let addr = listener.local_addr().unwrap().addr;
+        let app = Router::new()
+            .route("/", get(|ConnectInfo(peer): ConnectInfo<Peer>| async move { if peer.tls { "tls" } else { "plain" } }))
+            .route(
+                "/ws",
+                get(|ws: WebSocketUpgrade| async {
+                    ws.on_upgrade(|mut socket| async move {
+                        while let Some(Ok(msg)) = socket.recv().await {
+                            if socket.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                }),
+            );
+        tokio::spawn(serve_with(listener, app, cap, header_timeout));
+        addr
+    }
+
+    /// Sends a keep-alive GET and reads until its body is in; the socket stays open.
+    async fn keep_alive_get(tcp: &mut tokio::net::TcpStream) {
+        tcp.write_all(b"GET / HTTP/1.1
+Host: 127.0.0.1
+
+").await.unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 512];
+        while !got.ends_with(b"plain") {
+            let n = tokio::time::timeout(Duration::from_secs(3), tcp.read(&mut buf)).await.expect("no response in time").unwrap();
+            assert!(n > 0, "closed early: {}", String::from_utf8_lossy(&got));
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert!(got.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&got));
+    }
+
+    /// True when the server sends nothing on `tcp` for a while.
+    async fn stays_silent(tcp: &mut tokio::net::TcpStream) -> bool {
+        let mut buf = [0u8; 64];
+        tokio::time::timeout(Duration::from_millis(300), tcp.read(&mut buf)).await.is_err()
+    }
+
+    #[tokio::test]
+    async fn slow_headers_are_dropped() {
+        let addr = start_capped(MAX_CONNECTIONS, Duration::from_millis(200)).await;
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tcp.write_all(b"GET / HTTP/1.1
+").await.unwrap();
+        let mut rest = Vec::new();
+        // Closed by the server (EOF or reset) well before the client would give up.
+        let closed = tokio::time::timeout(Duration::from_secs(3), tcp.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "the connection stayed open");
+    }
+
+    #[tokio::test]
+    async fn connection_cap_holds_extra_connections() {
+        let addr = start_capped(2, HEADER_TIMEOUT).await;
+        let mut a = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut b = tokio::net::TcpStream::connect(addr).await.unwrap();
+        keep_alive_get(&mut a).await;
+        keep_alive_get(&mut b).await;
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        c.write_all(b"GET / HTTP/1.1
+Host: 127.0.0.1
+
+").await.unwrap();
+        assert!(stays_silent(&mut c).await, "a third connection was served past the cap");
+        drop(a);
+        let mut got = Vec::new();
+        let mut buf = [0u8; 512];
+        while !got.ends_with(b"plain") {
+            let n = tokio::time::timeout(Duration::from_secs(3), c.read(&mut buf)).await.expect("not served after a slot freed").unwrap();
+            assert!(n > 0);
+            got.extend_from_slice(&buf[..n]);
+        }
+        drop(b);
+    }
+
+    #[tokio::test]
+    async fn websocket_upgrade_works_and_holds_its_slot() {
+        let addr = start_capped(1, HEADER_TIMEOUT).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+        ws.send(tokio_tungstenite::tungstenite::Message::text("hi")).await.unwrap();
+        let echo = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.unwrap().unwrap().unwrap();
+        assert_eq!(echo.into_text().unwrap().as_str(), "hi");
+        // The upgraded socket still holds the only slot.
+        let mut other = tokio::net::TcpStream::connect(addr).await.unwrap();
+        other.write_all(b"GET / HTTP/1.1
+Host: 127.0.0.1
+
+").await.unwrap();
+        assert!(stays_silent(&mut other).await, "served while the WebSocket held the slot");
+        drop(ws);
+        let mut buf = [0u8; 512];
+        let n = tokio::time::timeout(Duration::from_secs(3), other.read(&mut buf)).await.expect("not served after the WebSocket closed").unwrap();
+        assert!(buf[..n].starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&buf[..n]));
     }
 }

@@ -7,6 +7,8 @@ edition = "2021"
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 futures-util = "0.3.34"
+hyper = { version = "1.13.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["tokio", "service"] }
 if-addrs = "0.15.0"
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }

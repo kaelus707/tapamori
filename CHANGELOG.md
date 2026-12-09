@@ -24,6 +24,7 @@ Release candidate: v0.26.0-rc.1.
 - Discord no longer treats a rate limit or server error on login as a wrong client ID or secret, answers a ping during the handshake, waits 3 s for replies, and keeps a rotated token it could not save to retry. The update check names the HTTP status GitHub answered instead of blaming the internet connection.
 - Hotkeys now carry scancodes and stay down for 30 ms, so games and remote-desktop windows that ignored them pick them up.
 - OBS: while a stream reconnects, its key stays lit and the timer keeps counting, so a live stream is not ended by mistake.
+- The web server serves at most 256 connections at once and closes a connection that does not send its request headers within 10 seconds, so slow clients can no longer tie it up.
 
 ## [0.25.3] - 2026-12-09
 
