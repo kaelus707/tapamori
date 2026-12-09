@@ -204,6 +204,8 @@ function liveConnect() {
     liveDelay = LIVE_MIN_MS;
     setLive(s);
     onLivePage(liveState.page);
+    // An editor save changed the deck: load it now. Not while a load runs, so the same rev cannot start a second one.
+    if (typeof s.rev === 'string' && rev && s.rev !== rev && !deckLoading) loadDeck();
   };
   ws.onclose = function (e) {
     if (live !== ws) return;
@@ -536,12 +538,16 @@ function rotateToken() {
   return rotating || Promise.resolve();
 }
 
+var deckLoading = false; // a loadDeck is running; live messages do not start another
 async function loadDeck() {
-  await rotateToken();
-  var r = await getDeck();
-  if (stale(r) || r.superseded) return; // the newer request owns the result
-  if (r.net) { goOffline(); return; }
-  if (!applyDeck(r) && !loaded) goOffline(); // nothing to show yet: keep retrying
+  deckLoading = true;
+  try {
+    await rotateToken();
+    var r = await getDeck();
+    if (stale(r) || r.superseded) return; // the newer request owns the result
+    if (r.net) { goOffline(); return; }
+    if (!applyDeck(r) && !loaded) goOffline(); // nothing to show yet: keep retrying
+  } finally { deckLoading = false; }
 }
 
 // Tags the reply when a newer one was already accepted (replies can arrive out of order).

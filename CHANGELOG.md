@@ -16,6 +16,7 @@ Release candidate: v0.26.0-rc.1.
 
 ### Fixed
 
+- A deck saved in the editor reaches the iPad at once: the live message carries the deck revision and the deck reloads when it differs.
 - Hotkeys now carry scancodes and stay down for 30 ms, so games and remote-desktop windows that ignored them pick them up.
 - OBS: while a stream reconnects, its key stays lit and the timer keeps counting, so a live stream is not ended by mistake.
 

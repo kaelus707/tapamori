@@ -1245,6 +1245,7 @@ fn live_message(st: &AppState, s: &LiveState) -> String {
     message["media"] = json!(media);
     message["stats"] = json!(stats);
     message["page"] = json!(page);
+    message["rev"] = json!(deck_revision(&deck, &st.images_dir));
     message["obs"] = json!(obs);
     if deck.shows_discord_sound() {
         message["discord_sound"] = json!(s.discord_sound);
@@ -4273,9 +4274,10 @@ mod tests {
             ..Default::default()
         };
         f.live_tx.send(first).unwrap();
+        let rev = deck_revision(&f.state.deck.lock().unwrap(), &f.state.images_dir);
         let addr = live_server(&f).await;
         let mut ws = live_connect(addr, Some(&t)).await;
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 30, "muted": false, "playing": null, "media": null, "stats": null, "page": null, "obs": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "rev": rev, "volume": 30, "muted": false, "playing": null, "media": null, "stats": null, "page": null, "obs": null }));
         f.live_tx
             .send(crate::audio::LiveState {
                 volume: Some(42),
@@ -4284,7 +4286,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "volume": 42, "muted": true, "playing": true, "media": null, "stats": null, "page": null, "obs": null }));
+        assert_eq!(live_json(next_msg(&mut ws).await), json!({ "rev": rev, "volume": 42, "muted": true, "playing": true, "media": null, "stats": null, "page": null, "obs": null }));
     }
 
     fn live_text(msg: WsMsg) -> String {
@@ -5670,6 +5672,14 @@ mod tests {
         assert_eq!((buttons[1]["target"].clone(), buttons[1]["filter"].clone()), (json!("Cam"), json!("Blur")));
         assert!(buttons[0].get("filter").is_none() && buttons[1].get("scene").is_none());
         assert_eq!(buttons[0]["cat"], "plugin");
+    }
+
+    #[test]
+    fn live_message_carries_deck_rev() {
+        let f = fx();
+        let v: Value = serde_json::from_str(&live_message(&f.state, &LiveState::default())).unwrap();
+        let rev = deck_revision(&f.state.deck.lock().unwrap(), &f.state.images_dir);
+        assert_eq!(v["rev"], rev);
     }
 
     #[tokio::test]
