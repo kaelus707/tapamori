@@ -372,7 +372,7 @@ pub fn outcome(response: Result<(u16, Vec<u8>), String>, current: &str) -> Outco
         Err(error) => return Outcome::Failed(error),
         Ok((404, _)) => return Outcome::NoRelease,
         Ok((200, body)) => body,
-        Ok((status, _)) => return Outcome::Failed(format!("HTTP {status}")),
+        Ok((status, _)) => return Outcome::Failed(format!("GitHub answered {status}. Try again later.")),
     };
     let Some(release) = parse_release(&body) else {
         return Outcome::Failed("unreadable reply".into());
@@ -417,6 +417,7 @@ pub fn prompt(outcome: &Outcome, current: &str) -> (String, Ask) {
             Ask::Info,
         ),
         Outcome::NoRelease => ("No release has been published yet.".into(), Ask::Info),
+        Outcome::Failed(reason) if reason.starts_with("GitHub answered") => (reason.clone(), Ask::Error),
         Outcome::Failed(_) => (
             "Could not check for updates. Check the internet connection and try again.".into(),
             Ask::Error,
@@ -975,7 +976,7 @@ mod tests {
             }
         );
         assert_eq!(outcome(Ok((404, vec![])), current), Outcome::NoRelease);
-        for (status, error) in [(500, "HTTP 500"), (302, "HTTP 302")] {
+        for (status, error) in [(500, "GitHub answered 500. Try again later."), (302, "GitHub answered 302. Try again later.")] {
             assert_eq!(
                 outcome(Ok((status, vec![])), current),
                 Outcome::Failed(error.into())
@@ -1024,6 +1025,15 @@ mod tests {
                 Ask::YesNoCancel
             )
         );
+    }
+
+    #[test]
+    fn update_error_names_http_status() {
+        let failed = outcome(Ok((403, vec![])), "0.8.0");
+        let (message, ask) = prompt(&failed, "0.8.0");
+        assert!(message.contains("GitHub answered 403"), "{message}");
+        assert!(!message.contains("internet"), "{message}");
+        assert_eq!(ask, Ask::Error);
     }
 
     #[test]

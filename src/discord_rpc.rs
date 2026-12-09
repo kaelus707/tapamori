@@ -5,7 +5,7 @@ use std::{
     io::{self, Write as _},
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -23,7 +23,7 @@ use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeServerProces
 pub const PIPE_PREFIX: &str = r"\\.\pipe\discord-ipc-";
 const RETRY: Duration = Duration::from_secs(5);
 const AUTHORIZE_WAIT: Duration = Duration::from_secs(120);
-const REPLY_WAIT: Duration = Duration::from_secs(10);
+const REPLY_WAIT: Duration = Duration::from_secs(3);
 const MAX_FRAME: usize = 64 * 1024;
 const SCOPES: [&str; 3] = ["rpc", "rpc.voice.read", "rpc.voice.write"];
 const BAD_CREDENTIALS: &str = "Discord did not accept the client ID or secret";
@@ -164,11 +164,16 @@ impl HttpTokenApi {
         let reply = crate::update::request("POST", &self.url, &headers, Some(body.as_bytes()), MAX_FRAME, crate::update::TIMEOUT);
         match reply {
             Ok((200..=299, body)) => parse_tokens(client_id, &body).ok_or_else(|| BAD_CREDENTIALS.into()),
-            Ok((400..=499, _)) => Err(BAD_CREDENTIALS.into()),
+            Ok((status, _)) => Err(exchange_error(status).into()),
             Err(error) if error == "timeout" => Err(NO_ANSWER.into()),
-            Ok(_) | Err(_) => Err("Could not reach discord.com".into()),
+            Err(_) => Err("Could not reach discord.com".into()),
         }
     }
+}
+
+/// Only 400 and 401 mean the client ID or secret is wrong; anything else may pass.
+fn exchange_error(status: u16) -> &'static str {
+    if matches!(status, 400 | 401) { BAD_CREDENTIALS } else { "Could not reach discord.com" }
 }
 
 impl TokenApi for HttpTokenApi {
@@ -346,7 +351,7 @@ pub(crate) fn spawn_with_retry(
         settings,
         commands,
         retry,
-        ctx: Ctx { prefix: pipe_prefix, path: tokens_path, api, verify, state: state_tx },
+        ctx: Ctx { prefix: pipe_prefix, path: tokens_path, api, verify, state: state_tx, pending_save: Mutex::default() },
     };
     tokio::spawn(worker.run());
     DiscordHandle { settings: settings_tx, state, commands: commands_tx }
@@ -489,6 +494,8 @@ struct Ctx {
     api: Arc<dyn TokenApi>,
     verify: Verify,
     state: watch::Sender<DiscordState>,
+    /// A rotated token the disk refused; retried on each attempt, as the old one is now void.
+    pending_save: Mutex<Option<Tokens>>,
 }
 
 impl Ctx {
@@ -501,11 +508,20 @@ impl Ctx {
         });
     }
 
-    fn save(&self, tokens: &Tokens) -> Result<(), Fail> {
-        save_tokens(&self.path, tokens).map_err(|error| {
-            logln!("[discord] cannot save the login: {error}");
-            Fail::Lost("Could not save the Discord login".into())
-        })
+    /// A failed save is not fatal: the login works now, so keep the tokens and retry later.
+    fn save(&self, tokens: &Tokens) {
+        let failed = save_tokens(&self.path, tokens).err();
+        if let Some(error) = &failed {
+            logln!("[discord] could not save the new token: {error}");
+        }
+        *self.pending_save.lock().unwrap() = failed.map(|_| tokens.clone());
+    }
+
+    fn retry_save(&self) {
+        let pending = self.pending_save.lock().unwrap().take();
+        if let Some(tokens) = pending {
+            self.save(&tokens);
+        }
     }
 
     async fn token_call(
@@ -517,22 +533,28 @@ impl Ctx {
             .await
             .map_err(|_| Fail::Lost("The Discord login failed".into()))?
             .map_err(|error| if error == BAD_CREDENTIALS { Fail::Rejected(error) } else { Fail::Lost(error) })?;
-        self.save(&tokens)?;
+        self.save(&tokens);
         Ok(tokens)
     }
 
     /// Opens the pipe and logs in: with AUTHORIZE when `authorize`, else with the saved tokens.
     async fn attempt(&self, settings: &DiscordSettings, authorize: bool) -> Result<(Conn, Voice), Fail> {
         let state = &self.state;
+        self.retry_save();
         let mut conn = Conn::open(&self.prefix, &self.verify)?;
         conn.send(0, &json!({"v": 1, "client_id": settings.client_id})).await?;
-        match time::timeout(REPLY_WAIT, conn.frames.recv()).await {
-            Ok(Some(Ok((1, ready)))) if ready["evt"] == "READY" => {}
-            // Discord closes the handshake of an unknown client ID.
-            Ok(Some(Ok((2, _)))) => return Err(Fail::Rejected(BAD_CREDENTIALS.into())),
-            Err(_) => return Err(Fail::Lost(NO_ANSWER.into())),
-            Ok(_) => return Err(closed()),
-        }
+        let handshake = async {
+            loop {
+                match conn.frames.recv().await {
+                    Some(Ok((1, ready))) if ready["evt"] == "READY" => return Ok(()),
+                    Some(Ok((3, ping))) => conn.send(4, &ping).await?,
+                    // Discord closes the handshake of an unknown client ID.
+                    Some(Ok((2, _))) => return Err(Fail::Rejected(BAD_CREDENTIALS.into())),
+                    _ => return Err(closed()),
+                }
+            }
+        };
+        time::timeout(REPLY_WAIT, handshake).await.map_err(|_| Fail::Lost(NO_ANSWER.into()))??;
         let (id, secret) = (settings.client_id.clone(), settings.client_secret.clone());
         let tokens = if authorize {
             let args = json!({"client_id": settings.client_id, "scopes": SCOPES});
@@ -546,7 +568,9 @@ impl Ctx {
                 .to_owned();
             self.token_call(move |api| api.exchange(&id, &secret, &code)).await?
         } else {
-            let tokens = load_tokens(&self.path, &settings.client_id)
+            let pending = self.pending_save.lock().unwrap().clone().filter(|t| t.client_id == settings.client_id);
+            let tokens = pending
+                .or_else(|| load_tokens(&self.path, &settings.client_id))
                 .ok_or_else(|| Fail::Rejected(NOT_CONNECTED.into()))?;
             // A minute early, so the token cannot expire between here and AUTHENTICATE.
             if tokens.expires_at > now() + 60 {
@@ -953,6 +977,31 @@ mod tests {
         })
         .await
         .unwrap_or_else(|_| panic!("voice stayed {:?}", handle.current()));
+    }
+
+    #[test]
+    fn token_exchange_429_is_transient() {
+        for status in [429, 500, 503, 403] {
+            assert_ne!(exchange_error(status), BAD_CREDENTIALS, "{status}");
+        }
+        for status in [400, 401] {
+            assert_eq!(exchange_error(status), BAD_CREDENTIALS, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn handshake_ping_is_answered() {
+        let f = fixture(false);
+        f.save(ID, "saved", now() + 3600);
+        let mut server = f.server();
+        let handle = f.handle();
+        timeout(WAIT, server.connect()).await.expect("no client").unwrap();
+        recv(&mut server).await;
+        send(&mut server, 3, json!({"n": 1})).await;
+        assert_eq!(recv(&mut server).await, (4, json!({"n": 1})));
+        send(&mut server, 1, json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}, "nonce": null})).await;
+        authenticated(&mut server, "saved", json!({"mute": true, "deaf": false})).await;
+        wait_status(&handle, DiscordStatus::Connected).await;
     }
 
     #[tokio::test]
