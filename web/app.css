@@ -256,8 +256,10 @@ body {
 .deck::-webkit-scrollbar { display: none; }
 .bar:not([hidden]) + .deck { padding-top: var(--gap); }
 .deck.has-pages { padding-bottom: var(--gap); } /* the page strip below owns the bottom safe area */
-/* The PC is locked: the deck sleeps (dim, no touches). One rule for all three designs; reduced motion drops the fade below. */
-body.pc-locked .deck { opacity: .15; pointer-events: none; transition: opacity .4s; }
+/* The PC is locked: the deck and its page tabs sleep (dim, no touches; app.js makes them inert too). The `*` rule
+   beats the sliders' and the player's own pointer-events: auto. One rule for all three designs; reduced motion drops the fade below. */
+body.pc-locked .deck, body.pc-locked .pages { opacity: .15; pointer-events: none; transition: opacity .4s; }
+body.pc-locked .deck *, body.pc-locked .pages * { pointer-events: none; }
 
 /* Auto margins center the grid vertically while it fits and drop to 0 once it scrolls. */
 .grid {
