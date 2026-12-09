@@ -252,6 +252,8 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         https_error: Default::default(),
         keys: Arc::new(|vks: &[u16], down: bool| if down { actions::press_keys(vks) } else { actions::release_keys(vks) }),
         held: Default::default(),
+        pending_release: Default::default(),
+        quitting: Default::default(),
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
     // A CA that cannot be made (the key's ACL) keeps HTTPS on without TLS: the LAN gets only the setup page,
@@ -417,7 +419,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
 }
 
 fn before_exit(state: &AppState) {
-    server::release_all_held(state);
+    server::stop_holding(state);
     // A poisoned lock must not stop the update quit fallback from flushing and exiting.
     if let Err(error) = state.pairing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).flush() {
         logln!("[pairing] could not save last seen: {error}");

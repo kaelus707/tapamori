@@ -29,7 +29,10 @@ use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError,
+    },
     time::{Duration, Instant},
 };
 
@@ -77,6 +80,10 @@ pub struct AppState {
     pub keys: Arc<dyn Fn(&[u16], bool) -> Result<(), String> + Send + Sync>,
     /// Hold keys that are down, by button id, with the time of their last `down`.
     pub held: Mutex<HashMap<usize, (Vec<u16>, tokio::time::Instant)>>,
+    /// Releases that failed (a UAC prompt, the lock screen); `sweep_held` retries them until they succeed.
+    pub pending_release: Mutex<Vec<Vec<u16>>>,
+    /// Set on quit: a `down` after the final release would leave its keys down.
+    pub quitting: AtomicBool,
 }
 
 /// Turns HTTPS on or off at once. On needs the CA and the server certificate; if they cannot be made
@@ -278,56 +285,74 @@ fn replace_deck(st: &AppState, deck: &mut Deck, new: Deck) {
 /// A hold key lets go this long after its last `down`: a lifted finger, lost Wi-Fi or closed tab ends it.
 pub const HOLD_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn release_held(st: &AppState, keys: &[u16]) {
-    if let Err(e) = (st.keys)(keys, false) {
-        logln!("[hold] could not release keys: {e}");
+/// A failed release is queued for `sweep_held`, which retries it until it succeeds: a key must never stay down.
+fn release_held(st: &AppState, keys: Vec<u16>) -> Result<(), String> {
+    let result = (st.keys)(&keys, false);
+    if let Err(e) = &result {
+        logln!("[hold] could not release keys, retrying: {e}");
+        st.pending_release.lock().unwrap_or_else(PoisonError::into_inner).push(keys);
     }
+    result
+}
+
+/// On quit: releases every hold key, and any later `down` is refused.
+pub fn stop_holding(st: &AppState) {
+    st.quitting.store(true, Ordering::SeqCst);
+    release_all_held(st);
 }
 
 /// Releases every hold key that is down: on deck change, unpair, a new pairing code and quit.
 pub fn release_all_held(st: &AppState) {
-    let held = std::mem::take(&mut *st.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let held = std::mem::take(&mut *st.held.lock().unwrap_or_else(PoisonError::into_inner));
     for (keys, _) in held.into_values() {
-        release_held(st, &keys);
+        let _ = release_held(st, keys);
     }
 }
 
-/// Releases the hold keys whose last `down` is `HOLD_TIMEOUT` old or older.
+/// Retries failed releases, then releases the hold keys whose last `down` is `HOLD_TIMEOUT` old or older.
 pub fn sweep_held(st: &AppState, now: tokio::time::Instant) {
-    st.held.lock().unwrap().retain(|_, (keys, at)| {
+    // Logged once, when it first failed.
+    st.pending_release.lock().unwrap_or_else(PoisonError::into_inner).retain(|keys| (st.keys)(keys, false).is_err());
+    st.held.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (keys, at)| {
         let alive = now.saturating_duration_since(*at) < HOLD_TIMEOUT;
         if !alive {
-            release_held(st, keys);
+            let _ = release_held(st, std::mem::take(keys));
         }
         alive
     });
 }
 
 /// `down` presses the keys, or only refreshes the timer if they are down already.
-fn hold_down(st: &AppState, id: usize, keys: &[u16], label: &str) -> Result<(), String> {
+fn hold_down(st: &AppState, id: usize, keys: &[u16], label: &str) -> Result<(), Failure> {
     let now = tokio::time::Instant::now();
-    let mut held = st.held.lock().unwrap();
+    let mut held = st.held.lock().unwrap_or_else(PoisonError::into_inner);
+    // Checked under the lock `stop_holding` empties, so no press lands after the final release.
+    if st.quitting.load(Ordering::SeqCst) {
+        return Err(Failure::new(StatusCode::SERVICE_UNAVAILABLE, "Tapamori is quitting"));
+    }
     if let Some((_, at)) = held.get_mut(&id) {
         *at = now;
         return Ok(());
     }
     if let Err(e) = (st.keys)(keys, true) {
         // A partly sent press must not leave a key down.
-        release_held(st, keys);
-        return Err(e);
+        let _ = release_held(st, keys.to_vec());
+        return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, &e));
     }
+    // These keys are down again on purpose; their new `up` releases them, an old retry must not.
+    st.pending_release.lock().unwrap_or_else(PoisonError::into_inner).retain(|pending| pending != keys);
     logln!("[press] {label} down");
     held.insert(id, (keys.to_vec(), now));
     Ok(())
 }
 
 /// `up` releases the keys; a key that is not down is a no-op.
-fn hold_up(st: &AppState, id: usize, label: &str) -> Result<(), String> {
-    let Some((keys, _)) = st.held.lock().unwrap().remove(&id) else {
+fn hold_up(st: &AppState, id: usize) -> Result<(), Failure> {
+    let Some((keys, _)) = st.held.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) else {
         return Ok(());
     };
-    logln!("[press] {label} up");
-    (st.keys)(&keys, false)
+    logln!("[press] hold {id} up");
+    release_held(st, keys).map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, &e))
 }
 
 /// The deck's current icon as a home-screen tile.
@@ -569,6 +594,11 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
     if !authorized(&st, &headers) {
         return err(StatusCode::UNAUTHORIZED, "Not paired");
     }
+    // Before the rev check: an image-only change moves the rev but keeps the key down. Every real deck
+    // change empties `held`, so an entry is exactly what this id pressed.
+    if req.cmd.as_deref() == Some("up") && st.held.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&req.id) {
+        return press_result("hold key", hold_up(&st, req.id));
+    }
 
     let (label, action, approved) = {
         let deck = st.deck.lock().unwrap();
@@ -595,13 +625,13 @@ async fn press(State(st): State<Shared>, headers: HeaderMap, request: Request) -
             let label = &button.label;
             let result = match (req.cmd.as_deref(), &req.value) {
                 (Some("down"), None) => hold_down(&st, req.id, keys, label),
-                (Some("up"), None) => hold_up(&st, req.id, label),
+                (Some("up"), None) => hold_up(&st, req.id),
                 _ => {
                     logln!("[press] rejected: {label} needs down or up");
                     return err(StatusCode::BAD_REQUEST, "A hold key takes down or up");
                 }
             };
-            return press_result(label, result.map_err(|e| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, &e)));
+            return press_result(label, result);
         }
         // The handles follow the deck under this lock, so they hold the settings this rev approved.
         (button.label.clone(), button.action.clone(), st.obs.settings())
@@ -2392,6 +2422,8 @@ mod tests {
         system: Arc<FakeSystem>,
         /// Every hold key press (`true`) and release (`false`).
         keys: Arc<Mutex<Vec<(Vec<u16>, bool)>>>,
+        /// The results of the next key calls, in order; `Ok` once empty.
+        key_outcomes: Arc<Mutex<VecDeque<Result<(), String>>>>,
     }
 
     fn fx_with(toml: &str, deck: Deck) -> Fx {
@@ -2407,6 +2439,7 @@ mod tests {
         let (pairing, _) = Pairing::load_or_create(&dir.join("state.json")).unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let keys = Arc::new(Mutex::new(Vec::new()));
+        let key_outcomes = Arc::new(Mutex::new(VecDeque::new()));
         let rec = calls.clone();
         let runner: Runner = Arc::new(move |a| {
             rec.lock().unwrap().push(a.clone());
@@ -2457,13 +2490,15 @@ mod tests {
             certs: Default::default(),
             https_error: Default::default(),
             keys: {
-                let keys = keys.clone();
+                let (keys, outcomes) = (keys.clone(), key_outcomes.clone());
                 Arc::new(move |vks: &[u16], down: bool| {
                     keys.lock().unwrap().push((vks.to_vec(), down));
-                    Ok(())
+                    outcomes.lock().unwrap().pop_front().unwrap_or(Ok(()))
                 })
             },
             held: Default::default(),
+            pending_release: Default::default(),
+            quitting: Default::default(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app =
@@ -2484,6 +2519,7 @@ mod tests {
             rpc: test_rpc,
             system,
             keys,
+            key_outcomes,
         }
     }
 
@@ -2670,6 +2706,8 @@ mod tests {
             https_error: Default::default(),
             keys: Arc::new(|_: &[u16], _: bool| Ok(())),
             held: Default::default(),
+            pending_release: Default::default(),
+            quitting: Default::default(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(plain(LOCAL)));
         f.state = st;
@@ -7634,5 +7672,83 @@ mod tests {
         let (s, _, _, _) = send(&f, LOCAL, editor_req(&f, "POST", "/api/editor/pairing/new", None)).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+    }
+
+    #[tokio::test]
+    async fn failed_release_is_retried_by_the_sweeper() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        f.key_outcomes.lock().unwrap().push_back(Err("blocked".into()));
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "up").await, StatusCode::INTERNAL_SERVER_ERROR);
+        // The id is free again: a new down presses, and its own up releases.
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "up").await, StatusCode::OK);
+        assert_eq!(key_log(&f).len(), 4);
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        f.key_outcomes.lock().unwrap().extend([Err("blocked".into()), Err("still blocked".into())]);
+        release_all_held(&f.state);
+        sweep_held(&f.state, tokio::time::Instant::now());
+        assert_eq!(key_log(&f).len(), 7, "one retry per sweep");
+        sweep_held(&f.state, tokio::time::Instant::now());
+        sweep_held(&f.state, tokio::time::Instant::now());
+        let log = key_log(&f);
+        assert_eq!(log.len(), 8, "{log:?}");
+        assert_eq!(log[7], (vec![F13], false));
+        assert!(f.state.pending_release.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sweep_retries_a_failed_timeout_release() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        let at = f.state.held.lock().unwrap()[&0].1;
+        f.key_outcomes.lock().unwrap().push_back(Err("blocked".into()));
+        sweep_held(&f.state, at + HOLD_TIMEOUT);
+        assert!(f.state.held.lock().unwrap().is_empty());
+        sweep_held(&f.state, at + HOLD_TIMEOUT);
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false), (vec![F13], false)]);
+        sweep_held(&f.state, at + HOLD_TIMEOUT);
+        assert_eq!(key_log(&f).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn up_with_a_stale_rev_still_releases() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        assert_eq!(hold_cmd(&f, &t, "stale", 0, "up").await, StatusCode::OK);
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+        // Nothing held: a stale rev is a 409 as before.
+        assert_eq!(hold_cmd(&f, &t, "stale", 0, "up").await, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn down_after_quit_is_refused() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        stop_holding(&f.state);
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+        assert!(f.state.held.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_press_releases_and_keeps_nothing() {
+        let (f, t, rev) = hold_fx().await;
+        f.key_outcomes.lock().unwrap().push_back(Err("blocked".into()));
+        let (s, v, _) = press_with_revision(&f, Some(&t), r#"{"id":0,"cmd":"down"}"#, &rev).await;
+        assert_eq!((s, v), (StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "blocked" })));
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+        assert!(f.state.held.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deck_change_releases_the_old_keys() {
+        let (f, t, rev) = hold_fx().await;
+        assert_eq!(hold_cmd(&f, &t, &rev, 0, "down").await, StatusCode::OK);
+        std::fs::write(&f.cfg, HOLD_TOML.replace("F13", "F14")).unwrap();
+        let new_rev = deck_rev(&f, &t).await;
+        assert_eq!(key_log(&f), [(vec![F13], true), (vec![F13], false)]);
+        assert_eq!(hold_cmd(&f, &t, &new_rev, 0, "down").await, StatusCode::OK);
+        assert_eq!(key_log(&f)[2], (vec![0x7D], true));
     }
 }
