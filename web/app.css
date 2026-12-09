@@ -1169,6 +1169,8 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="draft"] .key.is-on:not(.is-ok):not(.is-err) .label,
 :root[data-theme="draft"] .key.is-ok .label, :root[data-theme="draft"] .key.is-err .label,
 :root[data-theme="draft"] .key.is-offline .label { margin-left: -6px; padding: 0 6px; background: var(--bg); }
+:root[data-theme="draft"] .key.is-on:not(.is-ok):not(.is-err) .np,
+:root[data-theme="draft"] .key.is-ok .np, :root[data-theme="draft"] .key.is-err .np { margin-left: -6px; padding: 0 6px; background: var(--bg); } /* the readout sits on paper too, as the label does */
 :root[data-theme="draft"] .key.is-on:not(.is-ok):not(.is-err) > .face > .icon,
 :root[data-theme="draft"] .key.is-ok > .face > .icon, :root[data-theme="draft"] .key.is-err > .face > .icon { margin: -6px; padding: 6px; background: var(--bg); }
 :root[data-theme="draft"] .key.is-on:not(.is-ok):not(.is-err) > .face > .icon.sym,
@@ -1235,6 +1237,7 @@ code { font: 600 .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; colo
 :root[data-theme="block"] .key.is-ok, :root[data-theme="block"] .key.is-err { --text: var(--flash-ink); --label: var(--flash-ink); --muted: var(--flash-ink); }
 :root[data-theme="block"] .key.is-ok > .face::before, :root[data-theme="block"] .key.is-err > .face::before { border-color: var(--flash-ink); }
 :root[data-theme="block"] .key.is-err > .face::before { border-style: dashed; }
+:root[data-theme="block"] .key.is-ok > .face::before, :root[data-theme="block"] .key.is-err > .face::before { z-index: 1; } /* the frame paints over the flood */
 :root[data-theme="block"] .key.is-down > .face { transform: perspective(700px) rotateX(9deg) rotateY(-7deg) scale(.97); }
 :root[data-theme="block"] .key.is-running:not(.is-ok):not(.is-err) > .face::before { border-width: 3px; border-color: var(--text); }
 :root[data-theme="block"] .key.is-offline:not(.is-ok):not(.is-err) { --text: var(--fg); --label: var(--fg); --muted: var(--fg); }
