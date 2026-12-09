@@ -241,7 +241,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
                 let weak = weak.clone();
                 Arc::new(move || {
                     if let Some(state) = weak.upgrade() {
-                        flush_pairing(&state);
+                        before_exit(&state);
                     }
                 })
             },
@@ -250,6 +250,10 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         icon: tokio::sync::watch::channel(start_icon).0,
         certs,
         https_error: Default::default(),
+        keys: Arc::new(|vks: &[u16], down: bool| if down { actions::press_keys(vks) } else { actions::release_keys(vks) }),
+        held: Default::default(),
+        pending_release: Default::default(),
+        quitting: Default::default(),
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
     // A CA that cannot be made (the key's ACL) keeps HTTPS on without TLS: the LAN gets only the setup page,
@@ -272,9 +276,18 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         }
     });
 
-    let app = router(Arc::clone(&state)).into_make_service_with_connect_info::<listener::Peer>();
+    let sweep_state = Arc::clone(&state);
     runtime.spawn(async move {
-        if let Err(error) = axum::serve(listener, app).await {
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        loop {
+            tick.tick().await;
+            server::sweep_held(&sweep_state, tokio::time::Instant::now());
+        }
+    });
+
+    let app = router(Arc::clone(&state));
+    runtime.spawn(async move {
+        if let Err(error) = listener::serve(listener, app).await {
             let error = format!("Tapamori stopped: {error}");
             logln!("[server] {error}");
             tray::error_box(&error);
@@ -325,7 +338,10 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
                 }
                 let result = state.pairing.lock().unwrap().new_code();
                 match result {
-                    Ok(()) => open_editor(Some("connect")),
+                    Ok(()) => {
+                        server::release_all_held(&state);
+                        open_editor(Some("connect"))
+                    }
                     Err(error) => {
                         let error = format!("Could not generate a new pairing code: {error}");
                         logln!("[pairing] {error}");
@@ -394,7 +410,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
                     });
                 }
             }
-            Command::Quit => flush_pairing(&state),
+            Command::Quit => before_exit(&state),
         }
     });
     // Exit without waiting for in-flight connections or key presses.
@@ -402,7 +418,10 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
     result.map_err(|error| format!("Could not start the Tapamori tray icon: {error}"))
 }
 
-fn flush_pairing(state: &AppState) {
+fn before_exit(state: &AppState) {
+    // First: a chord in flight sends its key-ups, and no new one starts after the final release below.
+    actions::stop_keys();
+    server::stop_holding(state);
     // A poisoned lock must not stop the update quit fallback from flushing and exiting.
     if let Err(error) = state.pairing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).flush() {
         logln!("[pairing] could not save last seen: {error}");

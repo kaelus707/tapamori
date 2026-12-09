@@ -49,6 +49,7 @@ Each `[[button]]` (or `[[page.button]]`, see [Pages and profiles](#pages-and-pro
 | `row`, `col` | The cell of the button's top-left corner, counted from 1. Both or neither. Optional. See [Layout](#layout). |
 | `size` | Width x height in cells, such as `"2x2"`, or `"full"` / `"fullx2"` for the whole width. Optional. See [Layout](#layout). |
 | `repeat` | `true` repeats the action while the button is held. Default `true` for `volume_up` and `volume_down`, otherwise `false`. Only some actions take it; see [Actions](actions.md). |
+| `hold` | `true` keeps a `hotkey`'s keys down while the finger stays on the key, for push-to-talk. Default `false`. Only `hotkey` takes it, not together with `repeat = true`, and not in macro steps. See [Hold keys](actions.md#hold-keys). |
 
 The button shows a loaded `image` first. While the image loads or if it is missing, the button shows `symbol` if set.
 

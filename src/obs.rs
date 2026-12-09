@@ -578,7 +578,12 @@ fn apply_event(state: &mut ObsState, d: &Value) -> bool {
             }
             recording_changed || pause_changed
         }
-        Some("StreamStateChanged") => data["outputActive"].as_bool().is_some_and(|active| {
+        Some("StreamStateChanged") => match data["outputState"].as_str() {
+            // OBS reports outputActive false while it reconnects; the stream is still live.
+            Some("OBS_WEBSOCKET_OUTPUT_RECONNECTING" | "OBS_WEBSOCKET_OUTPUT_RECONNECTED") => Some(true),
+            _ => data["outputActive"].as_bool(),
+        }
+        .is_some_and(|active| {
             let changed = replace_if_changed(&mut state.streaming, active);
             if changed {
                 state.stream_ms = active.then(|| (0, Instant::now()));
@@ -2169,6 +2174,42 @@ mod tests {
         apply_query(&mut state, &Query::Stream, &json!({"outputActive": true, "outputDuration": 90000}));
         assert_eq!(state.stream_ms.map(|t| t.0), Some(90000));
         apply_query(&mut state, &Query::Stream, &json!({"outputActive": false}));
+        assert_eq!(state.stream_ms, None);
+    }
+
+    fn stream_event(active: bool, output_state: &str) -> Value {
+        json!({"eventType": "StreamStateChanged",
+               "eventData": {"outputActive": active, "outputState": output_state}})
+    }
+
+    #[test]
+    fn stream_reconnecting_stays_live_and_keeps_timer() {
+        let mut state = ObsState::default();
+        assert!(apply_event(&mut state, &stream_event(true, "OBS_WEBSOCKET_OUTPUT_STARTED")));
+        let timer = state.stream_ms;
+        assert!(timer.is_some());
+        assert!(!apply_event(&mut state, &stream_event(false, "OBS_WEBSOCKET_OUTPUT_RECONNECTING")));
+        assert!(state.streaming);
+        assert_eq!(state.stream_ms, timer);
+    }
+
+    #[test]
+    fn stream_reconnected_after_reconnecting_keeps_timer() {
+        let mut state = ObsState::default();
+        apply_event(&mut state, &stream_event(true, "OBS_WEBSOCKET_OUTPUT_STARTED"));
+        apply_event(&mut state, &stream_event(false, "OBS_WEBSOCKET_OUTPUT_RECONNECTING"));
+        let timer = state.stream_ms;
+        apply_event(&mut state, &stream_event(true, "OBS_WEBSOCKET_OUTPUT_RECONNECTED"));
+        assert!(state.streaming);
+        assert_eq!(state.stream_ms, timer);
+    }
+
+    #[test]
+    fn stream_stopped_clears() {
+        let mut state = ObsState::default();
+        apply_event(&mut state, &stream_event(true, "OBS_WEBSOCKET_OUTPUT_STARTED"));
+        assert!(apply_event(&mut state, &stream_event(false, "OBS_WEBSOCKET_OUTPUT_STOPPED")));
+        assert!(!state.streaming);
         assert_eq!(state.stream_ms, None);
     }
 

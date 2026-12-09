@@ -13,6 +13,7 @@
 - **Updating from before v0.9.** Older versions did not restrict their data files. If other Windows users could read your Tapamori folder before v0.9, choose **New pairing code…** once after updating: it replaces device keys someone could have read, and you then pair your iPad again.
 - **Pairing lockout.** Wrong codes lock the device address they come from, and wrong codes from several addresses together pause pairing for everyone and change the code. One device alone cannot lock you out; several working together can pause new pairings for a while. See [Wrong codes](setup.md#wrong-codes).
 - **Live connections.** The deck's live connection accepts only Tapamori's own page: a request from another web page is refused. Each address may have at most 4 live connections that have not proven their pairing yet, and all addresses together 64.
+- **Connection limits.** One device on the network may have at most 16 connections open at once; more are closed straight away. All devices together are handled 256 at a time; further connections wait up to 10 seconds for one to close, then are closed. A client must send a request's headers within 10 seconds, and a connection that sits idle between requests for 10 seconds is closed, so slow or stalled clients cannot hold the server. Connections from this PC itself (the editor) are exempt from both limits, so a flood from the network cannot lock you out of the editor.
 
 ## Privacy
 

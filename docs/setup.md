@@ -24,6 +24,8 @@ If Tapamori is already running from the same folder, a second start shows a mess
 1. Make sure the iPad is on the same network as the PC.
 2. Choose **Show address / QR code** in the tray menu. The Tapamori app opens on its **Connect** section.
 3. Scan the QR code with the iPad camera, or type its address into Safari (for example `http://192.168.1.20:7878`).
+
+If the PC's IP address changes, try `http://<pcname>.local:<port>` (Connect lists it last). It is offered only on plain HTTP, not on HTTPS.
 4. Enter the pairing code shown in Connect.
 5. Optional: add Tapamori to the [Home Screen](#home-screen).
 

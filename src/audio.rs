@@ -39,6 +39,7 @@ use windows::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
             },
+            StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP},
             SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{
                 GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -296,6 +297,9 @@ pub struct LiveState {
     /// The volume mixer's apps; sent only to a deck with a `mixer` card.
     #[serde(skip)]
     pub mixer: Option<Vec<crate::mixer::MixerApp>>,
+    /// The PC is locked (or on the secure desktop); the deck sleeps. Sent as `locked` in the live message.
+    #[serde(skip)]
+    pub locked: Option<bool>,
 }
 
 #[derive(Default)]
@@ -858,6 +862,8 @@ fn run_media_worker(
     while !tx.is_closed() {
         if !wants.media.load(Ordering::Relaxed) {
             tx.send_if_modified(|media| media.take().is_some());
+        } else if idle(wants) {
+            // No deck: no WinRT read; the last value stays until one connects.
         } else if Instant::now() >= retry_at {
             // The WinRT request may block. Do it before acquiring the watch channel's write lock.
             let media = match read() {
@@ -894,6 +900,17 @@ pub fn foreground_exe() -> Option<String> {
         return None;
     }
     exe_of_pid(pid)
+}
+
+/// The PC is locked when the input desktop cannot be opened (secure desktop) or LockApp is in front.
+pub fn pc_locked() -> bool {
+    match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP) } {
+        Ok(desktop) => {
+            let _ = unsafe { CloseDesktop(desktop) };
+            foreground_exe().as_deref() == Some("lockapp.exe")
+        }
+        Err(_) => true,
+    }
 }
 
 /// Whether an audio session's process belongs to the media session's app: `aumid` is an exe name
@@ -1062,6 +1079,16 @@ pub(crate) fn with_com<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, St
     result
 }
 
+/// No deck is connected: the poller reads nothing and keeps the last published state.
+fn idle(wants: &Wants) -> bool {
+    wants.decks.load(Ordering::Relaxed) == 0
+}
+
+/// True once, on the first round after an idle stretch.
+fn leave_idle(was_idle: &mut bool) -> bool {
+    std::mem::take(was_idle)
+}
+
 pub fn spawn_poller(
     tx: watch::Sender<LiveState>,
     wants: Arc<Wants>,
@@ -1078,13 +1105,25 @@ pub fn spawn_poller(
         };
         let mut extras = Extras::default();
         let mut tick = 0u64;
+        let mut was_idle = false;
         while !tx.is_closed() {
+            if idle(&wants) {
+                was_idle = true;
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            if leave_idle(&mut was_idle) {
+                // Both tick counters restart so this first round reads everything.
+                tick = 0;
+                extras = Extras::default();
+            }
             let mut next = if apartment.is_ok() {
                 read_live_state_in_apartment(&mut playback_manager)
             } else {
                 LiveState::default()
             };
             next.foreground = foreground_exe();
+            next.locked = Some(pc_locked());
             // Top-level `playing` stays Windows' current session, which the play_pause media key acts on (Ruling W).
             (next.media, next.stats) = extras.poll(&wants, &mut src);
             let (last_discord, last_mic, last_output, last_mixer) = {
@@ -1227,6 +1266,23 @@ mod tests {
     }
 
     #[test]
+    fn poller_idle_round_reads_nothing() {
+        let wants = Wants::default();
+        assert!(idle(&wants));
+        wants.decks.fetch_add(1, Ordering::Relaxed);
+        assert!(!idle(&wants));
+    }
+
+    #[test]
+    fn leaving_idle_resets_once() {
+        let mut was_idle = false;
+        assert!(!leave_idle(&mut was_idle));
+        was_idle = true;
+        assert!(leave_idle(&mut was_idle));
+        assert!(!leave_idle(&mut was_idle));
+    }
+
+    #[test]
     fn discord_is_read_once_a_second_only_while_wanted_and_watched() {
         let wants = Wants::default();
         let reads = std::cell::Cell::new(0);
@@ -1360,6 +1416,7 @@ mod tests {
         };
         let wants = Arc::new(Wants::default());
         wants.set(true, false, false, false);
+        wants.decks.store(1, Ordering::Relaxed);
 
         let (cache_tx, mut cache) = watch::channel(None);
         let (started_tx, started_rx) = mpsc::channel();
@@ -1416,6 +1473,7 @@ mod tests {
         thread::spawn(move || {
             let wants = Wants::default();
             wants.set(true, false, false, false);
+            wants.decks.store(1, Ordering::Relaxed);
             run_media_worker(&wants, cache_tx, || {
                 let started = Instant::now();
                 let ready = wait_for_media_properties(
@@ -1913,6 +1971,11 @@ mod tests {
         );
         assert_eq!(exe_file_name(""), None);
         assert_eq!(exe_file_name(r"C:\dir\"), None);
+    }
+
+    #[test]
+    fn pc_locked_never_panics() {
+        let _ = pc_locked();
     }
 
     #[test]

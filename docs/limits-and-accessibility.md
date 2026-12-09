@@ -12,6 +12,7 @@
 - The CPU tile counts only the first processor group, that is at most 64 logical CPUs. On a PC with more, the other CPUs are not counted.
 - Each device has at most 4 live connections, for example 4 open tabs. A fifth closes the oldest, and that tab shows no live values until it is reloaded or the deck changes.
 - Keeping the iPad screen on is reliable only over HTTPS. See [Home Screen](setup.md#home-screen).
+- While the PC is locked the deck dims and ignores touches, keyboard and Switch Control, page tabs included, so a key cannot fire on the lock screen. A press or slider drag in progress ends when the PC locks. The deck wakes when the PC is unlocked.
 
 ## Accessibility
 

@@ -1618,7 +1618,9 @@ function renderForm() {
 
   $("b-earlier").disabled = sel.b === 0;
   $("b-later").disabled = sel.b === page().buttons.length - 1;
-  $("f-repeat-row").hidden = NO_REPEAT.includes(k.action);
+  $("f-hold-row").hidden = k.action !== "hotkey";
+  $("f-hold").checked = !!k.hold;
+  $("f-repeat-row").hidden = NO_REPEAT.includes(k.action) || (k.action === "hotkey" && !!k.hold);
   // A player or mixer takes no image; its two layouts are its two presets.
   $("f-image-row").hidden = k.action === "player" || k.action === "mixer";
   $("f-layout-row").hidden = k.action !== "player";
@@ -1937,7 +1939,7 @@ async function chooseAction(tile) {
   }
   if (!guarded(page(), k, () => {
     linkOf.delete(k);
-    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, scene: null, filter: null, steps: next === "multi" ? [] : null, repeat: null, layout: null });
+    Object.assign(k, { action: next, target: null, args: null, keys: null, text: null, stat: next === "stat" ? "cpu" : null, scene: null, filter: null, steps: next === "multi" ? [] : null, repeat: null, hold: null, layout: null });
   })) return;
   formPreset = null;
   formOwn = false;
@@ -2602,6 +2604,12 @@ function wire() {
   $("f-repeat").addEventListener("change", (e) => {
     const k = button();
     k.repeat = e.target.checked === REPEAT_DEFAULT.includes(k.action) ? null : e.target.checked;
+    changed();
+  });
+  $("f-hold").addEventListener("change", (e) => {
+    const k = button();
+    k.hold = e.target.checked ? true : null;
+    if (k.hold) k.repeat = null; // a hold key never repeats
     changed();
   });
   $("b-dup").onclick = () => {

@@ -2,13 +2,36 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-0.1.0, 0.20.0 and 0.25.3 are final releases. 0.2.0 to 0.19.0 and 0.21.0 to 0.25.2 are tagged only as release candidates (see the "Pre-release" line under each). A release candidate becomes final once it passes a test on a real Windows PC and a real iPad; 1.0.0 comes later. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
+0.1.0, 0.20.0 and 0.25.3 are final releases. 0.2.0 to 0.19.0, 0.21.0 to 0.25.2 and 0.26.0 are tagged only as release candidates (see the "Pre-release" line under each). A release candidate becomes final once it passes a test on a real Windows PC and a real iPad; 1.0.0 comes later. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
 
 ## [Unreleased]
 
 ### Planned after 1.0
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.26.0] - 2026-12-09
+
+Release candidate: v0.26.0-rc.1.
+
+### Added
+
+- Hold keys: a `hotkey` with `hold = true` keeps its keys down while the finger stays on the key, for push-to-talk. The PC releases them 3 seconds after the iPad stops confirming the hold, and on deck change, unpair, a new pairing code and quit. The deck sends the hold every second and lets go when the finger leaves the key, the page is hidden or the connection drops; the editor has a "Hold while pressed" box for hotkeys.
+- The deck sleeps while the PC is locked: it dims, ignores touches, keyboard and Switch Control (page tabs included), ends a press or slider drag in progress and no longer keeps the iPad screen awake, and wakes again when the PC is unlocked.
+
+### Changed
+
+- The background poller reads nothing and sleeps while no deck is connected, so the app is idle when the iPad is away.
+- CI: every pull request and every push to main runs `cargo test --locked` and the JS tests; the release workflow runs the JS tests too.
+
+### Fixed
+
+- A deck saved in the editor reaches the iPad at once: the live message carries the deck revision and the deck reloads when it differs.
+- Discord no longer treats a rate limit or server error on login as a wrong client ID or secret, answers a ping during the handshake, waits 3 s for replies, and keeps a rotated token it could not save to retry. The update check names the HTTP status GitHub answered instead of blaming the internet connection.
+- Connect also lists the PC's `.local` address (plain HTTP only), which keeps working when the IP changes; the QR code and tray still use the IP.
+- Hotkeys now carry scancodes and stay down for 30 ms, so games and remote-desktop windows that ignored them pick them up. Key presses run one at a time, so two hotkeys sent together cannot mix their modifiers, and quitting waits for a hotkey in progress to release its keys.
+- OBS: while a stream reconnects, its key stays lit and the timer keeps counting, so a live stream is not ended by mistake.
+- The web server handles at most 256 LAN connections at once (more wait up to 10 seconds for their turn, then are closed), keeps at most 16 open from one address (more are closed at once), and closes a connection that does not send its request headers within 10 seconds, including a keep-alive connection idle that long. Connections from this PC are exempt from both limits, so the editor stays reachable during a LAN flood.
 
 ## [0.25.3] - 2026-12-09
 
@@ -492,7 +515,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.25.3...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.26.0-rc.1...HEAD
+[0.26.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.26.0-rc.1
 [0.25.3]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.3
 [0.25.2]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.2-rc.1
 [0.25.1]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.1-rc.1

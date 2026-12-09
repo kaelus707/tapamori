@@ -9,6 +9,47 @@ pub fn lan_urls(port: u16, scheme: &str) -> Vec<String> {
     ranked_lan_urls(interfaces(), port, scheme)
 }
 
+/// `lan_urls` plus the PC's `.local` name last, so the QR code and tray (first URL) stay on an IP. Plain http only.
+pub fn lan_urls_with_local(port: u16, scheme: &str) -> Vec<String> {
+    let mut urls = lan_urls(port, scheme);
+    if scheme == "http" && !urls.is_empty() {
+        urls.extend(mdns_url(port));
+    }
+    urls
+}
+
+/// `http://<pcname>.local:<port>`, which Windows answers over mDNS when the IP changes.
+pub fn mdns_url(port: u16) -> Option<String> {
+    Some(format!("http://{}.local:{port}", mdns_name(&host_name()?)?))
+}
+
+/// A single DNS label: letters, digits and hyphens, at most 63 characters. Underscores do not resolve.
+fn mdns_name(host: &str) -> Option<String> {
+    let ok = !host.is_empty()
+        && host.len() <= 63
+        && !host.starts_with('-')
+        && !host.ends_with('-')
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    ok.then(|| host.to_ascii_lowercase())
+}
+
+#[cfg(windows)]
+fn host_name() -> Option<String> {
+    use windows::{
+        core::PWSTR,
+        Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW},
+    };
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, Some(PWSTR(buf.as_mut_ptr())), &mut len) }.ok()?;
+    String::from_utf16(&buf[..len as usize]).ok()
+}
+
+#[cfg(not(windows))]
+fn host_name() -> Option<String> {
+    None
+}
+
 /// The addresses the server certificate covers.
 pub fn lan_ips() -> Vec<Ipv4Addr> {
     interfaces().into_iter().map(|(ip, _)| ip).collect()
@@ -85,6 +126,14 @@ mod tests {
     fn qr_svg_is_inline_svg() {
         let svg = qr_svg("http://192.168.1.20:7878");
         assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"));
+    }
+
+    #[test]
+    fn mdns_name_rules() {
+        assert_eq!(mdns_name("Gaming-PC").as_deref(), Some("gaming-pc"));
+        assert_eq!(mdns_name("my_pc"), None);
+        assert_eq!(mdns_name(""), None);
+        assert_eq!(mdns_name(&"a".repeat(64)), None);
     }
 
     #[test]

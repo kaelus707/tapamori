@@ -15,6 +15,7 @@ var KEY_ASPECT = 1.15; // max key height / width, so a few buttons don't stretch
 var LIVE_MIN_MS = 1000, LIVE_MAX_MS = 10000; // live socket reconnect backoff
 var SLIDE_MS = 100;  // slider: at most one value per this while dragging
 var STEP = 5;        // slider: arrow key and quieter / louder button step
+var HOLD_RESEND_MS = 1000; // a hold key resends "down" this often (the PC lets go after 3 s without one)
 var HOLD_DELAY_MS = 400; // quieter / louder held: the first repeat after this, then every REPEAT_MS
 var SL_BUTTONS_W = 240; // narrowest volume key that keeps its quieter / louder buttons and a usable line
 var MX_W = 320;         // mixer: its rows are laid out at least this wide and scaled down onto a narrower card
@@ -93,6 +94,7 @@ var free = false;     // the page has a key with its own row and col: all its co
 var live = null;      // the current live socket; events from any other (older) socket are ignored
 var liveTimer = 0, liveDelay = LIVE_MIN_MS;
 var liveState = null; // { volume, muted, playing } from the open socket; null = neutral
+var liveRev = null;   // the deck rev the open socket last advertised; null = none
 var drag = null;      // the one slider gesture: { sl, pointerId, x0, y0, axis: null|'x'|'y', sid, rev, target, halt: null|'stop'|'deck' }
 // The one slider sender. Two targets: the PC volume (volume keys) and the playing app's (player bars). Per target the
 // newest value wins; a value waiting for the other target still goes out.
@@ -134,6 +136,7 @@ function isStandalone() {
 var wake = null, wakeAsking = false, wakeVideo = null, wakeWanted = false, wakePlayed = false, wakeFailed = false;
 // `gesture` marks the call made from a deck gesture; the video never starts before one has played.
 function keepAwake(on, gesture) {
+  if (pcLocked()) on = false; // the one rule for every caller: a locked PC lets the iPad sleep
   wakeWanted = on;
   if (navigator.wakeLock && !wakeFailed) {
     if (!on) {
@@ -204,10 +207,15 @@ function liveConnect() {
     liveDelay = LIVE_MIN_MS;
     setLive(s);
     onLivePage(liveState.page);
+    // An editor save changed the deck: load it now. Not while a load runs (it loads once more at its end if needed).
+    if (typeof s.rev === 'string') liveRev = s.rev;
+    if (liveRev && rev && liveRev !== rev && !deckLoading) loadDeck();
   };
   ws.onclose = function (e) {
     if (live !== ws) return;
     live = null;
+    liveRev = null;
+    if (gesture && gesture.b.hold) stopHold();
     livePending = null; // a deck refresh during the outage must not apply a stale switch
     setLive(null);
     if (e.code === 4001) unpair(); else if (e.code !== 4002) liveRetry(); // 4002: over the socket cap, the next render() reconnects
@@ -225,10 +233,35 @@ function liveClose() {
   liveDelay = LIVE_MIN_MS;
   var ws = live;
   livePending = null;
+  liveRev = null;
   live = null; // before close(): its close event must not act
+  if (gesture && gesture.b.hold) stopHold();
   if (ws) ws.close();
   setLive(null);
 }
+
+function pcLocked() { return document.body.classList.contains('pc-locked'); }
+
+// The PC is locked: the deck dims, ignores touches, keys and Switch Control (inert), and stops holding the screen awake.
+function setLocked(on) {
+  var was = pcLocked();
+  if (on && was) { keepAwake(false); return; }
+  if (on === was) return;
+  document.body.classList.toggle('pc-locked', on);
+  deck.inert = on;
+  pagesNav.inert = on;
+  if (on) {
+    // Any gesture in progress ends now: a hold key lets go (the PC retries a release the lock screen refuses),
+    // a slider drag stops sending, a swipe is forgotten.
+    endGesture();
+    var d = drag;
+    if (d) { d.halt = 'stop'; out.want = out.want.filter(function (w) { return w.g !== d; }); }
+    endDrag();
+    swipe = null;
+    keepAwake(false);
+  } else keepAwake(awakeRule());
+}
+function awakeRule() { return !document.hidden && !deck.hidden && !pollTimer; }
 
 function setLive(s) {
   var bool = function (v) { return typeof v === 'boolean' ? v : null; };
@@ -246,6 +279,7 @@ function setLive(s) {
     stats: liveStats(s.stats),
     mixer: liveMixer(s.mixer)
   };
+  setLocked(!!s && s.locked === true);
   // Fresh live news: a slider that is no longer being set may show it again.
   releaseSliders();
   repaint();
@@ -496,9 +530,9 @@ async function api(method, path, body, deckRev, ms) {
 function stale(r) { return r.sid !== session || r.tok !== token; }
 
 function goOffline() {
-  keepAwake(false);
   stopHold();
   liveClose(); // its socket is as dead as the PC; a fresh one opens when the deck is back
+  keepAwake(false); // after liveClose: clearing the lock state there would turn keep-awake back on
   pressGen++; // taps queued before the outage are not replayed after reconnecting
   out.want = []; // nor are waiting slider values, and the finger still down stops sending until it lifts
   if (drag) drag.halt = 'stop';
@@ -536,12 +570,21 @@ function rotateToken() {
   return rotating || Promise.resolve();
 }
 
-async function loadDeck() {
-  await rotateToken();
-  var r = await getDeck();
-  if (stale(r) || r.superseded) return; // the newer request owns the result
-  if (r.net) { goOffline(); return; }
-  if (!applyDeck(r) && !loaded) goOffline(); // nothing to show yet: keep retrying
+var deckLoading = false; // a loadDeck is running; live messages do not start another
+// again: this is the one extra load for a save advertised while the last one ran.
+async function loadDeck(again) {
+  deckLoading = true;
+  var drawn = false;
+  try {
+    await rotateToken();
+    var r = await getDeck();
+    if (stale(r) || r.superseded) return; // the newer request owns the result
+    if (r.net) { goOffline(); return; }
+    drawn = applyDeck(r);
+    if (!drawn && !loaded) goOffline(); // nothing to show yet: keep retrying
+  } finally { deckLoading = false; }
+  // The socket advertised a newer save while this load ran: load once more, only once, so a rev never reached cannot loop.
+  if (drawn && !again && liveRev && liveRev !== rev) loadDeck(true);
 }
 
 // Tags the reply when a newer one was already accepted (replies can arrive out of order).
@@ -599,7 +642,7 @@ function validDeck(d) {
       return obj(p) && str(p.name) && typeof p.columns === 'number' && p.columns >= 1 && (p.free === undefined || typeof p.free === 'boolean') && Array.isArray(p.buttons) &&
         p.buttons.every(function (b) {
           return obj(b) && Number.isInteger(b.id) && b.id >= 0 && str(b.label) &&
-            typeof b.repeat === 'boolean' && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
+            typeof b.repeat === 'boolean' && (b.hold === undefined || typeof b.hold === 'boolean') && [b.row, b.col, b.w, b.h].every(function (n) { return Number.isInteger(n) && n >= 1; }) && (b.color === null || str(b.color)) && (b.kind === null || str(b.kind)) && (b.image === null || str(b.image)) &&
             (b.symbol == null || str(b.symbol)) && (b.cat === undefined || str(b.cat)) &&
             (b.kind === 'obs_scene' || b.kind === 'obs_mute' || b.kind === 'obs_volume' || b.kind === 'obs_source' || b.kind === 'obs_filter' || b.kind === 'audio_output' ? str(b.target) : b.target === undefined) &&
             (b.kind === 'obs_source' ? str(b.scene) : b.scene === undefined) && (b.kind === 'obs_filter' ? str(b.filter) : b.filter === undefined) &&
@@ -917,14 +960,21 @@ function makeKey(b) {
   }
 
   btn.addEventListener('pointerdown', function (e) {
-    if (e.button > 0) return;
+    if (e.button > 0 || pcLocked()) return;
     // A primary pointer means no other pointer of its type is down, so a held one lost its up event.
     if (gesture && e.isPrimary && gesture.pointerType === e.pointerType) endGesture();
     if (gesture) return; // while any tracked pointer is down, no new gesture starts
     lastDown = Date.now();
     var g = gesture = { pointerId: e.pointerId, pointerType: e.pointerType, btn: btn, b: b, live: true, timer: 0 };
     btn.classList.add('is-down');
-    if (b.repeat) {
+    if (b.hold) {
+      // Push to talk: the PC keeps the keys down for 3 s per "down", so resend it every second until released.
+      g.rev = rev;
+      g.hold = holdToken();
+      g.chain = Promise.resolve();
+      holdSend(g, 'down');
+      g.timer = setInterval(function () { holdSend(g, 'down'); }, HOLD_RESEND_MS);
+    } else if (b.repeat) {
       // With pages, the first action waits for the touch to become a tap or a hold, so a swipe sends nothing.
       g.held = pages.length < 2; // held: the first action has gone out
       if (g.held) tick(g, false);
@@ -939,7 +989,12 @@ function makeKey(b) {
   btn.addEventListener('lostpointercapture', function (e) { if (tracks(e)) endGesture(); });
   // Keyboard / switch control activation arrives as a click with no pointer press before it.
   btn.addEventListener('click', function (e) {
-    if (e.detail === 0 && Date.now() - lastDown > 500) activate(btn, b);
+    if (e.detail !== 0 || Date.now() - lastDown <= 500) return;
+    if (b.hold) { // a short press: down then up, in order (a plain tap on a hold key is refused)
+      var g = { b: b, rev: rev, hold: holdToken(), live: true, chain: Promise.resolve() };
+      holdSend(g, 'down');
+      holdSend(g, 'up');
+    } else activate(btn, b);
   });
   return btn;
 }
@@ -1376,7 +1431,7 @@ window.addEventListener('pointermove', function (e) {
 window.addEventListener('pointerup', function (e) {
   if (!tracks(e)) return;
   // A repeat key on a paged deck has fired nothing until its first interval tick, so a quick tap fires here.
-  var g = gesture, tap = g.live && (!g.b.repeat || !g.held) && inside(g.btn, e);
+  var g = gesture, tap = g.live && !g.b.hold && (!g.b.repeat || !g.held) && inside(g.btn, e);
   endGesture();
   // Taps fire on release, only if the touch never left the key and was not cancelled (e.g. by a scroll).
   if (tap) activate(g.btn, g.b);
@@ -1389,6 +1444,27 @@ function stopHold() {
   gesture.live = false;
   clearInterval(gesture.timer);
   gesture.btn.classList.remove('is-down');
+  if (gesture.b.hold) holdSend(gesture, 'up');
+}
+
+// A hold gesture's own id: the PC lets go of a key only for the up of the gesture that holds it, so a late up
+// from an old deck cannot release a newer hold on the same key.
+function holdToken() {
+  var a = new Uint8Array(8);
+  crypto.getRandomValues(a);
+  return Array.prototype.map.call(a, function (x) { return (x + 256).toString(16).slice(1); }).join('');
+}
+
+// Hold key down/up go out in order on the rev the finger went down on ("up" is accepted with a stale rev).
+function holdSend(g, cmd) {
+  g.chain = g.chain.then(async function () {
+    if (cmd === 'down' && !g.live) return;
+    var r = await api('POST', '/api/press', { id: g.b.id, cmd: cmd, hold: g.hold }, g.rev, MEDIA_MS);
+    if (cmd !== 'down' || stale(r) || r.status === 200) return;
+    if (!r.net) toast(r.status === 409 ? 'Deck changed – press again' : r.data.error || 'Request failed (HTTP ' + r.status + ')');
+    if (r.status === 409) loadDeck();
+    if (gesture === g) stopHold(); // not into errors: release and stop resending
+  });
 }
 
 function endGesture() {
@@ -1445,7 +1521,7 @@ function volButton(parent, sl, d, label, icon) {
   // The whole hold keeps the session, deck and app it started on, like a drag of the bar.
   var stop = function () { if (hold) { clearTimeout(hold.timer); clearInterval(hold.timer); } hold = null; c.classList.remove('is-down'); };
   var step = function (h) {
-    if (hold !== h || h.g.halt || !c.isConnected || h.g.target !== appTarget(sl)) { stop(); return; } // failed, redrawn, or another app took over
+    if (hold !== h || h.g.halt || pcLocked() || !c.isConnected || h.g.target !== appTarget(sl)) { stop(); return; } // failed, locked, redrawn, or another app took over
     h.stepped = true;
     volStep(h.g, d);
   };
@@ -1828,16 +1904,17 @@ window.addEventListener('pointermove', function (e) {
 
 window.addEventListener('blur', function () { endGesture(); endDrag(); swipe = null; });
 window.addEventListener('resize', layout);
+window.addEventListener('pagehide', function () { endGesture(); });
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) { endGesture(); endDrag(); swipe = null; }
   else if (token && !pollTimer) loadDeck();
   clocks();
-  keepAwake(!document.hidden && !deck.hidden && !pollTimer);
+  keepAwake(awakeRule());
 });
 // Without a wake lock the video may only start from a gesture on iOS.
 var gesturePending = false;
 function firstGesture() {
-  if (gesturePending || deck.hidden || pollTimer) return;
+  if (gesturePending || deck.hidden || pollTimer || pcLocked()) return;
   var p = keepAwake(true, true);
   var done = function () { ['pointerdown', 'touchend', 'click'].forEach(function (t) { deck.removeEventListener(t, firstGesture, true); }); };
   if (!p) { done(); return; } // wake lock: nothing needs a gesture
@@ -1847,6 +1924,12 @@ function firstGesture() {
 }
 ['pointerdown', 'touchend', 'click'].forEach(function (t) { deck.addEventListener(t, firstGesture, { capture: true, passive: true }); });
 document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+// Where `inert` is missing: keyboard and Switch Control clicks on a locked deck or its page tabs do nothing.
+['click', 'keydown'].forEach(function (t) {
+  document.addEventListener(t, function (e) {
+    if (pcLocked() && (deck.contains(e.target) || pagesNav.contains(e.target))) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+});
 setInterval(heartbeat, HEARTBEAT_MS);
 
 if (token) loadDeck(); else show('pair');

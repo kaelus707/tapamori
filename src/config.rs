@@ -252,6 +252,8 @@ pub struct Button {
     pub color: Option<String>,
     pub action: Action,
     pub repeat: bool,
+    /// A `hotkey` whose keys stay down while the deck key is held (push-to-talk).
+    pub hold: bool,
     pub pos: Option<(u32, u32)>,
     pub size: Option<Size>,
 }
@@ -666,6 +668,8 @@ pub struct EditButton {
     pub keys: Option<String>,
     #[serde(default)]
     pub repeat: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<bool>,
     /// Raw, as in the file.
     #[serde(default)]
     pub text: Option<String>,
@@ -807,6 +811,7 @@ struct RawButton {
     args: RawField,
     keys: Option<Spanned<String>>,
     repeat: Option<bool>,
+    hold: Option<bool>,
     text: RawField,
     // Untyped, so an invalid stat or layout gets the same error regardless of type.
     stat: RawField,
@@ -1329,6 +1334,7 @@ fn parse_step(
         ("image", s.image.is_some()),
         ("color", s.color.is_some()),
         ("repeat", s.repeat.is_some()),
+        ("hold", s.hold.is_some()),
         ("row", s.row.is_some()),
         ("col", s.col.is_some()),
         ("size", s.size.is_some()),
@@ -1505,6 +1511,13 @@ fn parse_button(
     {
         return Err(err(span, format!("`{}` does not take `repeat`", act.get_ref())));
     }
+    if b.hold.is_some() && !matches!(action, Action::Hotkey { .. }) {
+        return Err(err(span, format!("`{}` does not take `hold`", act.get_ref())));
+    }
+    let hold = b.hold == Some(true);
+    if hold && b.repeat == Some(true) {
+        return Err(err(span, "`hold` and `repeat` cannot both be set".into()));
+    }
     let repeat = b
         .repeat
         .unwrap_or(matches!(action, Action::VolumeUp | Action::VolumeDown));
@@ -1536,6 +1549,7 @@ fn parse_button(
         args: raw_string(src, &span, &b.args, "args", "")?,
         keys: b.keys.map(Spanned::into_inner),
         repeat: b.repeat,
+        hold: b.hold,
         text: raw_string(src, &span, &b.text, "text", "")?,
         stat: raw_string(src, &span, &b.stat, "stat", "")?,
         layout: raw_string(src, &span, &b.layout, "layout", "")?,
@@ -1554,6 +1568,7 @@ fn parse_button(
         color: edit.color.clone(),
         action,
         repeat,
+        hold,
         pos: row.zip(col),
         size,
     };
@@ -3781,5 +3796,32 @@ action='now_playing'
         assert!(serde_json::from_str::<EditStep>(r#"{"action":"mute","evil":1}"#).is_err());
         let wait = EditStep { action: None, wait: Some(100), target: None, args: None, keys: None, text: None, scene: None, filter: None };
         assert_eq!(serde_json::to_string(&wait).unwrap(), r#"{"wait":100}"#);
+    }
+
+    #[test]
+    fn hold_parses_on_hotkey_only() {
+        let d = one_button("action='hotkey'\nkeys='F13'\nhold=true\n").unwrap();
+        assert!(d.pages[0].buttons[0].hold);
+        assert!(!one_button("action='hotkey'\nkeys='F13'\n").unwrap().pages[0].buttons[0].hold);
+        let e = one_button("action='hotkey'\nkeys='F13'\nhold=true\nrepeat=true\n").unwrap_err();
+        assert!(e.ends_with("`hold` and `repeat` cannot both be set"), "{e}");
+        let e = one_button("action='launch'\ntarget='notepad.exe'\nhold=true\n").unwrap_err();
+        assert!(e.ends_with("`launch` does not take `hold`"), "{e}");
+        let e = one_button("action='mute'\nhold=false\n").unwrap_err();
+        assert!(e.ends_with("`mute` does not take `hold`"), "{e}");
+        let e = steps_deck("{action='hotkey',keys='F13',hold=true}").unwrap_err();
+        assert!(e.ends_with("step 1: steps do not take `hold`"), "{e}");
+        let e = parse("[[button]]\nlabel='M'\naction='multi'\nhold=true\nsteps=[{action='mute'}]\n").unwrap_err();
+        assert!(e.ends_with("`multi` does not take `hold`"), "{e}");
+    }
+
+    #[test]
+    fn hold_round_trips() {
+        let edit = parse_edit("[[button]]\nlabel='Talk'\naction='hotkey'\nkeys='F13'\nhold=true\n").unwrap();
+        assert_eq!(edit.pages[0].buttons[0].hold, Some(true));
+        let written = to_toml(&edit).unwrap();
+        assert!(written.lines().any(|line| line == "hold = true"), "{written}");
+        assert!(parse(&written).unwrap().pages[0].buttons[0].hold);
+        assert_eq!(parse_edit(&written).unwrap(), edit);
     }
 }

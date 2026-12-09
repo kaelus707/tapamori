@@ -1063,12 +1063,14 @@ dependencies = [
 
 [[package]]
 name = "tapamori"
-version = "0.25.3"
+version = "0.26.0-rc.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
  "futures-util",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "if-addrs",
  "qrcode",
  "rand 0.10.4",
