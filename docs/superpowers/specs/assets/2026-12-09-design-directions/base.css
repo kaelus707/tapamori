@@ -1,0 +1,100 @@
+/* Shared skeleton: geometry only. Every color, line, type and state comes from the design files. */
+.dv, .ev { box-sizing: border-box; position: relative; overflow: hidden; background: var(--ground); color: var(--text); font-family: var(--font); -webkit-font-smoothing: antialiased; }
+.dv *, .ev *, .dv *::before, .ev *::before, .dv *::after, .ev *::after { box-sizing: border-box; margin: 0; padding: 0; }
+.i { width: var(--ico); height: var(--ico); flex: none; fill: none; stroke: currentColor; stroke-width: var(--stroke, 1.5); display: block; }
+
+/* Deck: iPad Air 11" landscape in CSS pixels. */
+.dv { width: 1180px; height: 820px; padding: 24px 28px 22px; display: flex; flex-direction: column; gap: 18px;
+  --lab: 19px; --sub: 13px; --ico: 34px; --pad: 18px; --gap: 12px; --title: 30px; --pbi: 26px; --play: 64px; }
+.dv > .grid { flex: 1; min-height: 0; }
+.grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); gap: var(--gap); }
+.key { position: relative; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; min-height: 0; padding: var(--pad); text-align: left; }
+.txt { display: flex; flex-direction: column; min-width: 0; }
+.lab { font-size: var(--lab); line-height: 1.15; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } /* wrap to two lines before truncating */
+.kind { font-size: var(--sub); line-height: 1.3; }
+.xy, .led, .kind, .combo, .dim, .grip, .sheetno { display: none; }
+.combo kbd { font: inherit; }
+
+/* Player and slider share the bar anatomy. */
+.player { flex-direction: row; justify-content: flex-start; gap: 24px; align-items: stretch; }
+.art { flex: none; align-self: center; width: 40%; aspect-ratio: 1; overflow: hidden; position: relative; }
+.cover { display: block; width: 100%; height: 100%; }
+.pl-body { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; }
+.meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.meta > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title { font-size: var(--title); line-height: 1.15; }
+.artist { font-size: calc(var(--lab) - 1px); }
+.album { font-size: var(--sub); }
+.prog { display: flex; align-items: center; gap: 12px; }
+.t { font-size: var(--sub); font-variant-numeric: tabular-nums; min-width: 3.2em; }
+.rem { text-align: right; }
+.bar { position: relative; flex: 1; height: 28px; display: flex; align-items: center; }
+.track { position: relative; display: block; width: 100%; overflow: hidden; }
+.fill { display: block; height: 100%; }
+.knob { position: absolute; top: 50%; transform: translate(-50%, -50%); }
+.ctrls { display: flex; align-items: center; justify-content: space-between; }
+.pb { display: grid; place-items: center; width: calc(var(--pbi) + 22px); height: calc(var(--pbi) + 22px); --ico: var(--pbi); }
+.pb.play { width: var(--play); height: var(--play); }
+.slider { justify-content: space-between; }
+.sl-head { display: flex; align-items: baseline; justify-content: space-between; }
+.sl-row { display: flex; align-items: center; gap: 10px; }
+.pct { font-variant-numeric: tabular-nums; }
+
+/* Editor: a PC browser window. */
+.ev { width: 1600px; height: 980px; display: flex; font-size: 14px; line-height: 1.4;
+  --lab: 14px; --sub: 12px; --ico: 22px; --pad: 11px; --gap: 8px; --title: 17px; --pbi: 18px; --play: 40px; }
+.side { flex: none; width: 216px; display: flex; flex-direction: column; padding: 20px 14px; }
+.side ul { list-style: none; display: flex; flex-direction: column; gap: 4px; margin-top: 24px; flex: 1; }
+.nv { display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 12px; font-size: 15px; }
+.nv .i { --ico: 20px; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 17px; padding: 0 8px; }
+.ver { font-size: 12px; padding: 0 12px; }
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.top { display: flex; align-items: center; gap: 12px; height: 68px; padding: 0 28px; flex: none; }
+.top h1 { flex: 1; font-size: 24px; line-height: 1; }
+.dirty { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.cols { flex: 1; min-height: 0; display: flex; gap: 28px; padding: 22px 28px 28px; }
+.col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.col h2 { font-size: 16px; line-height: 1.2; }
+.pages-col { flex: none; width: 236px; }
+.preview-col { flex: 1; }
+.form-col { flex: none; width: 392px; gap: 16px; }
+.plist { list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.plist li { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; font-size: 14px; }
+.plist .n { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+.plist .stop { display: none; }
+.fields { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.f { display: flex; flex-direction: column; gap: 6px; }
+.fl { font-size: 14px; }
+.inp, .sel { display: flex; align-items: center; height: 40px; padding: 0 12px; font-size: 15px; }
+.caret { display: inline-block; width: 1.5px; height: 1.15em; margin-left: 1px; background: currentColor; }
+.sel { justify-content: space-between; gap: 16px; }
+.chev { width: 8px; height: 8px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.hint { font-size: 14px; line-height: 1.45; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; font-size: 14px; white-space: nowrap; }
+.btn.add { align-self: flex-start; }
+.btn.pick { justify-content: flex-start; height: 44px; width: 100%; }
+.btn.pick .act { margin-left: auto; font-size: 13px; }
+.check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+.box { width: 18px; height: 18px; flex: none; position: relative; }
+.block { display: flex; flex-direction: column; gap: 10px; }
+.block h3 { font-size: 13px; }
+.swatch { width: 36px; height: 36px; flex: none; background: #f5a524; } /* the button's real colour, whatever the design */
+.hex { font-variant-numeric: tabular-nums; font-size: 13px; margin-right: 8px; }
+.none { font-size: 13px; margin-right: 4px; }
+.phead { display: flex; align-items: flex-end; gap: 14px; }
+.phead h2 { flex: 1; align-self: center; }
+.phead .f { flex-direction: row; align-items: center; gap: 8px; }
+.phead .sel { min-width: 120px; }
+.ev .grid { grid-template-rows: repeat(3, 150px); }
+.cell { display: grid; place-items: center; font-size: 22px; }
+.where { font-size: 13px; margin-left: 8px; }
+.sc kbd { font: inherit; font-size: 12px; padding: 1px 6px; }
+.acts { margin-top: 2px; }
+
+/* State strip. */
+.dv.states { width: 1180px; height: auto; flex-direction: row; gap: 16px; padding: 22px 28px; }
+.states figure { flex: 1; display: flex; flex-direction: column; gap: 10px; }
+.states .key { height: 170px; }
+.states figcaption { font: 13px/1.3 var(--font); color: var(--muted); }

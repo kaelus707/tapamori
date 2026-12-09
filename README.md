@@ -79,4 +79,4 @@ Tapamori is **source-available, not open source.** You may use the unmodified so
 
 Bug reports and feature ideas are welcome as [issues](https://github.com/kaelus707/tapamori/issues). Pull requests are not accepted.
 
-**Credits:** [Iconoir icons](https://iconoir.com) (MIT, see [web/icons/LICENSE](web/icons/LICENSE)). The Neon design uses an MIT-licensed uiverse.io element by zanina-yassine ([perfect-penguin-77](https://uiverse.io/zanina-yassine/perfect-penguin-77)); up to 0.15 it also used AyuuLima's [modern-wasp-21](https://uiverse.io/AyuuLima/modern-wasp-21).
+**Credits:** [Iconoir icons](https://iconoir.com) (MIT, see [web/icons/LICENSE](web/icons/LICENSE)). The Neon design uses an MIT-licensed uiverse.io element by zanina-yassine ([perfect-penguin-77](https://uiverse.io/zanina-yassine/perfect-penguin-77)); Transit, Draft and Block use the typefaces Overpass, Barlow Semi Condensed and Onest (SIL Open Font License 1.1, see [web/fonts](web/fonts)); up to 0.15 it also used AyuuLima's [modern-wasp-21](https://uiverse.io/AyuuLima/modern-wasp-21).

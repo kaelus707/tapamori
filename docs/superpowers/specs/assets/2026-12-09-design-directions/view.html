@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><title>Tapamori view</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@300;400;500;600;700&family=Onest:wght@300;400;500;600;700&family=Overpass:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="base.css"><link rel="stylesheet" href="transit.css"><link rel="stylesheet" href="draft.css"><link rel="stylesheet" href="block.css">
+<style>body{margin:0;background:#000}</style></head>
+<body><div id="v"></div>
+<script>var q=new URLSearchParams(location.search),v=document.getElementById('v');v.setAttribute('data-view',q.get('v')||'deck');v.setAttribute('data-design',q.get('d')||'transit');v.setAttribute('data-mode',q.get('m')||'dark');</script>
+<script src="icons.js"></script><script src="mockup.js"></script></body></html>

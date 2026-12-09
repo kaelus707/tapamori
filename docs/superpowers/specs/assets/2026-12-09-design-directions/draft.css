@@ -1,0 +1,140 @@
+/* Draft: the deck as a technical drawing on a dot grid. Keys are parts drawn in line; state uses drawing
+   conventions: hatched = on, solid = pressed, dashed = running, crossed out = offline. Restrained: ink plus a blue pencil. */
+.d-draft { --font: 'Barlow Semi Condensed', system-ui, sans-serif; --stroke: 1.5; --lw: 1.5px; }
+.d-draft.m-light { --paper: #f2f3f0; --ink: #1c2126; --text: #1c2126; --muted: #545d66; --faint: #9aa2a9; --rule: #c3c8cc; --field: #7d868e; --dots: rgba(28, 33, 38, .2); --accent: #1f4fd8; --danger: #b3261e; }
+.d-draft.m-dark { --paper: #15181b; --ink: #e6e9ec; --text: #e6e9ec; --muted: #a2aab2; --faint: #5d656d; --rule: #343a40; --field: #6b747c; --dots: rgba(230, 233, 236, .14); --accent: #8aa8ff; --danger: #ff7b72; }
+.d-draft.m-light .c-red { --own: #c92a2a; } .d-draft.m-dark .c-red { --own: #ff7b72; }
+.d-draft.m-light .c-amber { --own: #a86400; } .d-draft.m-dark .c-amber { --own: #f0b44c; }
+.d-draft.m-light .c-green { --own: #1e7d4a; } .d-draft.m-dark .c-green { --own: #5ccf8f; }
+.d-draft { --ground: radial-gradient(circle at 1px 1px, var(--dots) 1px, transparent 1.4px) 0 0 / 24px 24px, var(--paper);
+}
+/* --hatch resolves per element, so each one can set its own hatch colour in --h. */
+.d-draft * { --hatch: repeating-linear-gradient(45deg, var(--h, transparent) 0 1.5px, transparent 1.5px 9px); }
+
+/* The part */
+.d-draft .key { background: var(--paper); box-shadow: inset 0 0 0 var(--lw) var(--ink); --h: color-mix(in srgb, var(--own, var(--ink)) 62%, transparent); }
+.d-draft .picto { display: block; color: var(--own, var(--ink)); }
+.d-draft .lab { font-weight: 600; font-size: calc(var(--lab) + 3px); letter-spacing: 0; }
+.d-draft .xy { display: block; position: absolute; top: 0; right: 0; padding: 3px 8px 2px; font-size: 13px; font-weight: 600; line-height: 1.2; color: var(--muted);
+  box-shadow: inset 0 0 0 var(--lw) var(--ink); font-variant-numeric: tabular-nums; }
+.d-draft .combo { display: flex; gap: 4px; margin-top: 8px; }
+.d-draft .combo kbd { padding: 1px 6px; font-size: 13px; font-weight: 600; color: var(--muted); box-shadow: inset 0 0 0 1px var(--field); }
+.d-draft .lab, .d-draft .picto, .d-draft .tile-v { align-self: flex-start; }
+
+/* On: section hatching in the button's colour; text sits on paper chips so it stays legible. */
+.d-draft .key.is-on:not(.player) { background: var(--hatch), var(--paper); --lw: 2.5px; }
+.d-draft .key.is-on:not(.player) .lab, .d-draft .key.is-on:not(.player) .picto { background: var(--paper); padding: 2px 6px; margin-left: -6px; }
+.d-draft .key.is-on:not(.player) .picto { padding: 6px; margin: -6px; }
+.d-draft .key.is-on:not(.player) .xy { background: var(--paper); color: var(--ink); }
+/* Pressed: solid section */
+.d-draft .key.is-down { background: var(--ink); color: var(--paper); }
+.d-draft .key.is-down .picto, .d-draft .key.is-down .xy { color: var(--paper); }
+.d-draft .key.is-down .xy { box-shadow: inset 0 0 0 var(--lw) var(--paper); }
+/* Running: dashed outline with the step it is on */
+.d-draft .key.is-running { box-shadow: none; outline: var(--lw) dashed var(--ink); outline-offset: calc(var(--lw) * -1); }
+.d-draft .key.is-running .kind, .d-draft .key.is-offline .kind { display: block; font-size: 0; }
+.d-draft .key.is-running .kind::after { content: 'Step 2 of 5'; font-size: 14px; font-weight: 600; color: var(--muted); }
+/* Offline: crossed out, as a part that is not fitted */
+.d-draft .key.is-offline { box-shadow: inset 0 0 0 var(--lw) var(--faint); color: var(--muted);
+  background: linear-gradient(to top right, transparent calc(50% - 1px), var(--faint) 50%, transparent calc(50% + 1px)),
+              linear-gradient(to bottom right, transparent calc(50% - 1px), var(--faint) 50%, transparent calc(50% + 1px)), var(--paper); }
+.d-draft .key.is-offline .picto { color: var(--muted); }
+.d-draft .key.is-offline .lab, .d-draft .key.is-offline .kind { background: var(--paper); align-self: flex-start; padding: 0 4px; margin-left: -4px; }
+.d-draft .key.is-offline .kind::after { content: 'PC offline'; font-size: 14px; font-weight: 600; }
+
+/* Clock */
+.d-draft .tile-v { font-size: calc(var(--lab) * 3.4); font-weight: 300; line-height: .9; letter-spacing: -.01em; font-variant-numeric: tabular-nums; margin-top: 18px; }
+
+/* Pages: the drawing's title block */
+.d-draft .pages { order: 2; align-self: flex-end; display: flex; width: 820px; height: 58px; flex: none; background: var(--paper); box-shadow: inset 0 0 0 var(--lw) var(--ink); }
+.d-draft .sheetno { display: flex; align-items: center; width: 180px; padding: 0 16px; font-size: 15px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.d-draft .pg { flex: 1; display: flex; align-items: center; padding: 0 16px; box-shadow: inset var(--lw) 0 0 var(--ink); font-size: 18px; font-weight: 600; color: var(--muted); }
+.d-draft .stop { display: none; }
+.d-draft .pg.cur { color: var(--ink); --h: color-mix(in srgb, var(--ink) 45%, transparent); background: var(--hatch); box-shadow: inset 0 0 0 2.5px var(--ink); }
+.d-draft .pg.cur .pn { background: var(--paper); padding: 2px 8px; margin-left: -8px; font-weight: 700; }
+
+/* Player: a dimensioned part */
+.d-draft .art { box-shadow: 0 0 0 var(--lw) var(--ink); }
+.d-draft .title { font-weight: 600; font-size: calc(var(--title) + 4px); }
+.d-draft .artist { font-weight: 500; font-size: calc(var(--lab) + 1px); }
+.d-draft .album, .d-draft .t { color: var(--muted); font-weight: 500; font-size: calc(var(--sub) + 1px); }
+.d-draft .track { height: 16px; background: linear-gradient(var(--ink), var(--ink)) center / 100% 1px no-repeat; box-shadow: inset var(--lw) 0 0 var(--ink), inset calc(var(--lw) * -1) 0 0 var(--ink); }
+.d-draft .fill { background: linear-gradient(var(--ink), var(--ink)) center / 100% 5px no-repeat; }
+.d-draft .knob { width: 20px; height: 20px; border-radius: 50%; background: radial-gradient(circle, var(--ink) 2.5px, var(--paper) 3px); box-shadow: inset 0 0 0 var(--lw) var(--ink); }
+.d-draft .pb { box-shadow: inset 0 0 0 var(--lw) var(--ink); background: var(--paper); }
+.d-draft .pb.play { box-shadow: inset 0 0 0 2.5px var(--ink); }
+.d-draft .pb.opt.is-on { --h: color-mix(in srgb, var(--ink) 40%, transparent); background: var(--hatch), var(--paper); }
+.d-draft .pb.opt.is-on .i { background: var(--paper); }
+.d-draft .slider .lab { font-size: calc(var(--lab) + 3px); }
+.d-draft .pct { font-size: calc(var(--lab) * 2.2); font-weight: 400; line-height: 1; }
+.d-draft .pct small { font-size: .45em; margin-left: 3px; color: var(--muted); }
+
+/* Editor */
+.d-draft .ev { font-size: 15px; --lab: 15px; }
+.d-draft .side { background: var(--paper); box-shadow: inset calc(var(--lw) * -1) 0 0 var(--ink); }
+.d-draft .brand { font-weight: 700; font-size: 19px; }
+.d-draft .mark { width: 22px; height: 22px; --h: var(--ink); background: var(--hatch); box-shadow: inset 0 0 0 2px var(--ink); }
+.d-draft .nv { font-weight: 600; font-size: 16px; }
+.d-draft .nv.cur { box-shadow: inset 0 0 0 2px var(--ink); --h: color-mix(in srgb, var(--ink) 30%, transparent); background: var(--hatch), var(--paper); }
+.d-draft .nv.cur span, .d-draft .nv.cur .i { background: var(--paper); padding: 0 4px; margin-left: -4px; font-weight: 700; }
+.d-draft .nv.cur .i { box-sizing: content-box; padding: 3px; margin: -3px; }
+.d-draft .ver { color: var(--muted); font-weight: 500; font-size: 13px; }
+.d-draft .top { box-shadow: inset 0 calc(var(--lw) * -1) 0 var(--ink); background: var(--paper); }
+.d-draft .top h1 { font-weight: 600; font-size: 28px; }
+.d-draft .dirty { color: var(--muted); font-weight: 600; font-size: 14px; }
+.d-draft .dirty .dot { width: 9px; height: 9px; background: var(--accent); }
+.d-draft .btn { box-shadow: inset 0 0 0 var(--lw) var(--ink); background: var(--paper); font-weight: 600; font-size: 15px; }
+.d-draft .btn.primary { background: var(--ink); color: var(--paper); }
+.d-draft .btn.danger { color: var(--danger); box-shadow: inset 0 0 0 var(--lw) var(--danger); }
+.d-draft .btn.ghost { box-shadow: none; background: none; padding: 0; align-self: flex-start; color: var(--muted); }
+.d-draft .sc kbd { box-shadow: inset 0 0 0 1px var(--faint); }
+.d-draft .col h2 { font-weight: 700; font-size: 18px; }
+.d-draft .where, .d-draft .hint, .d-draft .none, .d-draft .plist .n { color: var(--muted); font-weight: 500; }
+.d-draft .hint { font-size: 14px; }
+/* Pages: a parts list */
+.d-draft .plist { gap: 0; box-shadow: inset 0 0 0 var(--lw) var(--ink); background: var(--paper); }
+.d-draft .plist li { font-weight: 600; font-size: 15px; box-shadow: inset 0 -1px 0 var(--rule); }
+.d-draft .plist li:last-child { box-shadow: none; }
+.d-draft .plist li.cur { box-shadow: inset 0 0 0 2.5px var(--ink); --h: color-mix(in srgb, var(--ink) 30%, transparent); background: var(--hatch), var(--paper); }
+.d-draft .plist li.cur, .d-draft .plist li.cur .n { color: var(--ink); }
+.d-draft .plist li.cur .pn, .d-draft .plist li.cur .n { background: var(--paper); padding: 0 5px; margin-left: -5px; font-weight: 700; }
+.d-draft .plist li.cur .n { margin-left: auto; margin-right: -5px; }
+/* Fields: a spec table, label column and value column */
+.d-draft .fl { font-weight: 600; color: var(--muted); font-size: 14px; }
+.d-draft .inp, .d-draft .sel { background: var(--paper); box-shadow: inset 0 0 0 1px var(--field); font-weight: 500; font-size: 15px; }
+.d-draft .inp.is-focus { box-shadow: inset 0 0 0 2px var(--accent); outline: 1px solid var(--accent); outline-offset: 3px; }
+.d-draft .form-col { gap: 0; }
+.d-draft .form-col > h2 { padding-bottom: 12px; }
+.d-draft .form-col .block { gap: 0; box-shadow: inset 0 var(--lw) 0 var(--ink); padding: 10px 0 14px; }
+.d-draft .form-col .block h3 { font-size: 15px; font-weight: 700; padding-bottom: 6px; }
+.d-draft .form-col .f { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 0 12px; padding: 6px 0; box-shadow: inset 0 -1px 0 var(--rule); }
+.d-draft .form-col .hint { padding: 2px 0 6px 88px; }
+.d-draft .form-col .check { padding-top: 8px; padding-left: 88px; }
+.d-draft .form-col .btn.pick { margin-bottom: 6px; }
+.d-draft .form-col .acts { padding-top: 14px; box-shadow: inset 0 var(--lw) 0 var(--ink); }
+.d-draft .form-col .sc { margin-top: 12px; }
+.d-draft .btn.pick .i { --ico: 20px; }
+.d-draft .btn.pick .act { color: var(--muted); }
+.d-draft .box { box-shadow: inset 0 0 0 var(--lw) var(--ink); background: var(--paper); }
+.d-draft .swatch { box-shadow: 0 0 0 var(--lw) var(--ink); }
+/* Grid: wide gaps carry the dimension lines of the chosen key */
+.d-draft .ev .grid { --gap: 24px; margin-top: 18px; }
+.d-draft .ev .picto .i { --ico: 24px; }
+.d-draft .ev .lab { font-size: 16px; }
+.d-draft .ev .xy { font-size: 12px; padding: 1px 5px; }
+.d-draft .ev .combo { display: none; }
+.d-draft .ev .tile-v { font-size: 38px; margin-top: 16px; }
+.d-draft .ev .player { gap: 16px; }
+.d-draft .ev .title { font-size: 19px; }
+.d-draft .ev .knob { width: 14px; height: 14px; }
+.d-draft .ev .pct { font-size: 28px; }
+.d-draft .cell { outline: var(--lw) dashed var(--field); outline-offset: calc(var(--lw) * -1); color: var(--muted); background: transparent; }
+/* Selection: blue pencil outline, with the key's measurements drawn in the gaps */
+.d-draft .key.is-sel { box-shadow: inset 0 0 0 2.5px var(--accent); }
+.d-draft .key.is-sel .xy { color: var(--paper); background: var(--accent); box-shadow: none; }
+.d-draft .key.is-sel .dim { display: flex; position: absolute; align-items: center; justify-content: center; color: var(--accent); font-size: 12px; font-weight: 600; }
+.d-draft .dim-w { left: 0; right: 0; top: -20px; height: 12px; background: linear-gradient(var(--accent), var(--accent)) center / 100% 1px no-repeat; box-shadow: inset 1.5px 0 0 var(--accent), inset -1.5px 0 0 var(--accent); }
+.d-draft .dim-h { top: 0; bottom: 0; right: -19px; width: 12px; background: linear-gradient(var(--accent), var(--accent)) center / 1px 100% no-repeat; box-shadow: inset 0 1.5px 0 var(--accent), inset 0 -1.5px 0 var(--accent); }
+.d-draft .dim > span { background: var(--paper); padding: 0 4px; line-height: 1; }
+.d-draft .dim-h > span { writing-mode: vertical-rl; padding: 4px 0; }
+.d-draft .key.is-sel .grip { display: block; position: absolute; right: -5px; bottom: -5px; width: 10px; height: 10px; background: var(--accent); }

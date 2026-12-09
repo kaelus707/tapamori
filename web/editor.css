@@ -1,7 +1,7 @@
 /*
   Tapamori editor
 
-  Same world as the iPad deck (see app.css), in the same three designs: the
+  Same world as the iPad deck (see app.css), in the same six designs: the
   config's `theme` sets data-theme on <html> (none is matte here; the PC always
   sends one, default unless the config says otherwise), and changing
   it in Settings previews it here at once, before saving. Each design is
@@ -24,7 +24,18 @@
   default iPad Settings: black field, fields in grouped #1c1c1e lists,
           green switches, capsule buttons, a blue Save capsule; icons in
           the button's own color.
+  transit, draft, block: as on the deck (see app.css); transit frames the
+          chosen key in the signal colour, draft outlines it in blue
+          pencil, block frames it in the page ink.
 */
+
+/* The Transit, Draft and Block typefaces, served by the PC (SIL OFL 1.1, web/fonts); a design that does not name one never loads it. */
+@font-face { font-family: "Overpass"; src: url("/fonts/overpass.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Onest"; src: url("/fonts/onest.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Barlow Semi Condensed"; src: url("/fonts/barlow-300.woff2") format("woff2"); font-weight: 300; font-display: swap; }
+@font-face { font-family: "Barlow Semi Condensed"; src: url("/fonts/barlow-400.woff2") format("woff2"); font-weight: 400 500; font-display: swap; }
+@font-face { font-family: "Barlow Semi Condensed"; src: url("/fonts/barlow-600.woff2") format("woff2"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "Barlow Semi Condensed"; src: url("/fonts/barlow-700.woff2") format("woff2"); font-weight: 700 900; font-display: swap; }
 
 /* Design: matte (also the default without data-theme) */
 :root {
@@ -168,6 +179,150 @@
   --err-text: #ff6961;
   --radius: 22px;
   --ink-dark: rgba(0, 0, 0, .85);
+}
+
+/* Design: transit. Values as in app.css: the side columns are plates, the shown page a lit stop. */
+:root[data-theme="transit"] {
+  --font: "Overpass", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --bg: #0b0d0f;
+  --face: #1c2024;
+  --face-sel: #1c2024;
+  --raise: #262b30;
+  --well: #262b30;
+  --panel: #1c2024;
+  --panel-r: 8px;
+  --col-line: transparent;
+  --layout-pad: 12px;
+  --sheet: #1c2024;
+  --ask: #1c2024;
+  --scrim: rgba(11, 13, 15, .86);
+  --line: #3a4148;
+  --line-hover: #8a939c;
+  --text: #f3f5f6;
+  --muted: #a9b1b9;
+  --label: #f3f5f6;
+  --placeholder: #8a939c;        /* 5:1 on the plate */
+  --accent-default: #ffd60a;
+  --accent-wash: rgba(255, 214, 10, .14);
+  --focus: #ffd60a;
+  --btn-bg: #262b30;
+  --btn-line: transparent;
+  --btn-r: 6px;
+  --primary-bg: #ffd60a;
+  --primary-ink: #111417;
+  --primary-line: #ffd60a;
+  --primary-hover: #ffe24d;
+  --cur-bg: #ffd60a;
+  --cur-ink: #111417;
+  --cur-line: transparent;
+  --field: #1c2024;
+  --field-line: #6f7a85;          /* 3.3:1 on the plate */
+  --field-r: 6px;
+  --edge-rest: 0;
+  --edge-hover: .6;
+  --sel-w: 0px;                  /* the chosen key gets a frame around the plate instead */
+  --wash-sel: 0;
+  --sign: #f3f5f6;
+  --sign-ink: #111417;
+  --err: #ff6b5e;
+  --err-text: #ff8a80;
+  --radius: 6px;
+}
+
+/* Design: draft. Values as in app.css: columns ruled in ink, the chosen key outlined in blue pencil. */
+:root[data-theme="draft"] {
+  --font: "Barlow Semi Condensed", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --bg: #15181b;
+  --ground: radial-gradient(circle at 1px 1px, rgba(230, 233, 236, .14) 1px, transparent 1.4px) 0 0 / 24px 24px, #15181b;
+  --face: #15181b;
+  --face-shadow: inset 0 0 0 1.5px #e6e9ec;
+  --face-sel: #15181b;
+  --raise: rgba(230, 233, 236, .07);
+  --well: #15181b;
+  --panel: #15181b;
+  --col-line: #e6e9ec;
+  --sheet: #15181b;
+  --ask: #15181b;
+  --scrim: rgba(21, 24, 27, .86);
+  --line: #3d444b;
+  --line-hover: #e6e9ec;
+  --text: #e6e9ec;
+  --muted: #a2aab2;
+  --label: #e6e9ec;
+  --placeholder: #8a939b;
+  --accent-default: #e6e9ec;
+  --accent-wash: rgba(138, 168, 255, .14);
+  --focus: #8aa8ff;
+  --lit: #8aa8ff;                /* blue pencil: the chosen key whatever the button's colour */
+  --hatch: rgba(230, 233, 236, .45);
+  --btn-bg: #15181b;
+  --btn-line: #e6e9ec;
+  --btn-r: 0px;
+  --primary-bg: #e6e9ec;
+  --primary-ink: #15181b;
+  --primary-line: #e6e9ec;
+  --primary-hover: #c9ced3;
+  --cur-bg: repeating-linear-gradient(45deg, var(--hatch) 0, var(--hatch) 1.5px, transparent 1.5px, transparent 7px) 0 0 / 12px 100% no-repeat, var(--bg);
+  --cur-ink: #e6e9ec;
+  --cur-line: #e6e9ec;
+  --field: #15181b;
+  --field-line: #6b747c;          /* 3.3:1 on the paper */
+  --field-r: 0px;
+  --edge-rest: 0;
+  --edge-hover: .5;
+  --sel-w: 2.5px;
+  --wash-sel: 0;
+  --ok: #5ccf8f;
+  --err: #ff7b72;
+  --err-text: #ff8a80;
+  --offline: #f0b44c;
+  --radius: 0px;
+}
+
+/* Design: block. Values as in app.css: no lines but the fields', cobalt for the shown page and Save. */
+:root[data-theme="block"] {
+  --font: "Onest", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --bg: #000;
+  --tile: #2f4ef5;
+  --fg: #fff;                    /* page ink: the frame of the chosen key */
+  --face: #2f4ef5;
+  --face-sel: #2f4ef5;
+  --raise: #1c1c1c;
+  --well: #2a2a2a;
+  --col-line: transparent;
+  --sheet: #111;
+  --ask: #1c1c1c;
+  --scrim: rgba(0, 0, 0, .86);
+  --line: #2a2a2a;
+  --line-hover: #8a8a8a;
+  --text: #fff;
+  --muted: #9b9b9b;
+  --label: #fff;
+  --placeholder: #8f8f8f;
+  --accent-default: #2f4ef5;
+  --accent-wash: rgba(47, 78, 245, .24);
+  --focus: #fff;
+  --link: #9aaaff;               /* cobalt is too dark for text on black */
+  --btn-bg: #2a2a2a;
+  --btn-line: transparent;
+  --btn-r: 0px;
+  --primary-bg: #2f4ef5;
+  --primary-ink: #fff;
+  --primary-line: #2f4ef5;
+  --primary-hover: #2440d8;
+  --cur-bg: #2f4ef5;
+  --cur-ink: #fff;
+  --cur-line: transparent;
+  --field: #1c1c1c;
+  --field-line: #8a8a8a;          /* 4.9:1: the one line Block draws */
+  --field-r: 0px;
+  --edge-rest: 0;
+  --edge-hover: 0;
+  --sel-w: 0px;
+  --wash-sel: 0;
+  --err: #ff6b6b;
+  --err-text: #ff8a8a;
+  --radius: 0px;
 }
 
 * { box-sizing: border-box; }
@@ -889,6 +1044,76 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
 }
 :root[data-theme="default"] .check input[type="checkbox"]:checked { background-color: #248a3d; background-position: 20px 0, 0 0; }
 
+/* Design: transit, own rules. The sidebar is a plate; every symbol sits on its line-colour square; the page list is a
+   route with a stop per page; the chosen key gets a frame clear of its plate, in the signal colour. */
+:root[data-theme="transit"] .side { background: var(--panel); }
+:root[data-theme="transit"] .brand, :root[data-theme="transit"] .preview-col h2, :root[data-theme="transit"] .grp > h2, :root[data-theme="transit"] .block > h3 { font-weight: 800; }
+:root[data-theme="transit"] .btn, :root[data-theme="transit"] .page-list button, :root[data-theme="transit"] .nav a { font-weight: 700; }
+:root[data-theme="transit"] .page-list button, :root[data-theme="transit"] .nav a { border-radius: 6px; }
+:root[data-theme="transit"] .key > .icon.sym {
+  box-sizing: content-box;
+  width: clamp(16px, 22cqi, 30px);
+  height: clamp(16px, 22cqi, 30px);
+  padding: clamp(5px, 6cqi, 9px);
+  border-radius: 4px;
+  background: var(--own-square, var(--own, var(--sign)));
+  color: var(--sign-ink);
+}
+:root[data-theme="transit"] .key.slider > .icon.sym { width: 22px; height: 22px; padding: 6px; }
+:root[data-theme="transit"] .key.ink-light > .icon.sym { color: #fff; }
+:root[data-theme="transit"] .key.ink-dark > .icon.sym { color: #111417; }
+:root[data-theme="transit"] .label { font-weight: 800; }
+:root[data-theme="transit"] .key.is-sel { z-index: 2; box-shadow: 0 0 0 3px var(--bg), 0 0 0 7px var(--focus); }
+:root[data-theme="transit"] .pl-play { border-radius: 6px; background: var(--sign); color: var(--sign-ink); box-shadow: none; }
+/* The page list as a route: a line down the stops, the shown page lit. */
+:root[data-theme="transit"] .page-list { background: linear-gradient(var(--text), var(--text)) 20px 22px / 4px calc(100% - 44px) no-repeat; }
+:root[data-theme="transit"] .page-list button { padding-left: 42px; }
+:root[data-theme="transit"] .page-list button::after {
+  content: ""; position: absolute; top: 50%; left: 12px; width: 20px; height: 20px; margin-top: -10px;
+  border: 4px solid var(--text); border-radius: 50%; background: var(--panel); box-sizing: border-box;
+}
+:root[data-theme="transit"] .page-list button[aria-current]::after { border-color: #111417; background: #ffd60a; }
+
+/* Design: draft, own rules. Text set flush left in the keys, columns and form blocks ruled in ink, the shown page and
+   section marked with a hatched band and a heavy frame; the chosen key is outlined in blue pencil. */
+:root[data-theme="draft"] body { font-size: 15px; }
+:root[data-theme="draft"] .field { font-size: 13px; }
+:root[data-theme="draft"] .btn { font-size: 14px; }
+:root[data-theme="draft"] .preview-col h2 { font-size: 18px; font-weight: 700; }
+:root[data-theme="draft"] .top { border-bottom: 1.5px solid var(--text); background: var(--bg); }
+:root[data-theme="draft"] .block + .block { border-top: 1.5px solid var(--text); }
+:root[data-theme="draft"] .key:not(.slider):not(.player) { align-items: flex-start; padding: 10px 12px; }
+:root[data-theme="draft"] .key .label { font-size: clamp(12px, 12cqi, 16px); text-align: left; }
+:root[data-theme="draft"] .key.is-sel { outline: 1.5px solid var(--lit); outline-offset: 4px; }
+:root[data-theme="draft"] .key > .icon:not(.icon-img) { color: var(--own, var(--text)); }
+:root[data-theme="draft"] .key.own-dim > .icon:not(.icon-img) { color: var(--text); }
+:root[data-theme="draft"] .page-list button[aria-current], :root[data-theme="draft"] .nav a[aria-current] { padding-left: 24px; }
+:root[data-theme="draft"] .page-list button[aria-current]::before, :root[data-theme="draft"] .nav a[aria-current]::before { border-width: 2.5px; }
+:root[data-theme="draft"] .page-list button, :root[data-theme="draft"] .nav a { border-radius: 0; }
+:root[data-theme="draft"] .pl-play { border-radius: 0; box-shadow: inset 0 0 0 2.5px var(--text); }
+:root[data-theme="draft"] .pl-art { border-radius: 0; box-shadow: 0 0 0 1.5px currentColor; }
+
+/* Design: block, own rules. Every key a block of its own colour (cobalt without one), ink by contrast (editor.js
+   ownInk); the chosen key framed in the page ink, clear of the block; fields keep a 2px frame, the only line. */
+:root[data-theme="block"] .key { --text: #fff; --label: #fff; --muted: #fff; --sel-ink: var(--text); background: var(--own-square, var(--own, var(--tile))); }
+:root[data-theme="block"] .key.ink-dark { --text: #111; --label: #111; --muted: #111; }
+:root[data-theme="block"] .key.player { --accent: var(--text); }
+:root[data-theme="block"] .key .label { font-weight: 500; }
+:root[data-theme="block"] .key.is-sel { z-index: 2; outline: 3px solid var(--fg); outline-offset: 3px; }
+:root[data-theme="block"] .pl-play { background: var(--text); color: var(--own-square, var(--own, var(--tile))); box-shadow: none; border-radius: 0; }
+:root[data-theme="block"] .pl-art { border-radius: 0; }
+:root[data-theme="block"] .preview-col h2 { font-size: 24px; font-weight: 300; letter-spacing: -.02em; }
+:root[data-theme="block"] .block > h3, :root[data-theme="block"] .grp > h2 { font-size: 18px; font-weight: 400; letter-spacing: -.01em; }
+:root[data-theme="block"] .nav a, :root[data-theme="block"] .page-list button { border-radius: 0; font-size: 15px; font-weight: 400; }
+:root[data-theme="block"] .nav a[aria-current], :root[data-theme="block"] .page-list button[aria-current] { font-weight: 600; }
+:root[data-theme="block"] .btn { font-weight: 500; }
+:root[data-theme="block"] input[type="text"], :root[data-theme="block"] input[type="search"], :root[data-theme="block"] input[type="number"],
+:root[data-theme="block"] input[type="password"], :root[data-theme="block"] select, :root[data-theme="block"] textarea,
+:root[data-theme="block"] input[type="color"], :root[data-theme="block"] .sym-btn, :root[data-theme="block"] .img-view { border-width: 2px; }
+:root[data-theme="block"] .main a:not(.btn), :root[data-theme="block"] .urls li:first-child { color: var(--link); }
+:root[data-theme="block"] .icon-opt, :root[data-theme="block"] .tile-use, :root[data-theme="block"] .glyph, :root[data-theme="block"] .am-tile, :root[data-theme="block"] .step, :root[data-theme="block"] kbd, :root[data-theme="block"] .icon-opt img, :root[data-theme="block"] .pick, :root[data-theme="block"] .ask { border-radius: 0; }
+:root[data-theme="draft"] .icon-opt, :root[data-theme="draft"] .tile-use, :root[data-theme="draft"] .glyph, :root[data-theme="draft"] .am-tile, :root[data-theme="draft"] .step, :root[data-theme="draft"] kbd { border-radius: 0; }
+
 /* Light mode. Written once for data-mode="light"; the @media copy after it (the same rules for System
    mode, data-mode absent, when Windows is light) must stay equal: consistency.test.js checks it. Values as in
    app.css, plus the editor's own panels, fields and bars. */
@@ -974,6 +1199,118 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --err-text: #d70015;
   --offline: #b25000;
 }
+:root[data-mode="light"][data-theme="transit"] {
+  --bg: #dde1e5;
+  --face: #fff;
+  --face-sel: #fff;
+  --raise: #eef1f3;
+  --well: #eef1f3;
+  --panel: #fff;
+  --sheet: #fff;
+  --ask: #fff;
+  --scrim: rgba(221, 225, 229, .86);
+  --line: #b9c0c7;
+  --line-hover: #5d656e;
+  --text: #111417;
+  --muted: #48505a;
+  --label: #111417;
+  --placeholder: #5d656e;
+  --accent-default: #111417;
+  --accent-wash: rgba(17, 20, 23, .08);
+  --focus: #111417;
+  --btn-bg: #eef1f3;
+  --primary-bg: #111417;
+  --primary-ink: #fff;
+  --primary-line: #111417;
+  --primary-hover: #2a2f35;
+  --cur-bg: #111417;
+  --cur-ink: #fff;
+  --field: #fff;
+  --field-line: #7b848d;          /* 3.9:1 on the plate */
+  --edge-rest: 0;
+  --sign: #111417;
+  --sign-ink: #fff;
+  --ok: #12804a;
+  --err: #c4271b;
+  --err-text: #b3261e;
+  --offline: #a45f00;
+}
+:root[data-mode="light"][data-theme="draft"] {
+  --bg: #f2f3f0;
+  --ground: radial-gradient(circle at 1px 1px, rgba(28, 33, 38, .2) 1px, transparent 1.4px) 0 0 / 24px 24px, #f2f3f0;
+  --face: #f2f3f0;
+  --face-shadow: inset 0 0 0 1.5px #1c2126;
+  --face-sel: #f2f3f0;
+  --raise: rgba(28, 33, 38, .06);
+  --well: #f2f3f0;
+  --panel: #f2f3f0;
+  --col-line: #1c2126;
+  --sheet: #f2f3f0;
+  --ask: #f2f3f0;
+  --scrim: rgba(242, 243, 240, .86);
+  --line: #c3c8cc;
+  --line-hover: #1c2126;
+  --text: #1c2126;
+  --muted: #545d66;
+  --label: #1c2126;
+  --placeholder: #646c74;
+  --accent-default: #1c2126;
+  --accent-wash: rgba(31, 79, 216, .1);
+  --focus: #1f4fd8;
+  --lit: #1f4fd8;
+  --hatch: rgba(28, 33, 38, .45);
+  --btn-bg: #f2f3f0;
+  --btn-line: #1c2126;
+  --primary-bg: #1c2126;
+  --primary-ink: #f2f3f0;
+  --primary-line: #1c2126;
+  --primary-hover: #353c43;
+  --cur-ink: #1c2126;
+  --cur-line: #1c2126;
+  --field: #f2f3f0;
+  --field-line: #7d868e;          /* 3.3:1 on the paper */
+  --edge-rest: 0;
+  --ok: #1e7d4a;
+  --err: #c92a2a;
+  --err-text: #b3261e;
+  --offline: #a86400;
+}
+:root[data-mode="light"][data-theme="block"] {
+  --bg: #f2f2f2;
+  --tile: #2443e0;
+  --fg: #0d0d0d;
+  --face: #2443e0;
+  --face-sel: #2443e0;
+  --raise: #fff;
+  --well: #e2e2e2;
+  --sheet: #f2f2f2;
+  --ask: #fff;
+  --scrim: rgba(242, 242, 242, .86);
+  --line: #d9d9d9;
+  --line-hover: #767676;
+  --text: #0d0d0d;
+  --muted: #595959;
+  --label: #0d0d0d;
+  --placeholder: #6e6e6e;
+  --accent-default: #2443e0;
+  --accent-wash: rgba(36, 67, 224, .14);
+  --focus: #0d0d0d;
+  --link: #2443e0;
+  --btn-bg: #e2e2e2;
+  --primary-bg: #2443e0;
+  --primary-line: #2443e0;
+  --primary-hover: #1d37b8;
+  --cur-bg: #2443e0;
+  --field: #fff;
+  --field-line: #767676;          /* 4.5:1 on white */
+  --edge-rest: 0;
+  --ok: #157a44;
+  --err: #c0262b;
+  --err-text: #c0262b;
+  --offline: #a45f00;
+}
+:root[data-mode="light"][data-theme="draft"] .key > .icon:not(.icon-img), :root[data-mode="light"][data-theme="draft"] .key.own-dim > .icon:not(.icon-img) { color: var(--own-light, var(--own, var(--text))); }
+
 :root[data-mode="light"][data-theme="default"] .key > .icon:not(.icon-img),
 :root[data-mode="light"][data-theme="default"] .key.own-dim > .icon:not(.icon-img) { color: var(--own-light, var(--own, var(--text))); }
 
@@ -1074,6 +1411,118 @@ a.btn { display: inline-flex; align-items: center; color: var(--text); text-deco
   --err-text: #d70015;
   --offline: #b25000;
 }
+:root:not([data-mode="dark"])[data-theme="transit"] {
+  --bg: #dde1e5;
+  --face: #fff;
+  --face-sel: #fff;
+  --raise: #eef1f3;
+  --well: #eef1f3;
+  --panel: #fff;
+  --sheet: #fff;
+  --ask: #fff;
+  --scrim: rgba(221, 225, 229, .86);
+  --line: #b9c0c7;
+  --line-hover: #5d656e;
+  --text: #111417;
+  --muted: #48505a;
+  --label: #111417;
+  --placeholder: #5d656e;
+  --accent-default: #111417;
+  --accent-wash: rgba(17, 20, 23, .08);
+  --focus: #111417;
+  --btn-bg: #eef1f3;
+  --primary-bg: #111417;
+  --primary-ink: #fff;
+  --primary-line: #111417;
+  --primary-hover: #2a2f35;
+  --cur-bg: #111417;
+  --cur-ink: #fff;
+  --field: #fff;
+  --field-line: #7b848d;          /* 3.9:1 on the plate */
+  --edge-rest: 0;
+  --sign: #111417;
+  --sign-ink: #fff;
+  --ok: #12804a;
+  --err: #c4271b;
+  --err-text: #b3261e;
+  --offline: #a45f00;
+}
+:root:not([data-mode="dark"])[data-theme="draft"] {
+  --bg: #f2f3f0;
+  --ground: radial-gradient(circle at 1px 1px, rgba(28, 33, 38, .2) 1px, transparent 1.4px) 0 0 / 24px 24px, #f2f3f0;
+  --face: #f2f3f0;
+  --face-shadow: inset 0 0 0 1.5px #1c2126;
+  --face-sel: #f2f3f0;
+  --raise: rgba(28, 33, 38, .06);
+  --well: #f2f3f0;
+  --panel: #f2f3f0;
+  --col-line: #1c2126;
+  --sheet: #f2f3f0;
+  --ask: #f2f3f0;
+  --scrim: rgba(242, 243, 240, .86);
+  --line: #c3c8cc;
+  --line-hover: #1c2126;
+  --text: #1c2126;
+  --muted: #545d66;
+  --label: #1c2126;
+  --placeholder: #646c74;
+  --accent-default: #1c2126;
+  --accent-wash: rgba(31, 79, 216, .1);
+  --focus: #1f4fd8;
+  --lit: #1f4fd8;
+  --hatch: rgba(28, 33, 38, .45);
+  --btn-bg: #f2f3f0;
+  --btn-line: #1c2126;
+  --primary-bg: #1c2126;
+  --primary-ink: #f2f3f0;
+  --primary-line: #1c2126;
+  --primary-hover: #353c43;
+  --cur-ink: #1c2126;
+  --cur-line: #1c2126;
+  --field: #f2f3f0;
+  --field-line: #7d868e;          /* 3.3:1 on the paper */
+  --edge-rest: 0;
+  --ok: #1e7d4a;
+  --err: #c92a2a;
+  --err-text: #b3261e;
+  --offline: #a86400;
+}
+:root:not([data-mode="dark"])[data-theme="block"] {
+  --bg: #f2f2f2;
+  --tile: #2443e0;
+  --fg: #0d0d0d;
+  --face: #2443e0;
+  --face-sel: #2443e0;
+  --raise: #fff;
+  --well: #e2e2e2;
+  --sheet: #f2f2f2;
+  --ask: #fff;
+  --scrim: rgba(242, 242, 242, .86);
+  --line: #d9d9d9;
+  --line-hover: #767676;
+  --text: #0d0d0d;
+  --muted: #595959;
+  --label: #0d0d0d;
+  --placeholder: #6e6e6e;
+  --accent-default: #2443e0;
+  --accent-wash: rgba(36, 67, 224, .14);
+  --focus: #0d0d0d;
+  --link: #2443e0;
+  --btn-bg: #e2e2e2;
+  --primary-bg: #2443e0;
+  --primary-line: #2443e0;
+  --primary-hover: #1d37b8;
+  --cur-bg: #2443e0;
+  --field: #fff;
+  --field-line: #767676;          /* 4.5:1 on white */
+  --edge-rest: 0;
+  --ok: #157a44;
+  --err: #c0262b;
+  --err-text: #c0262b;
+  --offline: #a45f00;
+}
+:root:not([data-mode="dark"])[data-theme="draft"] .key > .icon:not(.icon-img), :root:not([data-mode="dark"])[data-theme="draft"] .key.own-dim > .icon:not(.icon-img) { color: var(--own-light, var(--own, var(--text))); }
+
 :root:not([data-mode="dark"])[data-theme="default"] .key > .icon:not(.icon-img),
 :root:not([data-mode="dark"])[data-theme="default"] .key.own-dim > .icon:not(.icon-img) { color: var(--own-light, var(--own, var(--text))); }
 

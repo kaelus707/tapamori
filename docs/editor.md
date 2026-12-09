@@ -89,11 +89,14 @@ You can also place files in `images\` by hand and set `image = "name.png"` in th
 
 ## Design
 
-Choose **Default**, **Matte** or **Neon** under **Design**, in the app's Settings or above the buttons in Buttons. The app previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
+Choose **Default**, **Matte**, **Neon**, **Transit**, **Draft** or **Block** under **Design**, in the app's Settings or above the buttons in Buttons. The app previews the change as soon as you choose it. After you save, the deck follows within about 5 seconds without a reload.
 
 - **Default** is the iPadOS look: opaque keys, each with its symbol in the button's own color.
 - **Matte** is a bank of matte hardware keys that light from their edge.
 - **Neon** is dark blue glass with a lit edge.
+- **Transit** looks like station signs: each key is a plate with its symbol on a square in the button's color, a key that is on lights up, and the pages are stops on a route line. Good for a deck read at a glance from a distance.
+- **Draft** looks like a technical drawing: keys drawn in thin lines on a dot grid, on is hatched, offline is crossed out. Calm, and readable in grayscale.
+- **Block** is flat blocks of color: each key filled with its own color (cobalt without one), large light type and no lines. Good for many colored keys.
 
 Each design has a dark and a light look. Choose it under **Mode**:
 

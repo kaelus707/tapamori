@@ -1,0 +1,108 @@
+/* Block: colour is the surface. Every key is a flat, square block of its own colour with large, light type;
+   no lines, no radius, no shadow. "On" inverts the block. Committed: one cobalt carries most of the deck. */
+.d-block { --font: 'Onest', system-ui, sans-serif; --stroke: 1.5; }
+.d-block.m-dark { --ground: #000; --text: #fff; --muted: #9b9b9b; --raised: #1c1c1c; --raised-2: #2a2a2a; --tile: #2f4ef5; --tile-ink: #fff;
+  --inv: #fff; --neutral: #1c1c1c; --neutral-ink: #fff; --danger: #ff6b6b; --field-line: #8a8a8a; }
+.d-block.m-light { --ground: #f2f2f2; --text: #0d0d0d; --muted: #595959; --raised: #fff; --raised-2: #e2e2e2; --tile: #2443e0; --tile-ink: #fff;
+  --inv: #fff; --neutral: #0d0d0d; --neutral-ink: #fff; --danger: #c0262b; --field-line: #767676; }
+.d-block .c-red { --own: #d4363b; --own-ink: #fff; }
+.d-block .c-amber { --own: #f5a524; --own-ink: #111; }
+.d-block .c-green { --own: #157a44; --own-ink: #fff; }
+
+/* The block */
+.d-block .dv { --gap: 6px; gap: 14px; padding-top: 18px; }
+.d-block .key { background: var(--own, var(--tile)); color: var(--own-ink, var(--tile-ink)); padding: calc(var(--pad) + 2px); }
+.d-block .picto { display: block; }
+.d-block .lab { font-weight: 500; font-size: var(--lab); letter-spacing: -.005em; }
+.d-block .tile { background: var(--neutral); color: var(--neutral-ink); }
+.d-block .tile-v { font-size: calc(var(--lab) * 3.6); font-weight: 300; line-height: .9; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+
+/* On: the block inverts; the colour moves into the ink. */
+.d-block .key.is-on:not(.player) { background: var(--inv); color: var(--own, var(--tile)); box-shadow: inset 0 0 0 5px var(--own, var(--tile)); }
+.d-block .key.is-on:not(.player) .lab { font-weight: 600; }
+/* Pressed: the block tips away from the finger. */
+.d-block .key.is-down { transform: perspective(700px) rotateX(9deg) rotateY(-7deg) scale(.97); filter: brightness(.82); }
+/* Running: the step counter takes the corner. */
+.d-block .key.is-running .xy { display: block; position: absolute; top: 14px; right: 18px; font-size: 0; }
+.d-block .key.is-running .xy::after { content: '2/5'; font-size: 30px; font-weight: 300; font-variant-numeric: tabular-nums; }
+.d-block .key.is-running .kind, .d-block .key.is-offline .kind { display: block; font-size: 0; }
+.d-block .key.is-running .kind::after { content: 'Step 2 of 5'; font-size: 13px; opacity: .85; }
+/* Offline: the colour drains out. */
+.d-block .key.is-offline { background: var(--raised-2); color: var(--muted); }
+.d-block .key.is-offline .lab { color: var(--text); }
+.d-block .key.is-offline .kind::after { content: 'PC offline'; font-size: 13px; }
+
+/* Pages: a panorama header, the shown page in full weight */
+.d-block .pages { display: flex; align-items: baseline; gap: 30px; height: 62px; flex: none; overflow: hidden; white-space: nowrap; }
+.d-block .stop { display: none; }
+.d-block .pg { font-size: 46px; line-height: 62px; font-weight: 300; letter-spacing: -.03em; color: var(--muted); }
+.d-block .pg.cur { color: var(--text); font-weight: 600; }
+
+/* Player: the cover fills the top, the controls sit on a cobalt band */
+.d-block .player { flex-direction: column; gap: 0; padding: 0; background: var(--tile); color: var(--tile-ink); }
+.d-block .art { align-self: stretch; width: auto; flex: 1; aspect-ratio: auto; }
+.d-block .pl-body { flex: none; gap: 14px; padding: 18px 22px 16px; }
+.d-block .title { font-weight: 400; font-size: calc(var(--title) + 2px); letter-spacing: -.02em; }
+.d-block .artist { font-weight: 500; }
+.d-block .album { display: none; }
+.d-block .meta { flex-direction: row; align-items: baseline; gap: 14px; }
+.d-block .t { font-size: calc(var(--sub) + 1px); }
+.d-block .track { height: 4px; background: rgba(255, 255, 255, .32); }
+.d-block .fill { background: #fff; }
+.d-block .knob { width: 10px; height: 22px; background: #fff; }
+.d-block .ctrls { justify-content: flex-start; gap: 10px; } /* 8px+ between touch targets */
+.d-block .pb.play { background: #fff; color: var(--tile); }
+.d-block .pb.opt { margin-left: auto; }
+.d-block .pb.opt + .pb { margin-left: 0; }
+.d-block .ctrls .pb:first-child { margin-left: 0; margin-right: auto; }
+.d-block .pb.opt.is-on { background: rgba(255, 255, 255, .22); }
+.d-block .slider .lab { font-size: var(--lab); }
+.d-block .sl-head { align-items: flex-start; }
+.d-block .pct { font-size: calc(var(--lab) * 3.4); font-weight: 300; line-height: .85; letter-spacing: -.03em; }
+.d-block .pct small { font-size: .35em; margin-left: 4px; letter-spacing: 0; }
+
+/* Editor */
+.d-block .ev { --lab: 15px; --gap: 8px; }
+.d-block .side { background: var(--ground); padding-top: 24px; }
+.d-block .brand { font-weight: 600; font-size: 18px; }
+.d-block .mark { width: 22px; height: 22px; background: var(--tile); }
+.d-block .nv { font-size: 17px; font-weight: 400; height: 46px; }
+.d-block .nv.cur { background: var(--tile); color: #fff; font-weight: 500; }
+.d-block .ver { color: var(--muted); }
+.d-block .top { height: 84px; }
+.d-block .top h1 { font-size: 40px; font-weight: 300; letter-spacing: -.03em; }
+.d-block .dirty { color: var(--muted); }
+.d-block .dirty .dot { width: 10px; height: 10px; background: #f5a524; }
+.d-block .btn { background: var(--raised-2); font-weight: 500; height: 38px; }
+.d-block .btn.primary { background: var(--tile); color: #fff; }
+.d-block .btn.danger { color: var(--danger); }
+.d-block .btn.ghost { background: none; padding: 0; align-self: flex-start; color: var(--muted); }
+.d-block .sc kbd { background: var(--raised-2); color: var(--text); }
+.d-block .col h2 { font-size: 24px; font-weight: 300; letter-spacing: -.02em; }
+.d-block .col h2 .where { letter-spacing: 0; }
+.d-block .where, .d-block .hint, .d-block .none, .d-block .plist .n { color: var(--muted); }
+.d-block .plist li { font-size: 16px; height: 44px; }
+.d-block .plist li.cur { background: var(--tile); color: #fff; font-weight: 500; }
+.d-block .plist li.cur .n { color: rgba(255, 255, 255, .8); }
+.d-block .fl { color: var(--muted); font-weight: 500; }
+/* Fields are the one place Block draws a line: a 2px frame, so the field stays findable (3:1) */
+.d-block .inp, .d-block .sel { background: var(--raised); height: 40px; box-shadow: inset 0 0 0 2px var(--field-line); }
+.d-block .inp.is-focus { box-shadow: inset 0 0 0 2px var(--text); outline: 3px solid var(--tile); outline-offset: 2px; }
+.d-block .block { gap: 12px; }
+.d-block .block h3 { font-size: 20px; font-weight: 300; letter-spacing: -.01em; margin-top: 4px; }
+.d-block .btn.pick { background: var(--raised); }
+.d-block .btn.pick .act { color: var(--muted); }
+.d-block .box { box-shadow: inset 0 0 0 2px var(--field-line); }
+.d-block .ev .picto .i { --ico: 24px; }
+.d-block .ev .tile-v { font-size: 38px; }
+.d-block .ev .pl-body { padding: 10px 12px; gap: 8px; }
+.d-block .ev .title { font-size: 16px; }
+.d-block .ev .artist { font-size: 13px; }
+.d-block .ev .pb { width: 32px; height: 32px; }
+.d-block .ev .pb.play { width: 36px; height: 36px; }
+.d-block .ev .pct { font-size: 40px; }
+.d-block .ev .knob { width: 8px; height: 16px; }
+.d-block .cell { background: var(--raised-2); color: var(--muted); font-size: 28px; font-weight: 300; }
+/* Selection: a frame in the text colour, clear of the block, with the resize corner cut into it */
+.d-block .key.is-sel { outline: 3px solid var(--text); outline-offset: 3px; z-index: 1; }
+.d-block .key.is-sel .grip { display: block; position: absolute; right: 0; bottom: 0; width: 0; height: 0; border-style: solid; border-width: 0 0 26px 26px; border-color: transparent transparent var(--text) transparent; }

@@ -310,6 +310,12 @@ pub enum Theme {
     Default,
     Matte,
     Neon,
+    /// Station signs: plates with a pictogram square, pages as stops on a route line.
+    Transit,
+    /// A technical drawing: parts in line on a dot grid, on hatched.
+    Draft,
+    /// Flat blocks of colour, no lines, large light type.
+    Block,
 }
 
 impl Theme {
@@ -318,6 +324,9 @@ impl Theme {
             Self::Default => "default",
             Self::Matte => "matte",
             Self::Neon => "neon",
+            Self::Transit => "transit",
+            Self::Draft => "draft",
+            Self::Block => "block",
         }
     }
 }
@@ -963,10 +972,13 @@ pub(crate) fn parse_models(src: &str) -> Result<(Deck, EditConfig), String> {
             "default" | "ipad" | "control" => Theme::Default,
             "matte" => Theme::Matte,
             "neon" => Theme::Neon,
+            "transit" => Theme::Transit,
+            "draft" => Theme::Draft,
+            "block" => Theme::Block,
             _ => {
                 return Err(err(
                     theme.span(),
-                    "`theme` must be one of default, matte, neon".into(),
+                    "`theme` must be one of default, matte, neon, transit, draft, block".into(),
                 ));
             }
         };
@@ -1882,8 +1894,8 @@ https = true
     }
 
     #[test] fn theme_defaults_to_default() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().theme, Theme::Default); }
-    #[test] fn theme_parses_all_and_maps_the_old_apple_designs() { for (t, want) in [("default","default"),("matte","matte"),("neon","neon"),("ipad","default"),("control","default")] { assert_eq!(parse(&format!("theme = '{t}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().theme.as_str(), want); } }
-    #[test] fn theme_unknown_has_line() { let e = parse("columns = 4\ntheme = 'pink'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `theme` must be one of default, matte, neon"); }
+    #[test] fn theme_parses_all_and_maps_the_old_apple_designs() { for (t, want) in [("default","default"),("matte","matte"),("neon","neon"),("transit","transit"),("draft","draft"),("block","block"),("ipad","default"),("control","default")] { assert_eq!(parse(&format!("theme = '{t}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().theme.as_str(), want); } }
+    #[test] fn theme_unknown_has_line() { let e = parse("columns = 4\ntheme = 'pink'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `theme` must be one of default, matte, neon, transit, draft, block"); }
     #[test] fn mode_defaults_to_system() { assert_eq!(parse("[[button]]\nlabel='x'\naction='lock'\n").unwrap().mode, Mode::System); }
     #[test] fn mode_parses_all_three() { for m in ["system","dark","light"] { assert_eq!(parse(&format!("mode = '{m}'\n[[button]]\nlabel='x'\naction='lock'\n")).unwrap().mode.as_str(), m); } }
     #[test] fn mode_unknown_has_line() { let e = parse("columns = 4\nmode = 'dim'\n[[button]]\nlabel='x'\naction='lock'\n").unwrap_err(); assert_eq!(e, "line 2: `mode` must be one of system, dark, light"); }

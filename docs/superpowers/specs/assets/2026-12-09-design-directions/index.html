@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tapamori: drei Designs nebeneinander</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@300;400;500;600;700&family=Onest:wght@300;400;500;600;700&family=Overpass:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="transit.css">
+<link rel="stylesheet" href="draft.css">
+<link rel="stylesheet" href="block.css">
+<link rel="stylesheet" href="sheet.css">
+</head>
+<body class="sheet compare">
+<header><h1>Drei neue Designs</h1><p class="about">Transit, Draft und Block mit denselben Inhalten: Seite „Stream“ mit Hotkey (Screenshot), Seitenwechsel (Games), Lautstärkeregler und Medienplayer. Ein Klick auf den Namen öffnet die große Ansicht. Geprüft mit ui-ux-pro-max: Kontrast von Text und Feldrändern, Abstand der Touch-Ziele, sichtbarer Tastaturfokus (Feld „Keys“), umbrechende Beschriftungen.</p><nav class="switch" aria-label="Entwürfe"><a href="transit.html">Transit</a><a href="draft.html">Draft</a><a href="block.html">Block</a><a href="index.html" aria-current="page">Nebeneinander</a><button class="gray" id="gray" type="button" aria-pressed="false">Graustufen</button></nav></header>
+<main class="views">
+  <div class="colhead"><h2><a href="transit.html">Transit</a></h2><p>Transit liest das Deck wie ein Leitsystem im Bahnhof: Jede Taste ist ein Schild mit Piktogramm in ihrer Linienfarbe, die Seiten sind Haltestellen auf einer Linie, und <b>an</b> dreht das ganze Schild um. Klein gerundete Tafeln, Kreise und eine kräftige Beschilderungsschrift machen es aus. Es passt am besten zu vielen farbcodierten Tasten, die man aus dem Augenwinkel nach Farbe und Form findet, etwa Szenen und Ton beim Streamen.</p></div>
+  <div class="colhead"><h2><a href="draft.html">Draft</a></h2><p>Draft zeichnet das Deck als technische Zeichnung auf Punktraster: Tasten sind Konturen mit Rasterkoordinate, und Zustände folgen Zeichnungsnormen (<b>schraffiert</b> an, <b>voll</b> gedrückt, <b>gestrichelt</b> läuft, <b>durchgekreuzt</b> offline). Die Seiten stehen im Schriftfeld, die gewählte Taste zeigt im Editor ihre Maße, das Formular ist eine Stückliste. Es passt zu ruhigen Arbeitsplätzen und zu allen, die viele Tastenkürzel pflegen und ihre Belegung genau planen.</p></div>
+  <div class="colhead"><h2><a href="block.html">Block</a></h2><p>Block macht Farbe zur Fläche: kantige Vollton-Kacheln ohne Linien, Radius oder Schatten, große leichte Schrift und die Seiten als Panorama-Überschrift. <b>An</b> kehrt die Kachel um (weiß mit Farbrand), beim Drücken kippt sie vom Finger weg. Es ist das stärkste Design auf Abstand und im dunklen Raum, für Gaming und Medien, wo wenige große Ziele ohne Hinsehen sitzen müssen.</p></div>
+  <p class="rowlabel">iPad-Deck, Dunkel</p>
+  <figure><figcaption>Transit</figcaption><div class="frame ipad"><div data-view="deck" data-design="transit" data-mode="dark"></div></div></figure>
+  <figure><figcaption>Draft</figcaption><div class="frame ipad"><div data-view="deck" data-design="draft" data-mode="dark"></div></div></figure>
+  <figure><figcaption>Block</figcaption><div class="frame ipad"><div data-view="deck" data-design="block" data-mode="dark"></div></div></figure>
+  <p class="rowlabel">iPad-Deck, Hell</p>
+  <figure><figcaption>Transit</figcaption><div class="frame ipad"><div data-view="deck" data-design="transit" data-mode="light"></div></div></figure>
+  <figure><figcaption>Draft</figcaption><div class="frame ipad"><div data-view="deck" data-design="draft" data-mode="light"></div></div></figure>
+  <figure><figcaption>Block</figcaption><div class="frame ipad"><div data-view="deck" data-design="block" data-mode="light"></div></div></figure>
+  <p class="rowlabel">PC-Editor, Buttons, Dunkel</p>
+  <figure><figcaption>Transit</figcaption><div class="frame"><div data-view="editor" data-design="transit" data-mode="dark"></div></div></figure>
+  <figure><figcaption>Draft</figcaption><div class="frame"><div data-view="editor" data-design="draft" data-mode="dark"></div></div></figure>
+  <figure><figcaption>Block</figcaption><div class="frame"><div data-view="editor" data-design="block" data-mode="dark"></div></div></figure>
+  <p class="rowlabel">PC-Editor, Buttons, Hell</p>
+  <figure><figcaption>Transit</figcaption><div class="frame"><div data-view="editor" data-design="transit" data-mode="light"></div></div></figure>
+  <figure><figcaption>Draft</figcaption><div class="frame"><div data-view="editor" data-design="draft" data-mode="light"></div></div></figure>
+  <figure><figcaption>Block</figcaption><div class="frame"><div data-view="editor" data-design="block" data-mode="light"></div></div></figure>
+  <p class="rowlabel">Zustände (Ruhe, gedrückt, an, läuft, offline), Dunkel</p>
+  <figure><figcaption>Transit</figcaption><div class="frame"><div data-view="states" data-design="transit" data-mode="dark"></div></div></figure>
+  <figure><figcaption>Draft</figcaption><div class="frame"><div data-view="states" data-design="draft" data-mode="dark"></div></div></figure>
+  <figure><figcaption>Block</figcaption><div class="frame"><div data-view="states" data-design="block" data-mode="dark"></div></div></figure>
+  <p class="rowlabel">Zustände, Hell</p>
+  <figure><figcaption>Transit</figcaption><div class="frame"><div data-view="states" data-design="transit" data-mode="light"></div></div></figure>
+  <figure><figcaption>Draft</figcaption><div class="frame"><div data-view="states" data-design="draft" data-mode="light"></div></div></figure>
+  <figure><figcaption>Block</figcaption><div class="frame"><div data-view="states" data-design="block" data-mode="light"></div></div></figure>
+</main>
+<script src="icons.js"></script>
+<script src="mockup.js"></script>
+<script src="fit.js"></script>
+</body>
+</html>

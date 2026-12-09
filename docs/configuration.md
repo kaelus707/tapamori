@@ -25,7 +25,7 @@ Top-level fields go before any `[[page]]` or `[[button]]` tables.
 |---|---|---|
 | `port` | TCP port the server listens on | `7878` |
 | `columns` | Default buttons per row for all pages, 1 to 12 | `5` |
-| `theme` | `default`, `matte` or `neon`. See [Design](editor.md#design). | `"default"` |
+| `theme` | `default`, `matte`, `neon`, `transit`, `draft` or `block`. See [Design](editor.md#design). | `"default"` |
 | `mode` | `system`, `dark` or `light`. See [Design](editor.md#design). | `"system"` |
 | `icon` | `leaf`, `flower`, `gate`, `tap` or `seal`. See [Design](editor.md#design). | `"gate"` |
 | `https` | `true` turns on the secure connection. See [HTTPS](https.md). A hand edit applies at the next start. | `false` |
