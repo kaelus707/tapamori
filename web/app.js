@@ -1231,8 +1231,8 @@ function makeMixer(b) {
   el.mx.win = mxRow(el, 'windows', false);
   el.mx.win.el.classList.add('mx-win');
   inner.appendChild(el.mx.win.el);
-  el.mx.none = span(inner, 'mx-none', 'No app is playing sound');
   el.mx.list = span(inner, 'mx-list');
+  el.mx.none = span(el.mx.list, 'mx-none', 'No app is playing sound'); // last in the list: rows go in before it, none take its place
   return el;
 }
 
