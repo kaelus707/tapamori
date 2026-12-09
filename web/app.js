@@ -211,7 +211,7 @@ function liveConnect() {
   ws.onclose = function (e) {
     if (live !== ws) return;
     live = null;
-    stopHold();
+    if (gesture && gesture.b.hold) stopHold();
     livePending = null; // a deck refresh during the outage must not apply a stale switch
     setLive(null);
     if (e.code === 4001) unpair(); else if (e.code !== 4002) liveRetry(); // 4002: over the socket cap, the next render() reconnects
@@ -230,7 +230,7 @@ function liveClose() {
   var ws = live;
   livePending = null;
   live = null; // before close(): its close event must not act
-  stopHold();
+  if (gesture && gesture.b.hold) stopHold();
   if (ws) ws.close();
   setLive(null);
 }
@@ -954,7 +954,12 @@ function makeKey(b) {
   btn.addEventListener('lostpointercapture', function (e) { if (tracks(e)) endGesture(); });
   // Keyboard / switch control activation arrives as a click with no pointer press before it.
   btn.addEventListener('click', function (e) {
-    if (e.detail === 0 && Date.now() - lastDown > 500) activate(btn, b);
+    if (e.detail !== 0 || Date.now() - lastDown <= 500) return;
+    if (b.hold) { // a short press: down then up, in order (a plain tap on a hold key is refused)
+      var g = { b: b, rev: rev, live: true, chain: Promise.resolve() };
+      holdSend(g, 'down');
+      holdSend(g, 'up');
+    } else activate(btn, b);
   });
   return btn;
 }
@@ -1413,7 +1418,7 @@ function holdSend(g, cmd) {
     if (cmd === 'down' && !g.live) return;
     var r = await api('POST', '/api/press', { id: g.b.id, cmd: cmd }, g.rev, MEDIA_MS);
     if (cmd !== 'down' || stale(r) || r.status === 200) return;
-    if (!r.net) toast(r.status === 409 ? 'Deck changed – tap again' : r.data.error || 'Request failed (HTTP ' + r.status + ')');
+    if (!r.net) toast(r.status === 409 ? 'Deck changed – press again' : r.data.error || 'Request failed (HTTP ' + r.status + ')');
     if (r.status === 409) loadDeck();
     if (gesture === g) stopHold(); // not into errors: release and stop resending
   });
