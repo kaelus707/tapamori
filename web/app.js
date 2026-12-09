@@ -550,15 +550,16 @@ async function getDeck() {
   var r = await api('GET', '/api/deck');
   r.superseded = n < deckSeen; // a newer reply is already accepted; older ones must not redraw over it
   if (!r.superseded && r.status === 200 && validDeck(r.data)) deckSeen = n;
-  if (r.status === 200 && validDeck(r.data) && r.data.version !== PC_BUILD) reloadFor(r.data.version);
+  if (r.status === 200 && typeof r.data.rev === 'string') checkBuild(r.data.version); // before validDeck: a newer deck may not pass it
   return r;
 }
 
 // The PC runs another version than this code (updated or rolled back while the page stayed open; a home screen app can
 // for days): load its code, or keys this code does not know draw as plain keys. Only when the token survives the
-// reload (storage not blocked), and once per version, so a cached page cannot loop.
-function reloadFor(v) {
+// reload (storage not blocked), and once per version until they match again, so a cached page cannot loop.
+function checkBuild(v) {
   try {
+    if (v === PC_BUILD) { sessionStorage.removeItem(RELOAD_KEY); return; }
     if (!token || localStorage.getItem(TOKEN_KEY) !== token || sessionStorage.getItem(RELOAD_KEY) === String(v)) return;
     sessionStorage.setItem(RELOAD_KEY, String(v));
   } catch (e) { return; }
