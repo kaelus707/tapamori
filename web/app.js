@@ -84,6 +84,7 @@ var inflight = 0;     // presses queued or on the wire; while > 0 repeat ticks a
 var pressQueue = Promise.resolve(); // taps run one after another, in tap order
 var pressGen = 0;     // bumped when queued taps must not run any more (offline, timeout)
 var deckReq = 0, deckSeen = 0; // deck request ids: last started, newest valid reply accepted
+var pcVersion = null; // the Tapamori version of the first deck this page loaded
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
 var buttonCount = 0, columns = 5, placed = []; // placed: the page's cells from the PC, in button order
@@ -548,6 +549,12 @@ async function getDeck() {
   var r = await api('GET', '/api/deck');
   r.superseded = n < deckSeen; // a newer reply is already accepted; older ones must not redraw over it
   if (!r.superseded && r.status === 200 && validDeck(r.data)) deckSeen = n;
+  // The PC was updated while this page stayed open (a home screen app can for days): load the new code, or keys it
+  // does not know yet draw as plain keys. The token is in storage, so the deck comes straight back.
+  if (r.status === 200 && r.data && typeof r.data.version === 'string') {
+    if (pcVersion && r.data.version !== pcVersion) location.reload();
+    pcVersion = r.data.version;
+  }
   return r;
 }
 

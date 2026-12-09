@@ -467,6 +467,7 @@ async fn get_deck(State(st): State<Shared>, headers: HeaderMap) -> Response {
         "pages": pages,
         "error": error,
         "rev": revision_with(&deck, &refs),
+        "version": env!("CARGO_PKG_VERSION"),
     }))
     .into_response()
 }
@@ -3749,6 +3750,7 @@ mod tests {
         let (s, v, _) = call(&f, "GET", "/api/deck", Some(&t), None).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(v["theme"], "default"); // ipad (before 0.21) is default now
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION")); // a page from another version reloads
         let b = &v["pages"][0]["buttons"];
         let cats: Vec<_> = (0..6).map(|i| b[i]["cat"].as_str().unwrap().to_owned()).collect();
         assert_eq!(cats, ["media", "app", "key", "system", "tile", "plugin"]);

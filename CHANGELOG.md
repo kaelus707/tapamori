@@ -10,6 +10,15 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
+## [0.25.1] - 2026-12-09
+
+Release candidate: v0.25.1-rc.1.
+
+### Fixed
+
+- The Cover player's album art filled the whole card instead of its square.
+- A deck left open while the PC updated Tapamori (for example the app on the iPad home screen) kept the old code, so new keys such as the volume mixer showed only their icon and name. The deck now reloads itself when the PC runs another version.
+
 ## [0.25.0] - 2026-12-08
 
 Release candidate: v0.25.0-rc.1.
