@@ -10,6 +10,14 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
 
+## [0.26.0-rc.1] - 2026-12-09
+
+Release candidate: v0.26.0-rc.1.
+
+### Fixed
+
+- OBS: while a stream reconnects, its key stays lit and the timer keeps counting, so a live stream is not ended by mistake.
+
 ## [0.25.3] - 2026-12-09
 
 Final release: v0.25.3, the state of release candidate v0.25.3-rc.1 after the user's test on a real PC and iPad (mixer, closing apps, all three designs at several sizes).
