@@ -1062,6 +1062,11 @@ pub(crate) fn with_com<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, St
     result
 }
 
+/// No deck is connected: the poller reads nothing and keeps the last published state.
+fn idle(wants: &Wants) -> bool {
+    wants.decks.load(Ordering::Relaxed) == 0
+}
+
 pub fn spawn_poller(
     tx: watch::Sender<LiveState>,
     wants: Arc<Wants>,
@@ -1079,6 +1084,10 @@ pub fn spawn_poller(
         let mut extras = Extras::default();
         let mut tick = 0u64;
         while !tx.is_closed() {
+            if idle(&wants) {
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
             let mut next = if apartment.is_ok() {
                 read_live_state_in_apartment(&mut playback_manager)
             } else {
@@ -1224,6 +1233,14 @@ mod tests {
         let a = Media { target: app_target("Spotify.exe"), ..Default::default() };
         let b = Media { target: app_target("chrome.exe"), ..Default::default() };
         assert!(a != b, "a new app is pushed to the deck even with the same track");
+    }
+
+    #[test]
+    fn poller_idle_round_reads_nothing() {
+        let wants = Wants::default();
+        assert!(idle(&wants));
+        wants.decks.fetch_add(1, Ordering::Relaxed);
+        assert!(!idle(&wants));
     }
 
     #[test]

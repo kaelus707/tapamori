@@ -14,6 +14,10 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 Release candidate: v0.26.0-rc.1.
 
+### Changed
+
+- The background poller reads nothing and sleeps while no deck is connected, so the app is idle when the iPad is away.
+
 ### Fixed
 
 - A deck saved in the editor reaches the iPad at once: the live message carries the deck revision and the deck reloads when it differs.
