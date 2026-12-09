@@ -16,6 +16,7 @@ Release candidate: v0.26.0-rc.1.
 
 ### Fixed
 
+- Hotkeys now carry scancodes and stay down for 30 ms, so games and remote-desktop windows that ignored them pick them up.
 - OBS: while a stream reconnects, its key stays lit and the timer keeps counting, so a live stream is not ended by mistake.
 
 ## [0.25.3] - 2026-12-09

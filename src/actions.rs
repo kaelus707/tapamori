@@ -12,8 +12,8 @@ use {
             },
             UI::{
                 Input::KeyboardAndMouse::{
-                    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-                    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY,
+                    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+                    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
                     VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_VOLUME_DOWN,
                     VK_VOLUME_MUTE, VK_VOLUME_UP,
                 },
@@ -30,6 +30,12 @@ pub fn key_events(vks: &[u16]) -> Vec<(u16, bool)> {
         .map(|vk| (vk, true))
         .chain(vks.iter().rev().copied().map(|vk| (vk, false)))
         .collect()
+}
+
+pub fn split_key_events(vks: &[u16]) -> (Vec<(u16, bool)>, Vec<(u16, bool)>) {
+    let downs = vks.iter().map(|&vk| (vk, true)).collect();
+    let ups = vks.iter().rev().map(|&vk| (vk, false)).collect();
+    (downs, ups)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,11 +63,7 @@ pub fn run(action: &Action) -> Result<(), String> {
         Action::Launch { target, args } => shell_open(target, args.as_deref())
             .map_err(|reason| format!("Could not launch the target ({reason})")),
         Action::Hotkey { keys } | Action::DiscordMute { keys } | Action::DiscordDeafen { keys } => {
-            let inputs: Vec<_> = key_events(keys)
-                .into_iter()
-                .map(|(vk, down)| keyboard_input(VIRTUAL_KEY(vk), down, is_extended(vk)))
-                .collect();
-            send_inputs(&inputs)
+            send_keys(keys)
         }
         Action::VolumeUp => tap_media_key(VK_VOLUME_UP),
         Action::VolumeDown => tap_media_key(VK_VOLUME_DOWN),
@@ -179,6 +181,33 @@ fn tap_media_key(vk: VIRTUAL_KEY) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn key_inputs(events: Vec<(u16, bool)>) -> Vec<INPUT> {
+    events
+        .into_iter()
+        .map(|(vk, down)| keyboard_input(VIRTUAL_KEY(vk), down, is_extended(vk)))
+        .collect()
+}
+
+#[cfg(windows)]
+pub(crate) fn press_keys(vks: &[u16]) -> Result<(), String> {
+    send_inputs(&key_inputs(split_key_events(vks).0))
+}
+
+#[cfg(windows)]
+pub(crate) fn release_keys(vks: &[u16]) -> Result<(), String> {
+    send_inputs(&key_inputs(split_key_events(vks).1))
+}
+
+/// Press, hold 30 ms so games and remote apps see the keys, then release (always attempted).
+#[cfg(windows)]
+pub(crate) fn send_keys(vks: &[u16]) -> Result<(), String> {
+    let pressed = press_keys(vks);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let released = release_keys(vks);
+    pressed.and(released)
+}
+
+#[cfg(windows)]
 fn keyboard_input(vk: VIRTUAL_KEY, down: bool, extended: bool) -> INPUT {
     let mut flags = KEYBD_EVENT_FLAGS::default();
     if !down {
@@ -192,6 +221,7 @@ fn keyboard_input(vk: VIRTUAL_KEY, down: bool, extended: bool) -> INPUT {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
+                wScan: unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16,
                 dwFlags: flags,
                 ..Default::default()
             },
@@ -217,7 +247,7 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        key_events, text_events,
+        key_events, split_key_events, text_events,
         TextKey::{Unit, Vk},
     };
 
@@ -233,6 +263,17 @@ mod tests {
                 (0x10, false),
                 (0x11, false),
             ]
+        );
+    }
+
+    #[test]
+    fn key_split_downs_then_ups_reversed() {
+        assert_eq!(
+            split_key_events(&[0x11, 0x10, 0x41]),
+            (
+                vec![(0x11, true), (0x10, true), (0x41, true)],
+                vec![(0x41, false), (0x10, false), (0x11, false)]
+            )
         );
     }
 
