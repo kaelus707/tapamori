@@ -22,6 +22,8 @@ use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeServerProces
 
 pub const PIPE_PREFIX: &str = r"\\.\pipe\discord-ipc-";
 const RETRY: Duration = Duration::from_secs(5);
+/// While connected, a token the disk refused is saved again this often until it works.
+const SAVE_RETRY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 60_000 });
 const AUTHORIZE_WAIT: Duration = Duration::from_secs(120);
 const REPLY_WAIT: Duration = Duration::from_secs(3);
 const MAX_FRAME: usize = 64 * 1024;
@@ -494,7 +496,8 @@ struct Ctx {
     api: Arc<dyn TokenApi>,
     verify: Verify,
     state: watch::Sender<DiscordState>,
-    /// A rotated token the disk refused; retried on each attempt, as the old one is now void.
+    /// A rotated token the disk refused; retried on each attempt and every `SAVE_RETRY` while connected, as the old
+    /// one is now void.
     pending_save: Mutex<Option<Tokens>>,
 }
 
@@ -669,7 +672,7 @@ impl Worker {
                     if let Some(reply) = pending.take() {
                         let _ = reply.send(Ok(()));
                     }
-                    let end = serve(&mut self.settings, &mut self.commands, &mut conn, &self.ctx.state).await;
+                    let end = serve(&mut self.settings, &mut self.commands, &mut conn, &self.ctx, &settings.client_id).await;
                     drop(conn);
                     self.ctx.publish(DiscordStatus::NotRunning, None);
                     match end {
@@ -757,12 +760,17 @@ async fn serve(
     settings: &mut watch::Receiver<Option<DiscordSettings>>,
     commands: &mut mpsc::Receiver<Command>,
     conn: &mut Conn,
-    state: &watch::Sender<DiscordState>,
+    ctx: &Ctx,
+    client_id: &str,
 ) -> End {
+    let state = &ctx.state;
+    let mut save_retry = time::interval_at(time::Instant::now() + SAVE_RETRY, SAVE_RETRY);
+    save_retry.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
             changed = settings.changed() => return if changed.is_ok() { End::Settings } else { End::Shutdown },
+            _ = save_retry.tick() => ctx.retry_save(client_id),
             command = commands.recv() => match command {
                 None => return End::Shutdown,
                 Some(Command::Connect(reply)) => {
@@ -1090,6 +1098,36 @@ mod tests {
         authenticated(&mut server, "fresh", json!({"mute": true, "deaf": false})).await;
         wait_status(&handle, DiscordStatus::Connected).await;
         assert_eq!(load_tokens(&f.path, ID).unwrap().access_token, "fresh");
+    }
+
+    #[tokio::test]
+    async fn unsaved_token_is_written_while_connected_once_the_path_works() {
+        let f = fixture(false);
+        std::fs::create_dir_all(&f.path).unwrap();
+        let mut server = f.server();
+        let handle = f.handle();
+        wait_status(&handle, DiscordStatus::NeedsConnect).await;
+        let connect = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.connect().await }
+        });
+        ready(&mut server).await;
+        let authorize = expect_cmd(&mut server, "AUTHORIZE").await;
+        answer(&mut server, &authorize, json!({"code": "c"})).await;
+        authenticated(&mut server, "fresh", json!({"mute": true, "deaf": false})).await;
+        assert_eq!(connect.await.unwrap(), Ok(()));
+        std::fs::remove_dir(&f.path).unwrap();
+        // No reconnect: the connected worker retries the save on its own.
+        timeout(WAIT, async {
+            while load_tokens(&f.path, ID).is_none() {
+                time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the token was not saved while connected");
+        assert_eq!(load_tokens(&f.path, ID).unwrap().access_token, "fresh");
+        assert_eq!(handle.status(), DiscordStatus::Connected);
+        drop(server);
     }
 
     #[tokio::test]
