@@ -181,7 +181,7 @@ From top to bottom:
 
 Each row has the app's icon, its name and a slider. The icon is the mute button. The buttons at the ends of the slider step the volume by 5 % per tap and repeat while held. Volume and mute are independent: a muted row is dimmed, and you can still move its slider.
 
-The apps are read about once per second, and only while a deck shows a mixer. A mixer takes the full width and 3 rows by default; any size is allowed (see [Layout](configuration.md#layout)). When the card is too small, the whole mixer scales down to fit it. When there are more rows than fit, the list scrolls and the Windows row stays on top. With no app playing sound, the card shows "No app is playing sound".
+The apps are read about once per second, and only while a deck shows a mixer. A mixer takes the full width and 3 rows by default; any size is allowed (see [Layout](configuration.md#layout)). When the card is too small, the whole mixer scales down to fit it. When there are more rows than fit, the list scrolls and the Windows row stays on top. Only when Windows lists no sound source at all, not even System sounds, the card shows "No app is playing sound".
 
 ```toml
 [[page]]
