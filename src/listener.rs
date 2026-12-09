@@ -32,19 +32,20 @@ use crate::tls::CertCache;
 /// The first byte and the TLS handshake must each come within this, or the connection is dropped.
 const SNIFF_TIMEOUT: Duration = Duration::from_secs(10);
 const TLS_HANDSHAKE: u8 = 0x16;
-/// LAN connections: at most `total` are handled at once (more wait for a slot), and at most `per_ip` may be open
-/// from one address (more are closed at once). `exempt` addresses (this PC) skip both, so a LAN flood never locks
-/// out the editor.
+/// LAN connections: at most `total` are handled at once (more wait up to `queue` for a slot, then are closed), and
+/// at most `per_ip` may be open from one address (more are closed at once). `exempt` addresses (this PC) skip both,
+/// so a LAN flood never locks out the editor.
 #[derive(Clone, Copy)]
 struct Limits {
     total: usize,
     per_ip: usize,
+    queue: Duration,
     exempt: fn(IpAddr) -> bool,
 }
 
-const LIMITS: Limits = Limits { total: 256, per_ip: 16, exempt: |ip| ip.is_loopback() };
 /// A request's headers must arrive within this (it also closes a keep-alive connection idle this long).
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const LIMITS: Limits = Limits { total: 256, per_ip: 16, queue: HEADER_TIMEOUT, exempt: |ip| ip.is_loopback() };
 
 /// The router's connect info: who is connected, and whether over TLS.
 #[derive(Clone, Copy, Debug)]
@@ -142,9 +143,13 @@ async fn accept_loop(listener: TcpListener, tx: mpsc::Sender<(TapIo, Peer)>, htt
         tokio::spawn(async move {
             let mut slot = Slot { _permit: None, ip };
             if !exempt {
+                // A queued connection that never gets a slot (or whose client left) must not keep its per-IP place.
                 slot._permit = tokio::select! {
                     _ = tx.closed() => return,
-                    permit = slots.acquire_owned() => Some(permit.expect("the semaphore is never closed")),
+                    permit = tokio::time::timeout(limits.queue, slots.acquire_owned()) => match permit {
+                        Ok(permit) => Some(permit.expect("the semaphore is never closed")),
+                        Err(_) => return, // dropping `tcp` closes it
+                    },
                 };
             }
             if let Some((stream, peer)) = sniff(tcp, addr, &https, &certs).await {
@@ -379,7 +384,7 @@ mod tests {
 
     /// Only 127.0.0.1 counts as this PC here, so `lan` clients (127.0.0.2) stand in for LAN devices.
     fn limits(total: usize, per_ip: usize) -> Limits {
-        Limits { total, per_ip, exempt: |ip| ip == IpAddr::from([127, 0, 0, 1]) }
+        Limits { total, per_ip, queue: HEADER_TIMEOUT, exempt: |ip| ip == IpAddr::from([127, 0, 0, 1]) }
     }
 
     async fn lan(addr: SocketAddr) -> tokio::net::TcpStream {
@@ -467,6 +472,25 @@ Host: 127.0.0.1
             got.extend_from_slice(&buf[..n]);
         }
         drop(b);
+    }
+
+    #[tokio::test]
+    async fn a_connection_queued_too_long_is_closed_and_frees_its_place() {
+        let addr = start_capped(Limits { queue: Duration::from_millis(200), ..limits(1, 2) }, HEADER_TIMEOUT).await;
+        let mut a = lan(addr).await;
+        keep_alive_get(&mut a).await;
+        let mut queued = lan(addr).await;
+        let mut buf = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(3), queued.read(&mut buf)).await.expect("the queued connection was kept open");
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        // Its per-IP place is free again: the next one from the address is queued (closed after the wait), not
+        // refused at once.
+        let mut again = lan(addr).await;
+        let start = std::time::Instant::now();
+        let read = tokio::time::timeout(Duration::from_secs(3), again.read(&mut buf)).await.expect("the queued connection was kept open");
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        assert!(start.elapsed() >= Duration::from_millis(150), "refused at once: the per-IP place leaked");
+        drop(a);
     }
 
     #[tokio::test]
