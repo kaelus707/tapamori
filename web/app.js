@@ -2,6 +2,7 @@
 'use strict';
 
 var TOKEN_KEY = 'tapamori.token';
+var RELOAD_KEY = 'tapamori.reloadedFor'; // sessionStorage: the PC version this tab last reloaded for
 var ROTATE_KEY = 'tapamori.rotate';
 var REPEAT_MS = 150;
 var RECONNECT_MS = 3000;
@@ -84,7 +85,7 @@ var inflight = 0;     // presses queued or on the wire; while > 0 repeat ticks a
 var pressQueue = Promise.resolve(); // taps run one after another, in tap order
 var pressGen = 0;     // bumped when queued taps must not run any more (offline, timeout)
 var deckReq = 0, deckSeen = 0; // deck request ids: last started, newest valid reply accepted
-var pcVersion = null; // the Tapamori version of the first deck this page loaded
+var PC_BUILD = null; // the version this code came with: the PC appends `PC_BUILD = '<version>'` when it serves this file
 var pollTimer = 0;    // the one offline reconnect poll; non-zero while scheduled or in flight
 var loaded = false;   // a deck has been drawn at least once
 var buttonCount = 0, columns = 5, placed = []; // placed: the page's cells from the PC, in button order
@@ -549,13 +550,19 @@ async function getDeck() {
   var r = await api('GET', '/api/deck');
   r.superseded = n < deckSeen; // a newer reply is already accepted; older ones must not redraw over it
   if (!r.superseded && r.status === 200 && validDeck(r.data)) deckSeen = n;
-  // The PC was updated while this page stayed open (a home screen app can for days): load the new code, or keys it
-  // does not know yet draw as plain keys. The token is in storage, so the deck comes straight back.
-  if (r.status === 200 && r.data && typeof r.data.version === 'string') {
-    if (pcVersion && r.data.version !== pcVersion) location.reload();
-    pcVersion = r.data.version;
-  }
+  if (r.status === 200 && validDeck(r.data) && r.data.version !== PC_BUILD) reloadFor(r.data.version);
   return r;
+}
+
+// The PC runs another version than this code (updated or rolled back while the page stayed open; a home screen app can
+// for days): load its code, or keys this code does not know draw as plain keys. Only when the token survives the
+// reload (storage not blocked), and once per version, so a cached page cannot loop.
+function reloadFor(v) {
+  try {
+    if (!token || localStorage.getItem(TOKEN_KEY) !== token || sessionStorage.getItem(RELOAD_KEY) === String(v)) return;
+    sessionStorage.setItem(RELOAD_KEY, String(v));
+  } catch (e) { return; }
+  location.reload();
 }
 
 // While the deck is on screen, check the PC is still there; redraw only when the deck changed.

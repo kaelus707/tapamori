@@ -2163,7 +2163,8 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
             }),
         )
         .route("/app.css", get(|| async { asset("text/css; charset=utf-8", include_bytes!("../web/app.css")) }))
-        .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", include_bytes!("../web/app.js")) }))
+        // The deck compares this with `version` in /api/deck and reloads when they differ (a page open across an update).
+        .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", concat!(include_str!("../web/app.js"), "\nPC_BUILD = '", env!("CARGO_PKG_VERSION"), "';\n").as_bytes()) }))
         .route("/icon.png", get(|State(st): State<Shared>| async move { home_icon(&st, 180) }))
         .route("/app-icons/{name}", get(app_icon_preview))
         .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", include_bytes!("../web/manifest.webmanifest")) }))
@@ -3028,6 +3029,8 @@ mod tests {
         assert_eq!(r.headers()["content-type"], "image/png");
         let (_, _, r) = call(&f, "GET", "/app.js", None, None).await;
         assert!(r.headers()["content-type"].to_str().unwrap().contains("javascript"));
+        let (_, _, _, body) = send(&f, LOCAL, lan_get("/app.js")).await;
+        assert!(body.ends_with(&format!("\nPC_BUILD = '{}';\n", env!("CARGO_PKG_VERSION"))), "app.js carries the version the deck compares");
         let (s, _, r) = call(&f, "GET", "/editor.js", None, None).await;
         assert_eq!(s, StatusCode::OK);
         assert!(r.headers()["content-type"].to_str().unwrap().contains("javascript"));
