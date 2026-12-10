@@ -1724,33 +1724,35 @@ async fn edit_page(State(st): State<Shared>, ConnectInfo(Peer { addr, .. }): Con
 /// Runs before any body is read; every failure is a bare 404.
 async fn editor_guard(State(st): State<Shared>, ConnectInfo(peer): ConnectInfo<Peer>, request: Request, next: Next) -> Response {
     let headers = request.headers();
-    let name = editor_cookie_name(st.port);
-    let cookie_ok = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
-        .any(|(k, v)| k == name && st.pairing.lock().unwrap().is_editor_token(v));
-    let secret_ok = headers
-        .get("x-tapamori-editor")
-        .is_some_and(|v| same_secret(v.as_bytes(), st.editor_secret.as_bytes()));
-    let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::PATCH | Method::DELETE);
-    if !local_request(st.port, &peer.addr, headers) || !(secret_ok || cookie_ok) || (writes && !same_origin(headers, peer.tls)) {
+    if !local_request(st.port, &peer.addr, headers) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let mut response = next.run(request).await;
-    let token = st.pairing.lock().unwrap().editor_token().to_string();
-    // About 400 days, the longest a browser keeps a cookie.
-    if let Ok(value) = format!("{name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000").parse() {
-        response.headers_mut().insert(header::SET_COOKIE, value);
+    let sent = headers.get("x-tapamori-editor").map(|v| v.as_bytes());
+    let authed = sent.is_some_and(|v| {
+        same_secret(v, st.editor_secret.as_bytes()) | std::str::from_utf8(v).is_ok_and(|v| st.pairing.lock().unwrap().is_editor_token(v))
+    });
+    let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::PATCH | Method::DELETE);
+    if !authed || (writes && !same_origin(headers, peer.tls)) {
+        return StatusCode::NOT_FOUND.into_response();
     }
-    response
+    next.run(request).await
 }
 
-/// One cookie name per port, so two instances on 127.0.0.1 do not overwrite each other's.
-fn editor_cookie_name(port: u16) -> String {
-    format!("tapamori_editor_{port}")
+fn session_response(token: &str) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": token }))).into_response()
+}
+
+async fn editor_get_session(State(st): State<Shared>) -> Response {
+    let token = st.pairing.lock().unwrap().editor_token().to_string();
+    session_response(&token)
+}
+
+async fn editor_new_session(State(st): State<Shared>) -> Response {
+    let result = st.pairing.lock().unwrap().new_editor_token();
+    match result {
+        Ok(token) => session_response(&token),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not save the editor token: {e}")),
+    }
 }
 
 async fn editor_get_config(State(st): State<Shared>) -> Response {
@@ -2307,6 +2309,7 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/image/{name}", get(editor_get_image).delete(editor_delete_image))
         .route("/devices", get(editor_list_devices))
         .route("/connect", get(editor_connect))
+        .route("/session", get(editor_get_session).post(editor_new_session))
         .route("/status", get(editor_status))
         .route("/autostart", put(editor_set_autostart))
         .route("/pairing/new", post(editor_new_pairing_code))
@@ -3413,11 +3416,9 @@ mod tests {
         b.body(Body::from(body.unwrap_or("").to_owned())).unwrap()
     }
 
-
-    fn cookie_req(f: &Fx, method: &str, name: &str, value: &str) -> Request<Body> {
-        let mut req = editor_req(f, method, "/api/editor/config", None);
-        req.headers_mut().remove("x-tapamori-editor");
-        req.headers_mut().insert("cookie", format!("other=1; {name}={value}").parse().unwrap());
+    fn token_req(f: &Fx, method: &str, uri: &str, token: &str) -> Request<Body> {
+        let mut req = editor_req(f, method, uri, None);
+        req.headers_mut().insert("x-tapamori-editor", token.parse().unwrap());
         req
     }
 
@@ -3426,57 +3427,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn editor_header_request_sets_the_session_cookie() {
+    async fn editor_token_header_is_accepted() {
         let f = fx();
-        let token = editor_token(&f);
-        let (s, h, body) = send_raw(&f, LOCAL, editor_req(&f, "GET", "/api/editor/config", None)).await;
-        assert_eq!(s, StatusCode::OK);
-        let want = format!("tapamori_editor_{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000", f.state.port);
-        assert_eq!(h.get("set-cookie").unwrap(), want.as_str());
-        assert!(!String::from_utf8_lossy(&body).contains(&token));
-    }
-
-    #[tokio::test]
-    async fn editor_cookie_alone_is_accepted() {
-        let f = fx();
-        let name = format!("tapamori_editor_{}", f.state.port);
-        let (s, _, _) = send_raw(&f, LOCAL, cookie_req(&f, "GET", &name, &editor_token(&f))).await;
+        let (s, _, _) = send_raw(&f, LOCAL, token_req(&f, "GET", "/api/editor/config", &editor_token(&f))).await;
         assert_eq!(s, StatusCode::OK);
     }
 
     #[tokio::test]
-    async fn editor_cookie_for_another_port_is_refused() {
+    async fn editor_session_get_returns_the_token() {
         let f = fx();
-        let name = format!("tapamori_editor_{}", f.state.port + 1);
-        let (s, _, _) = send_raw(&f, LOCAL, cookie_req(&f, "GET", &name, &editor_token(&f))).await;
+        let (s, h, body) = send_raw(&f, LOCAL, editor_req(&f, "GET", "/api/editor/session", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h.get("cache-control").unwrap(), "no-store");
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v, json!({ "token": editor_token(&f) }));
+    }
+
+    #[tokio::test]
+    async fn editor_session_post_rotates() {
+        let f = fx();
+        let old = editor_token(&f);
+        let (s, h, body) = send_raw(&f, LOCAL, token_req(&f, "POST", "/api/editor/session", &old)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h.get("cache-control").unwrap(), "no-store");
+        let new = serde_json::from_slice::<Value>(&body).unwrap()["token"].as_str().unwrap().to_string();
+        assert_ne!(new, old);
+        let (s, _, _) = send_raw(&f, LOCAL, token_req(&f, "GET", "/api/editor/config", &new)).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, _) = send_raw(&f, LOCAL, token_req(&f, "GET", "/api/editor/config", &old)).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
-    async fn editor_wrong_cookie_is_refused() {
+    async fn editor_session_needs_auth() {
         let f = fx();
-        let name = format!("tapamori_editor_{}", f.state.port);
-        let (s, h, body) = send_raw(&f, LOCAL, cookie_req(&f, "GET", &name, &"0".repeat(64))).await;
-        assert_eq!(s, StatusCode::NOT_FOUND);
-        assert!(body.is_empty());
-        assert!(h.get("set-cookie").is_none());
+        for method in ["GET", "POST"] {
+            let mut none = editor_req(&f, method, "/api/editor/session", None);
+            none.headers_mut().remove("x-tapamori-editor");
+            for req in [none, token_req(&f, method, "/api/editor/session", &"0".repeat(64))] {
+                let (s, _, body) = send_raw(&f, LOCAL, req).await;
+                assert_eq!(s, StatusCode::NOT_FOUND, "{method}");
+                assert!(body.is_empty(), "{method}");
+            }
+        }
     }
 
     #[tokio::test]
-    async fn editor_cookie_needs_a_local_host() {
+    async fn editor_token_needs_a_local_host() {
         let f = fx();
-        let name = format!("tapamori_editor_{}", f.state.port);
-        let mut req = cookie_req(&f, "GET", &name, &editor_token(&f));
+        let mut req = token_req(&f, "GET", "/api/editor/config", &editor_token(&f));
         req.headers_mut().insert("host", format!("evil.example:{}", f.state.port).parse().unwrap());
         let (s, _, _) = send_raw(&f, LOCAL, req).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
-    async fn editor_cookie_write_needs_same_origin() {
+    async fn editor_token_write_needs_same_origin() {
         let f = fx();
-        let name = format!("tapamori_editor_{}", f.state.port);
-        let mut req = cookie_req(&f, "PUT", &name, &editor_token(&f));
+        let mut req = token_req(&f, "PUT", "/api/editor/config", &editor_token(&f));
         req.headers_mut().insert("origin", "http://evil.example".parse().unwrap());
         let (s, _, _) = send_raw(&f, LOCAL, req).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
@@ -3486,8 +3494,19 @@ mod tests {
     async fn edit_page_never_contains_the_token() {
         let f = fx();
         let req = Request::builder().uri("/edit").header("host", format!("127.0.0.1:{}", f.state.port)).body(Body::empty()).unwrap();
-        let (_, _, body) = send_raw(&f, LOCAL, req).await;
+        let (s, _, body) = send_raw(&f, LOCAL, req).await;
+        assert_eq!(s, StatusCode::OK);
         assert!(!String::from_utf8_lossy(&body).contains(&editor_token(&f)));
+    }
+
+    #[tokio::test]
+    async fn no_editor_response_sets_a_cookie() {
+        let f = fx();
+        for uri in ["/api/editor/config", "/api/editor/session"] {
+            let (s, h, _) = send_raw(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+            assert!(h.get("set-cookie").is_none(), "{uri}");
+        }
     }
 
     /// Sends from the given peer; returns status, headers and the body bytes.

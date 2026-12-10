@@ -205,6 +205,10 @@ fn new_code_string() -> String {
     }
 }
 
+fn is_hex64(t: &str) -> bool {
+    t.len() == 64 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn new_state() -> State {
     State { code: new_code_string(), tokens: Vec::new(), devices: Vec::new(), editor_token: random_hex() }
 }
@@ -289,8 +293,7 @@ impl Pairing {
             Ok(bytes) => match serde_json::from_slice::<State>(&bytes) {
                 Ok(state) => {
                     let mut pairing = Pairing::fresh(path, state);
-                    let valid = |t: &str| t.len() == 64 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-                    let fixed = !valid(&pairing.state.editor_token);
+                    let fixed = !is_hex64(&pairing.state.editor_token);
                     if fixed {
                         pairing.state.editor_token = random_hex();
                     }
@@ -317,6 +320,15 @@ impl Pairing {
 
     pub fn editor_token(&self) -> &str {
         &self.state.editor_token
+    }
+
+    /// Replaces the editor token; the old one stops working. A failed save keeps the old one.
+    pub fn new_editor_token(&mut self) -> std::io::Result<String> {
+        let mut state = self.state.clone();
+        state.editor_token = random_hex();
+        let token = state.editor_token.clone();
+        self.save_changed(state, unix_now())?;
+        Ok(token)
     }
 
     pub fn is_editor_token(&self, token: &str) -> bool {
@@ -560,11 +572,10 @@ impl Pairing {
     }
 
     pub fn new_code(&mut self) -> std::io::Result<()> {
-        let mut state = new_state();
+        let mut state = State { code: new_code_string(), tokens: Vec::new(), devices: Vec::new(), editor_token: self.state.editor_token.clone() };
         while state.code == self.state.code {
             state.code = new_code_string();
         }
-        state.editor_token = self.state.editor_token.clone();
         self.save_changed(state, unix_now())?;
         self.sources.clear();
         self.reset_global();
@@ -602,9 +613,17 @@ mod tests {
         assert!(format!("{state:?}").contains("iPad"));
     }
 
-
-    fn is_hex64(t: &str) -> bool {
-        t.len() == 64 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    #[test]
+    fn new_editor_token_replaces_and_saves() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let old = pairing.editor_token().to_string();
+        let new = pairing.new_editor_token().unwrap();
+        assert!(is_hex64(&new));
+        assert_ne!(new, old);
+        assert!(!pairing.is_editor_token(&old));
+        assert!(pairing.is_editor_token(&new));
+        assert_eq!(load(&p).editor_token(), new);
     }
 
     #[test]
