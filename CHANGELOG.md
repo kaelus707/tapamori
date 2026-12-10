@@ -16,6 +16,7 @@ Release candidate: v0.27.1-rc.1.
 
 ### Fixed
 
+- Discord mute and deafen work again, as do hotkeys and push-to-talk keys meant for Discord. Since 0.26.0, hotkeys carried scancodes, and Discord ignores a shortcut that has one. Hotkeys are sent without scancodes again, as up to 0.25.3. The 30 ms hold stays.
 - On iPadOS 26, a deck added to the Home Screen starts below the soft blur the system draws under the status bar, so the top edges of the keys are no longer blurred. Light mode, with its solid status bar, and Safari tabs are unchanged.
 
 ## [0.27.0] - 2026-12-10

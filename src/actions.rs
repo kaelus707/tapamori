@@ -12,8 +12,8 @@ use {
             },
             UI::{
                 Input::KeyboardAndMouse::{
-                    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-                    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+                    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+                    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY,
                     VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_VOLUME_DOWN,
                     VK_VOLUME_MUTE, VK_VOLUME_UP,
                 },
@@ -252,7 +252,6 @@ fn keyboard_input(vk: VIRTUAL_KEY, down: bool, extended: bool) -> INPUT {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                wScan: unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16,
                 dwFlags: flags,
                 ..Default::default()
             },
@@ -277,6 +276,17 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// Discord ignores an injected shortcut that carries any scan code (tested by hand on 2026-12-10 with
+    /// Ctrl+Shift+F13), so discord_mute, discord_deafen and push-to-talk hotkeys send none, as up to v0.25.
+    #[cfg(windows)]
+    #[test]
+    fn keys_carry_no_scan_code_so_discord_sees_them() {
+        for vk in [0x11, 0x10, 0x7C] {
+            let input = super::keyboard_input(super::VIRTUAL_KEY(vk), true, false);
+            assert_eq!(unsafe { input.Anonymous.ki.wScan }, 0, "vk {vk:#x}");
+        }
+    }
+
     use super::{
         gated, key_events, split_key_events, stop, text_events,
         TextKey::{Unit, Vk},
