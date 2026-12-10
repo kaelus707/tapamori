@@ -12,7 +12,7 @@ All notable changes to Tapamori are listed here. The format follows [Keep a Chan
 
 ## [0.27.1] - 2026-12-10
 
-Release candidate: v0.27.1-rc.1.
+Release candidate: v0.27.1-rc.2 (rc.1 had only the status bar fix).
 
 ### Fixed
 
@@ -532,8 +532,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.27.1-rc.1...HEAD
-[0.27.1]: https://github.com/kaelus707/tapamori/releases/tag/v0.27.1-rc.1
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.27.1-rc.2...HEAD
+[0.27.1]: https://github.com/kaelus707/tapamori/releases/tag/v0.27.1-rc.2
 [0.27.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.27.0
 [0.26.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.26.0-rc.1
 [0.25.3]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.3
