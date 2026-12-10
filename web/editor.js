@@ -874,6 +874,7 @@ const POLLS = { overview: loadStatus, settings: loadStatus, connect: loadConnect
 let pollTimer = 0;
 function poll() {
   clearTimeout(pollTimer);
+  if ($("app").hidden) return; // the hint is showing
   if (!POLLS[view] || document.visibilityState !== "visible") return;
   POLLS[view]();
   pollTimer = setTimeout(poll, POLL_MS);
@@ -1006,12 +1007,18 @@ async function setAutostart() {
 
 /** A new token ends every other browser's session; this tab takes the new one. */
 async function signOutOthers() {
-  const { status, data } = await api("POST", "/api/editor/session");
-  if (status === 200 && data && TOKEN_RE.test(data.token)) {
-    auth = data.token;
-    storeToken(auth);
-    sysMsg("Other browsers are signed out.");
-  } else sysMsg(failText(status, data), true);
+  const btn = $("sign-out");
+  btn.disabled = true; // two quick clicks would rotate twice and could store the revoked token
+  try {
+    const { status, data } = await api("POST", "/api/editor/session");
+    if (status === 200 && data && TOKEN_RE.test(data.token)) {
+      auth = data.token;
+      storeToken(auth);
+      sysMsg("Other browsers are signed out.");
+    } else sysMsg(failText(status, data), true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function openFile(which) {
@@ -2713,7 +2720,9 @@ async function start() {
     if (status === 200 && data && TOKEN_RE.test(data.token)) { auth = data.token; storeToken(auth); }
   } else if (lastStatus === 404) {
     dropToken(); // a stale token: signed out elsewhere
+    clearTimeout(pollTimer);
     $("app").hidden = true;
+    $("bar").hidden = true; // the failed load's EXPIRED bar; the hint is the only message
     $("nosecret").hidden = false;
   }
 }
