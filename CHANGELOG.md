@@ -2,13 +2,21 @@
 
 All notable changes to Tapamori are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-0.1.0, 0.20.0, 0.25.3 and 0.27.0 are final releases. 0.2.0 to 0.19.0, 0.21.0 to 0.25.2 and 0.26.0 are tagged only as release candidates (see the "Pre-release" line under each). A release candidate becomes final once it passes a test on a real Windows PC and a real iPad; 1.0.0 comes later. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
+0.1.0, 0.20.0, 0.25.3 and 0.27.0 are final releases. 0.2.0 to 0.19.0, 0.21.0 to 0.25.2, 0.26.0 and 0.27.1 are tagged only as release candidates (see the "Pre-release" line under each). A release candidate becomes final once it passes a test on a real Windows PC and a real iPad; 1.0.0 comes later. From 0.20.0 on, every release is published on GitHub as the latest release, not as a pre-release, so the download page and Check for updates find it.
 
 ## [Unreleased]
 
 ### Planned after 1.0
 
 - The deck and the live state name OBS keys by button id instead of by scene and source name.
+
+## [0.27.1] - 2026-12-10
+
+Release candidate: v0.27.1-rc.1.
+
+### Fixed
+
+- On iPadOS 26, a deck added to the Home Screen starts below the soft blur the system draws under the status bar, so the top edges of the keys are no longer blurred. Light mode, with its solid status bar, and Safari tabs are unchanged.
 
 ## [0.27.0] - 2026-12-10
 
@@ -523,7 +531,8 @@ Includes v0.1.0-rc.1.
 - After 5 wrong codes, pairing locks for 60 s, doubling up to 1 hour. Codes and device keys come from the system's random generator.
 - A press is checked against its device key before its body is read.
 
-[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/kaelus707/tapamori/compare/v0.27.1-rc.1...HEAD
+[0.27.1]: https://github.com/kaelus707/tapamori/releases/tag/v0.27.1-rc.1
 [0.27.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.27.0
 [0.26.0]: https://github.com/kaelus707/tapamori/releases/tag/v0.26.0-rc.1
 [0.25.3]: https://github.com/kaelus707/tapamori/releases/tag/v0.25.3

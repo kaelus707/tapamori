@@ -22,6 +22,9 @@
   if (m === 'dark' || m === 'light') h.setAttribute('data-mode', m);
   if (m === 'light' || (m !== 'dark' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches)) {
     document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').setAttribute('content', 'default');
+  } else if (navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)) {
+    // iPadOS 26 blurs a band below the translucent status bar of a Home Screen app; app.css starts the deck below it.
+    h.className += ' under-bar';
   }
 })();
 </script>
