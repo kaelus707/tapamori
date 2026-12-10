@@ -26,7 +26,6 @@ The user opens the Tapamori app (the PC editor at `http://127.0.0.1:<port>/edit`
 
 - Starting Tapamori from the bookmark when it is not running. The page cannot load then; that is expected.
 - Restoring the selected page or key inside the Buttons view. Only the view is restored.
-- A "sign out all browsers" button. The session ends when `tapamori-state.json` is deleted.
 - The deck on the iPad. It has its own pairing tokens and already survives reloads.
 
 ## Anti-goals (a failure even if it "works")
@@ -35,38 +34,50 @@ The user opens the Tapamori app (the PC editor at `http://127.0.0.1:<port>/edit`
 - A cross-site page, or a DNS-rebinding page, able to read or change the config through the user's browser.
 - A smoke instance on another port logging the user's real instance out, or the reverse.
 - The editor logging itself out when the user makes a new pairing code from the Connect view.
+- A credential the browser attaches by itself (a cookie). Cookies on `127.0.0.1` go to every port, so any other local server the user visits, for example one run by another Windows user, would receive it, and every request would carry ambient authority.
+- A session nobody can end. The user can sign out every other browser from Settings.
 
 ## Approaches considered
 
-1. **A persistent, HttpOnly, SameSite=Strict session cookie (chosen).** The first request carrying the tray's secret sets a cookie holding a long-lived editor token, which is stored in `tapamori-state.json`. From then on, `editor_guard` accepts either the header secret or the cookie. The bookmark is the plain URL, and script on the page cannot read the token.
-2. **Persistent secret in the fragment, not stripped.** Reload and bookmark work, but the secret sits in the address bar, the history and the bookmark, and bookmarks get cloud-synced. This hits an anti-goal.
-3. **The secret in `sessionStorage`.** Reload works, but a bookmark does not, and the session dies at every app restart. This misses goals 2 and 3.
+1. **A persistent token in the editor's `localStorage`, sent as the existing header (chosen).** On the first tray open, the page exchanges the per-launch secret for a long-lived editor token. The token is stored in `tapamori-state.json` and the page keeps it in `localStorage`. From then on, every call sends it in `x-tapamori-editor`. `localStorage` belongs to one origin (scheme, host and port), so no other port and no other site can read it. The browser never attaches it by itself, so cross-site requests carry nothing. The bookmark is the plain URL.
+2. **A persistent HttpOnly SameSite=Strict cookie (rejected, after the security review of the first attempt).** Cookies ignore ports, so the token would reach every `127.0.0.1` server the user opens. It is also an ambient credential.
+3. **The secret kept in the fragment.** The secret would sit in the address bar, the history and the bookmark, and bookmarks get cloud-synced (anti-goal).
+4. **The secret in `sessionStorage`.** A bookmark would not work, and the session would die at every app restart (misses goals 2 and 3).
 
 ## Design
 
 ### Server (`src/pairing.rs`, `src/server.rs`)
 
-- **Where the token lives:** `pairing::State` gains `#[serde(default)] editor_token: String`, 64 lowercase hex characters from `random_hex()`. Loading a state without it, or with one that is not 64 hex, creates one and saves it. A state file from v0.27 loads unchanged otherwise.
-- **New pairing code:** `Pairing::new_code()` keeps `editor_token`, because a new pairing code is about iPads. `rotate`, `remove` and any other path that rebuilds `State` keep it too.
-- **Reading the token:** `Pairing::editor_token(&self) -> &str` and `Pairing::is_editor_token(&self, t: &str) -> bool`. The check runs in constant time via `same_secret`.
-- **Cookie name:** `tapamori_editor_<port>`, with `<port>` the listener's port (`st.port`). Cookies ignore ports, so the name keeps instances on different ports apart.
-- **`editor_guard`:** It accepts a request when `local_request` holds, and either the `x-tapamori-editor` header matches `editor_secret` or a cookie with that name matches `editor_token`. Writes still need `same_origin`. Every failure stays a bare 404.
-- **Setting the cookie:** every response that passed the guard carries `Set-Cookie: tapamori_editor_<port>=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000`. That is 400 days, Chrome's cap, and refreshing it on each response makes the expiry slide.
-- **No `Secure` flag:** the editor is plain HTTP on loopback.
-- **Unchanged:** the `Domain` attribute stays unset, so the cookie is host-only. The token is never logged and never put in a body.
-- **`/edit`:** the page itself stays as it is (local only, `no-store`, `frame-ancestors 'none'`), and it never contains the token.
+- **Where the token lives:** `pairing::State` gains `#[serde(default)] editor_token: String`, 64 lowercase hex characters from `random_hex()`.
+  - Loading a state without a token, or with one that is not 64 hex, creates a token and saves it.
+  - A v0.27 state otherwise loads unchanged.
+  - `new_code()`, `rotate` and `remove` keep the token, because a new pairing code is about iPads.
+  - `Debug` never prints the token.
+- **Accessors on `Pairing`:**
+  - `editor_token(&self) -> &str`;
+  - `is_editor_token(&self, t) -> bool`, constant time via `same_secret`, and `false` for an empty token;
+  - `new_editor_token(&mut self) -> std::io::Result<String>`, which makes a new token, saves it and returns it.
+- **`editor_guard`:** It accepts a request when `local_request` holds and the `x-tapamori-editor` header matches either `editor_secret` (the per-launch secret) or `editor_token`.
+  - Writes still need `same_origin`.
+  - Every failure stays a bare 404.
+  - No cookie is read or set anywhere.
+- **`GET /api/editor/session`** (guarded) answers `{"token": "<editor_token>"}` with `Cache-Control: no-store`. It is the only response that ever carries the token, and only to a caller that is already authorised.
+- **`POST /api/editor/session`** (guarded, a write, so it is same-origin) makes a new token with `new_editor_token()` and answers `{"token": "<new>"}`. Every other browser's stored token stops working. The calling page stores the new token and keeps working.
+- **Logging:** the token is never logged.
 
 ### Editor (`web/editor.js`, `web/editor.html`)
 
-- **Starting:** with a secret in the fragment, the editor starts as today. Without one, it starts anyway and loads the config. If that first load answers 404, it shows `#nosecret` instead of the app. A network failure shows the existing offline message, not the hint.
-- **The header:** `api()` sends `x-tapamori-editor` only when it has a secret. Calls without it rely on the cookie, which `fetch` sends by default on same-origin requests.
-- **The hint text:** `#nosecret` reads "Open Tapamori from the tray menu once in this browser. After that, a reload or a bookmark of this page works too." `EXPIRED` changes to the same wording.
-- **The address bar:** reloads keep `?view=` as they do today, and `showView` must never put the secret back into the address bar. Line 845 currently appends `location.hash`; that is harmless, since the hash is already gone, but the plan removes it.
+- **Storage:** the token lives in `localStorage` under `tapamori.editorToken`. Every read and write is wrapped in try/catch, so storage that is blocked simply means no remembered session.
+- **Starting with a 64-hex secret in the fragment:** the editor uses the secret for `x-tapamori-editor`, as today. It then calls `GET /api/editor/session` once, stores the token, and switches the header to the token. A per-launch secret goes stale at app restart; the token does not.
+- **Starting without a secret:** the editor uses the stored token. With no stored token, or if the first config load answers 404, it removes the stored token and shows `#nosecret`. A network failure shows the existing offline bar, not the hint.
+- **Settings:** a **Sign out other browsers** action calls `POST /api/editor/session` and stores the token it returns. It sits in the existing Settings view, styled like that view's existing buttons, with a one-line explanation.
+- **The hint:** `#nosecret` and `EXPIRED` both read: "Open Tapamori from the tray menu once in this browser. After that, a reload or a bookmark of this page works too."
+- **The address bar:** reloads keep `?view=` as they do today. `showView` never puts a secret into the address bar (drop the `+ location.hash` at line 845).
 
 ### Docs and version
 
-- `docs/editor.md` line 16: describe the one tray open per browser and that bookmark and reload work after it.
-- `CHANGELOG.md`: a `## [0.28.0]` entry with "Release candidate: v0.28.0-rc.1." under Added.
+- `docs/editor.md`, line 16: say the first tray open per browser is needed, that bookmark, reload and app restart then work, and mention Sign out other browsers.
+- `CHANGELOG.md`: add `## [0.28.0]` with "Release candidate: v0.28.0-rc.1." and an Added entry.
 - `Cargo.toml` and `Cargo.lock`: `0.28.0-rc.1`.
 
 ## Acceptance (for the user, on the real PC)
@@ -76,3 +87,4 @@ The user opens the Tapamori app (the PC editor at `http://127.0.0.1:<port>/edit`
 3. Quit Tapamori from the tray and start it again. Use the bookmark: it works. A tab that was left open keeps saving.
 4. In a second browser that never got the tray link, `/edit` shows the hint.
 5. Make a new pairing code in Connect. The editor stays signed in.
+6. Settings → Sign out other browsers: the first browser keeps working; a second browser that was signed in shows the hint on its next action or reload.
