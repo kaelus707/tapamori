@@ -14,7 +14,7 @@ pub struct State {
     pub tokens: Vec<String>,
     #[serde(default)]
     pub devices: Vec<Device>,
-    /// The PC editor's long-lived secret, sent as a cookie. Survives `new_code`, `rotate` and `remove`.
+    /// The PC editor's long-lived secret, sent in the `x-tapamori-editor` header. Survives `new_code`, `rotate` and `remove`.
     #[serde(default)]
     pub editor_token: String,
 }

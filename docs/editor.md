@@ -13,7 +13,7 @@
 
 ## Opening the app
 
-A left click on the tray icon, or **Open Tapamori** in its menu, opens the Tapamori app in the PC's browser. It works only on the PC. Its link carries a secret in its address (after the `#`) that changes at every start, so opening `/edit` by hand only shows a hint to use the tray menu. The iPad and other devices cannot reach it.
+A left click on the tray icon, or **Open Tapamori** in its menu, opens the Tapamori app in the PC's browser. It works only on the PC. Open it once from the tray in a browser; after that a reload, a bookmark of the address and an app restart keep working in that browser. Another browser or Windows user still needs the tray menu, and **Settings → Sign out other browsers** ends every other browser's session. The iPad and other devices cannot reach it.
 
 The sidebar has five sections. In a narrow window they become tabs at the top.
 

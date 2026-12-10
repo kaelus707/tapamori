@@ -3491,6 +3491,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn editor_session_write_needs_same_origin() {
+        let f = fx();
+        let mut req = token_req(&f, "POST", "/api/editor/session", &editor_token(&f));
+        req.headers_mut().insert("origin", "http://evil.example".parse().unwrap());
+        let (s, _, body) = send_raw(&f, LOCAL, req).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+    }
+
+    #[tokio::test]
     async fn edit_page_never_contains_the_token() {
         let f = fx();
         let req = Request::builder().uri("/edit").header("host", format!("127.0.0.1:{}", f.state.port)).body(Body::empty()).unwrap();

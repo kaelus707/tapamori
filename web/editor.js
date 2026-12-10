@@ -4,6 +4,19 @@
 
 // The tray opens /edit?view=<section>#<secret>. Keep the secret in memory only and drop it from the address bar at once.
 const editorSecret = /^#[0-9a-f]{64}$/.test(location.hash) ? location.hash.slice(1) : "";
+// After one tray open the editor keeps a long-lived token here, so a reload or a bookmark still works. No cookie.
+const TOKEN_KEY = "tapamori.editorToken";
+const TOKEN_RE = /^[0-9a-f]{64}$/;
+function storedToken() {
+  try { const t = localStorage.getItem(TOKEN_KEY); return TOKEN_RE.test(t) ? t : ""; } catch (e) { return ""; }
+}
+function storeToken(t) {
+  try { localStorage.setItem(TOKEN_KEY, t); } catch (e) { /* private mode: the tray link still works for this tab */ }
+}
+function dropToken() {
+  try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing stored */ }
+}
+let auth = editorSecret || storedToken(); // what api() sends: the fragment secret, else the stored token
 const VIEWS = { overview: "Overview", buttons: "Buttons", connect: "Connect", devices: "Devices", settings: "Settings" };
 // Read before showView's replaceState rewrites the query.
 const justUpdated = new URLSearchParams(location.search).get("updated") === "1";
@@ -75,11 +88,12 @@ const DRAG_PX = 6;
 const SAVED_KEY = "tapamori.editor.saved";
 const NOTICE = "Saving rewrites tapamori.toml. Comments are not kept; the previous file is saved as tapamori.toml.bak.";
 const OFFLINE = "Tapamori is not running. Start it, then reload this page.";
-const EXPIRED = "This session has ended. Open Tapamori from the tray menu.";
+const EXPIRED = "Open Tapamori from the tray menu once in this browser. After that, a reload or a bookmark of this page works too.";
 const OBS_TEXT = { connected: "Connected", disconnected: "Not connected", off: "Not set up" };
 const DISCORD_TEXT = { off: "Not set up", needs_connect: "Choose Connect Discord", not_running: "Discord is not running", connected: "Connected" };
 const POLL_MS = 5000;
 
+let lastStatus = 0; // the status of the latest config load
 let cfg = null;   // EditConfig from the server
 let symbols = []; // the symbol names the server allows, in catalog order
 let rev = "";
@@ -141,7 +155,7 @@ function setVal(el, v) {
 
 /** data: parsed JSON, a Blob for image responses, or null. Status 0 means Tapamori did not answer. */
 async function api(method, path, body, rawBody, extraHeaders) {
-  const headers = Object.assign({ "X-Tapamori-Editor": editorSecret }, extraHeaders);
+  const headers = Object.assign(auth ? { "X-Tapamori-Editor": auth } : {}, extraHeaders);
   let payload = rawBody;
   if (body !== undefined && body !== null) {
     headers["Content-Type"] = "application/json";
@@ -260,6 +274,7 @@ async function load() {
   const { status, data } = await api("GET", "/api/editor/config");
   loading = $("editor").inert = $("draft-settings").inert = false;
   dropThumbs();
+  lastStatus = status;
   if (status === 200) {
     cfg = data.config;
     rev = data.rev;
@@ -842,7 +857,7 @@ function deviceRow(first, now) {
 function showView(v, push) {
   if (push && v === view) push = false;
   view = v;
-  history[push ? "pushState" : "replaceState"](null, "", "?view=" + v + location.hash);
+  history[push ? "pushState" : "replaceState"](null, "", "?view=" + v);
   document.querySelectorAll(".views > .view").forEach((s) => { s.hidden = s.dataset.view !== v; });
   document.querySelectorAll(".nav a").forEach((a) => {
     if (a.dataset.view === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
@@ -989,6 +1004,16 @@ async function setAutostart() {
   if (had) sw.focus();
 }
 
+/** A new token ends every other browser's session; this tab takes the new one. */
+async function signOutOthers() {
+  const { status, data } = await api("POST", "/api/editor/session");
+  if (status === 200 && data && TOKEN_RE.test(data.token)) {
+    auth = data.token;
+    storeToken(auth);
+    sysMsg("Other browsers are signed out.");
+  } else sysMsg(failText(status, data), true);
+}
+
 async function openFile(which) {
   const { status, data } = await api("POST", "/api/editor/open/" + which);
   if (status === 204) sysMsg("Opened in another window.");
@@ -1019,6 +1044,7 @@ function wireShell() {
   $("autostart").addEventListener("change", setAutostart);
   $("open-log").onclick = () => openFile("log");
   $("open-toml").onclick = () => openFile("toml");
+  $("sign-out").onclick = signOutOthers;
 }
 
 function renderTop() {
@@ -2676,11 +2702,21 @@ function wire() {
   });
 }
 
-if (!editorSecret) {
-  $("nosecret").hidden = false;
-} else {
+async function start() {
   $("app").hidden = false;
   wire();
   showView(view);
-  load();
+  await load();
+  if (editorSecret) {
+    // Swap the per-launch secret for the long-lived token; if that fails, this tab keeps the secret.
+    const { status, data } = await api("GET", "/api/editor/session");
+    if (status === 200 && data && TOKEN_RE.test(data.token)) { auth = data.token; storeToken(auth); }
+  } else if (lastStatus === 404) {
+    dropToken(); // a stale token: signed out elsewhere
+    $("app").hidden = true;
+    $("nosecret").hidden = false;
+  }
 }
+
+if (!auth) $("nosecret").hidden = false;
+else start();

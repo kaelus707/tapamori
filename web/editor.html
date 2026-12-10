@@ -10,7 +10,7 @@
 <title>Tapamori</title>
 </head>
 <body>
-<p id="nosecret" class="nosecret" hidden>Open Tapamori from the tray menu.</p>
+<p id="nosecret" class="nosecret" hidden>Open Tapamori from the tray menu once in this browser. After that, a reload or a bookmark of this page works too.</p>
 
 <div class="app" id="app" hidden>
 <nav class="side" aria-label="Tapamori">
@@ -295,6 +295,8 @@
       <button class="btn" id="open-toml" type="button" aria-describedby="toml-note">Edit tapamori.toml</button>
     </div>
     <p class="hint" id="toml-note" hidden>Save or discard your changes here first</p>
+    <div class="row start"><button class="btn" id="sign-out" type="button" aria-describedby="sign-out-note">Sign out other browsers</button></div>
+    <p class="hint" id="sign-out-note">Other browsers will need the tray menu again. This one stays signed in.</p>
     <p class="setup-msg" id="sys-msg" role="status"></p>
   </section>
 </section>
