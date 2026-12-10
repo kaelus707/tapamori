@@ -96,7 +96,7 @@ On a deck with pages, put the buttons under a `[[page]]` and write `[[page.butto
 
 Good to know:
 - Text, like hotkeys, does not reach windows that run as administrator.
-- Hotkeys are sent with scancodes and held for 30 ms, so most games and remote-desktop windows accept them.
+- Hotkeys are held for 30 ms, so games and remote-desktop windows that miss very short presses accept them. They carry no scancodes: Discord ignores a shortcut that has one.
 - Some games and remote-desktop windows ignore Unicode input, so typed text may not arrive there.
 - Only one macro runs at a time. A second press, from any device, is rejected with "A macro is still running". On the iPad, while a macro press is still waiting or running, every macro key ignores taps, and the pressed key shows a dashed edge. If `[obs]` changes while a macro runs, its next OBS step stops it with "The configuration changed; the macro stopped".
 - A macro has 20 seconds in total. Each step runs within the time that is left. A step still running at 20 seconds is cut off, and the macro ends with "The macro took too long" and frees the lock. A blocking step, such as a slow program launch, may still finish in the background afterwards.
