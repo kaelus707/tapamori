@@ -141,6 +141,7 @@
   --r: 18px;
   --radius: var(--r);
   --gap: 12px;
+  --under-bar: 0px;              /* extra top inset below a translucent status bar (index.html) */
   --target: 44px;                /* smallest touch target */
   --dur: 180ms;                  /* longest transition or animation */
   --dur-in: 100ms;               /* press in */
@@ -358,10 +359,13 @@ body {
   clip: rect(0 0 0 0); white-space: nowrap;
 }
 
+/* iPadOS 26 softens about 20px below the status bar of a Home Screen app; nothing sharp starts there. */
+:root.under-bar { --under-bar: 20px; }
+
 /* Config error bar */
 .bar {
   flex: none;
-  padding: calc(env(safe-area-inset-top) + 10px) calc(env(safe-area-inset-right) + 16px) 10px calc(env(safe-area-inset-left) + 16px);
+  padding: calc(env(safe-area-inset-top) + var(--under-bar) + 10px) calc(env(safe-area-inset-right) + 16px) 10px calc(env(safe-area-inset-left) + 16px);
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   color: var(--text);
@@ -377,7 +381,7 @@ body {
   flex-direction: column;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: calc(env(safe-area-inset-top) + var(--gap)) calc(env(safe-area-inset-right) + var(--gap)) calc(env(safe-area-inset-bottom) + var(--gap)) calc(env(safe-area-inset-left) + var(--gap));
+  padding: calc(env(safe-area-inset-top) + var(--under-bar) + var(--gap)) calc(env(safe-area-inset-right) + var(--gap)) calc(env(safe-area-inset-bottom) + var(--gap)) calc(env(safe-area-inset-left) + var(--gap));
   scrollbar-width: none;
   touch-action: pan-y; /* horizontal moves reach app.js as a page swipe */
 }

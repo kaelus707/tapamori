@@ -26,6 +26,7 @@ use {
 
 use std::sync::{Mutex, PoisonError};
 
+#[cfg(test)]
 pub fn key_events(vks: &[u16]) -> Vec<(u16, bool)> {
     vks.iter()
         .copied()
