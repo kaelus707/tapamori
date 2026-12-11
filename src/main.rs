@@ -224,7 +224,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         port,
         config_port,
         live: live_tx,
-        editor_secret: editor_secret(),
+        editor_secret: Mutex::new(editor_secret()),
         images_dir: dir.join("images"),
         obs,
         discord_rpc,
@@ -306,7 +306,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         }
     };
     let open_editor = |view: Option<&str>| {
-        let url = editor_url(port, &state.editor_secret, view);
+        let url = editor_url(port, &state.editor_secret(), view);
         if !tray::open(&url) {
             // The secret is shown only in the local dialog, never logged.
             logln!("[open] Could not open the editor in the browser");
@@ -431,6 +431,7 @@ fn before_exit(state: &AppState) {
 }
 
 /// Debug builds take `TAPAMORI_EDITOR_SECRET` so browser tests can open the editor; release builds ignore it.
+/// Sign out other browsers replaces it like any other secret.
 fn editor_secret() -> String {
     #[cfg(debug_assertions)]
     if let Ok(secret) = std::env::var("TAPAMORI_EDITOR_SECRET") {

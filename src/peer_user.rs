@@ -31,26 +31,38 @@ fn owner_pid(rows: &[Row], peer: SocketAddrV4, server_port: u16) -> Option<u32> 
 
 /// The IPv4 TCP connections with their owning PIDs.
 fn tcp_rows() -> Option<Vec<Row>> {
+    // Room for rows opened between the size query and the read.
+    const SPARE: usize = 16 * size_of::<MIB_TCPROW_OWNER_PID>();
     let mut size = 0u32;
     let mut buffer: Vec<u32> = Vec::new(); // u32 storage: the table is DWORD-aligned
-    // The table can grow between the size query and the read; retry a few times.
-    for _ in 0..3 {
-        buffer.resize((size as usize).div_ceil(4), 0);
+    // The size query, then up to three reads.
+    for _ in 0..4 {
         let ptr = (!buffer.is_empty()).then(|| buffer.as_mut_ptr().cast());
-        // SAFETY: `ptr` is None or points to `size` writable bytes; `size` is a valid out-pointer.
+        // SAFETY: `ptr` is None or points to `size` writable bytes (the whole buffer); `size` is a valid out-pointer.
         let status = unsafe { GetExtendedTcpTable(ptr, &mut size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) };
         if status == NO_ERROR.0 && ptr.is_some() {
-            let table = buffer.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
-            // SAFETY: the call filled the buffer with a table of `dwNumEntries` rows, all inside `size` bytes.
-            let rows: &[MIB_TCPROW_OWNER_PID] =
-                unsafe { std::slice::from_raw_parts((*table).table.as_ptr(), (*table).dwNumEntries as usize) };
+            let rows = table_rows(&buffer)?;
             return Some(rows.iter().map(|r| Row { local: v4(r.dwLocalAddr, r.dwLocalPort), remote: v4(r.dwRemoteAddr, r.dwRemotePort), pid: r.dwOwningPid }).collect());
         }
         if status != ERROR_INSUFFICIENT_BUFFER.0 {
             return None;
         }
+        buffer.resize((size as usize + SPARE).div_ceil(4), 0);
+        size = u32::try_from(size_of_val(buffer.as_slice())).ok()?;
     }
     None
+}
+
+/// The rows of the table in `buffer`; `None` if `dwNumEntries` claims more rows than the buffer holds.
+fn table_rows(buffer: &[u32]) -> Option<&[MIB_TCPROW_OWNER_PID]> {
+    let count = *buffer.first()? as usize;
+    let end = count.checked_mul(size_of::<MIB_TCPROW_OWNER_PID>())?.checked_add(std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table))?;
+    if end > size_of_val(buffer) {
+        return None;
+    }
+    let table = buffer.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+    // SAFETY: the header and `count` rows lie inside `buffer` (checked above); rows are u32 fields, so u32 alignment suffices.
+    Some(unsafe { std::slice::from_raw_parts(std::ptr::addr_of!((*table).table).cast::<MIB_TCPROW_OWNER_PID>(), count) })
 }
 
 /// Address and port as the table holds them: network byte order, the port in the low 16 bits.
@@ -77,6 +89,19 @@ mod tests {
         let rows = [row("127.0.0.1:50000", "127.0.0.1:7878", 11), row("127.0.0.1:7878", "127.0.0.1:50000", 22)];
         assert_eq!(owner_pid(&rows, "127.0.0.1:50001".parse().unwrap(), 7878), None);
         assert_eq!(owner_pid(&rows, "127.0.0.1:50000".parse().unwrap(), 7879), None);
+    }
+
+    #[test]
+    fn table_rows_stay_inside_the_buffer() {
+        // dwNumEntries, then one row: state, local addr, local port, remote addr, remote port, pid.
+        let mut buffer = [1u32, 5, 0x0100007f, 0x5000, 0x0100007f, 0xc61e, 42];
+        let rows = table_rows(&buffer).unwrap();
+        assert_eq!((rows.len(), rows[0].dwOwningPid), (1, 42));
+        buffer[0] = 2;
+        assert!(table_rows(&buffer).is_none(), "two rows claimed, one fits");
+        buffer[0] = u32::MAX;
+        assert!(table_rows(&buffer).is_none());
+        assert!(table_rows(&[]).is_none());
     }
 
     #[test]

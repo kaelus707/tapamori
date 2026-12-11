@@ -17,6 +17,10 @@ function dropToken() {
   try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* nothing stored */ }
 }
 let auth = editorSecret || storedToken(); // what api() sends: the fragment secret, else the stored token
+// Another tab signed out other browsers: take its new token.
+window.addEventListener("storage", (e) => {
+  if (e.key === TOKEN_KEY && TOKEN_RE.test(e.newValue || "")) auth = e.newValue;
+});
 const VIEWS = { overview: "Overview", buttons: "Buttons", connect: "Connect", devices: "Devices", settings: "Settings" };
 // Read before showView's replaceState rewrites the query.
 const justUpdated = new URLSearchParams(location.search).get("updated") === "1";
@@ -2713,18 +2717,20 @@ async function start() {
   $("app").hidden = false;
   wire();
   showView(view);
+  const sent = auth; // the storage listener may swap auth while load runs
   await load();
   if (editorSecret) {
     // Swap the per-launch secret for the long-lived token; if that fails, this tab keeps the secret.
     const { status, data } = await api("GET", "/api/editor/session");
     if (status === 200 && data && TOKEN_RE.test(data.token)) { auth = data.token; storeToken(auth); }
   } else if (lastStatus === 404) {
-    dropToken(); // a stale token: signed out elsewhere
+    if (storedToken() === sent) dropToken(); // a stale token: signed out elsewhere; keep a newer one another tab stored
     clearTimeout(pollTimer);
     $("app").hidden = true;
     $("bar").hidden = true; // the failed load's EXPIRED bar; the hint is the only message
     $("nosecret").hidden = false;
   }
+  $("sign-out").disabled = false; // only now: a late answer to the swap above would bring back a revoked token
 }
 
 if (!auth) $("nosecret").hidden = false;
