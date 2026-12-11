@@ -103,5 +103,5 @@ The user opens the Tapamori app (the PC editor at `http://127.0.0.1:<port>/edit`
 3. Quit Tapamori from the tray and start it again. Use the bookmark: it works. A tab that was left open keeps saving.
 4. In a second browser that never got the tray link, `/edit` shows the hint.
 5. Make a new pairing code in Connect. The editor stays signed in.
-7. (Only on a multi-user PC) a browser running under another Windows account gets the hint even with a copied token.
 6. Settings → Sign out other browsers: the first browser keeps working; a second browser that was signed in shows the hint on its next action or reload.
+7. (Only on a multi-user PC) a browser running under another Windows account gets the hint even with a copied token.
