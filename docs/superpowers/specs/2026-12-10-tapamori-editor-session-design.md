@@ -62,7 +62,8 @@ The user opens the Tapamori app (the PC editor at `http://127.0.0.1:<port>/edit`
   - Every failure stays a bare 404.
   - No cookie is read or set anywhere.
 - **`GET /api/editor/session`** (guarded) answers `{"token": "<editor_token>"}` with `Cache-Control: no-store`. It is the only response that ever carries the token, and only to a caller that is already authorised.
-- **`POST /api/editor/session`** (guarded, a write, so it is same-origin) makes a new token with `new_editor_token()` and answers `{"token": "<new>"}`. Every other browser's stored token stops working. The calling page stores the new token and keeps working.
+- **`POST /api/editor/session`** (guarded, a write, so it is same-origin) makes a new token with `new_editor_token()` and answers `{"token": "<new>"}`. Every other browser's stored token stops working. It also replaces the per-launch secret, so a tray link opened before stops working too; the tray builds its next link from the new secret. The calling page stores the new token and keeps working.
+- **Both session handlers check the credential again** under the pairing lock that reads or replaces the token. A request the guard let through just before a sign-out then gets a 404, not the new token, and two sign-outs with the same old token cannot both succeed.
 - **Logging:** the token is never logged.
 
 ### Editor (`web/editor.js`, `web/editor.html`)
@@ -78,7 +79,7 @@ The user opens the Tapamori app (the PC editor at `http://127.0.0.1:<port>/edit`
 
 **The threat.** While Tapamori is not running, another Windows account on the same PC can bind `127.0.0.1:<port>`. If the user then opens their bookmark, that account's page runs on the editor's origin and can read the stored token from `localStorage`. Later, while Tapamori runs again, it could use the token from its own processes.
 
-**The defence.** Every `/api/editor/*` request must come from a process that runs as the same Windows user as Tapamori. A stolen token is then useless to another account. The check also hardens the per-launch secret, which loopback alone never tied to a user.
+**The defence.** Every `/api/editor/*` request must come from a process that runs as the same Windows user as Tapamori. A stolen token is then useless from the other account's own programs. The check also hardens the per-launch secret, which loopback alone never tied to a user.
 
 - **New module `src/peer_user.rs`:** `pub fn same_user(peer: SocketAddr, server_port: u16) -> bool`.
   1. It takes the IPv4 TCP table with owning PIDs (`GetExtendedTcpTable`, `AF_INET`, `TCP_TABLE_OWNER_PID_CONNECTIONS`).
@@ -87,7 +88,9 @@ The user opens the Tapamori app (the PC editor at `http://127.0.0.1:<port>/edit`
 - **Failure is a refusal.** A missing row, an IPv6 peer (the listener binds IPv4 only), a denied open, a failed token query or any other failure returns `false`.
 - **The row matching is a pure function** over plain row structs, so it is unit-tested without Windows state.
 - **`editor_guard`** calls `same_user` right after `local_request`. A refusal is the usual bare 404. The table lookup is synchronous and short, so it runs inline.
-- **Debug builds only:** `TAPAMORI_SKIP_SAME_USER` turns the check off, for automated tests that fake the peer address. Release builds ignore it, like `TAPAMORI_EDITOR_SECRET`. Server tests that build requests with a fake `ConnectInfo` set a flag on the test `AppState` instead of the env var, whichever fits the existing test fixture better; the implementer decides.
+- **Tests only:** server tests fake the peer address, which has no TCP row. They set `skip_same_user` on the test `AppState`; `editor_guard` reads it only under `cfg!(test)`. There is no env var, so every other build always runs the check.
+- **Logging:** a refusal logs one line, at most once a minute, with no token, secret or PID.
+- **Residual risk (accepted, documented).** While Tapamori is stopped, another Windows account that binds `127.0.0.1:<port>` can serve a page, or register a service worker, on the editor's origin. If the user opens the bookmark then, that page runs in the user's own browser. It can read the stored token there and use it later from that browser, where the same-user check passes. This existed in v0.27 for the tray link, and any credential a browser stores has it. On a shared PC the user can choose Sign out other browsers, or not bookmark the editor. `docs/security-and-privacy.md` says this in plain words.
 - **Windows features:** `Win32_NetworkManagement_IpHelper` and `Win32_Networking_WinSock` are added to the `windows` crate's features if they are needed. No new crate is added.
 
 ### Docs and version

@@ -18,6 +18,10 @@ Release candidate: v0.28.0-rc.1.
 
 - The PC app stays open after one tray open: a reload, a bookmark of its address and an app restart keep working in that browser, with no cookie. **Settings → Sign out other browsers** ends the session of every other browser.
 
+### Security
+
+- The PC app now accepts requests only from programs of the same Windows account as Tapamori. A browser run as another Windows user, or a local proxy or antivirus web shield that relays traffic to `127.0.0.1`, is refused and sees the hint to open Tapamori from the tray.
+
 ## [0.27.1] - 2026-12-10
 
 Final release: v0.27.1, the state of release candidate v0.27.1-rc.2 (rc.1 had only the status bar fix).
