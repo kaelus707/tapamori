@@ -142,3 +142,41 @@
   7. Click Sign out other browsers: this tab keeps working.
   8. Stop the instance only by `$p.Id`. Never touch the user's instance on port 7878.
 - [ ] **Step 8: Commit** with `feat(editor): stay signed in after one tray open; v0.28.0-rc.1`.
+
+### Task 3: Same Windows user check on editor requests
+
+(Added after the second security review; the user chose to harden. Spec section "Same Windows user".)
+
+**Files:**
+- Create: `src/peer_user.rs`, declared as `mod peer_user;` in `src/main.rs`.
+- Modify: `src/server.rs`, both `editor_guard` and its tests.
+- Modify: `Cargo.toml`, the `windows` crate features, only if the new code needs them. No new crate.
+
+**Interfaces:**
+- Produces: `peer_user::same_user(peer: SocketAddr, server_port: u16) -> bool`, and a pure helper `fn owner_pid(rows: &[Row], peer: SocketAddrV4, server_port: u16) -> Option<u32>`.
+- Consumes: `editor_guard` in `server.rs`.
+
+- [ ] **Step 1: Write failing unit tests in `peer_user.rs`.**
+  - `owner_pid_picks_the_client_side_row`: the table has both rows of one loopback connection. The client row has local `127.0.0.1:50000` and remote `127.0.0.1:7878` with pid 11. The server row has local `127.0.0.1:7878` and remote `127.0.0.1:50000` with pid 22. `owner_pid(rows, 127.0.0.1:50000, 7878)` returns `Some(11)`.
+  - `owner_pid_none_without_a_match`: when no row matches, it returns `None`.
+  - `same_user_accepts_this_process`: bind a `std::net::TcpListener` on `127.0.0.1:0`, connect to it from this process, and assert `same_user(client.local_addr(), listener_port)` is true.
+  - `same_user_refuses_an_unknown_peer`: `same_user(127.0.0.1:1, 1)` is false.
+  - `same_user_refuses_ipv6`: `same_user([::1]:5000, 7878)` is false.
+- [ ] **Step 2: Run the tests and confirm they fail.**
+- [ ] **Step 3: Implement.**
+  - Call `GetExtendedTcpTable` twice: first for the size, then for the data. Map each row to `Row { local: SocketAddrV4, remote: SocketAddrV4, pid: u32 }`. Ports are in network byte order in the low 16 bits; addresses are in network byte order.
+  - Read the SID through `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, then `OpenProcessToken(TOKEN_QUERY)`, then `GetTokenInformation(TokenUser)`. Compare it with `EqualSid` against the current process's SID.
+  - Close every handle.
+  - Return `false` on any error.
+  - Write no `unsafe` beyond the FFI calls, and add a one-line comment on each.
+- [ ] **Step 4: Wire it into the server.**
+  - `editor_guard` calls `peer_user::same_user(peer.addr, st.port)` after `local_request`. On `false`, it returns the bare 404.
+  - Server tests use a fake `ConnectInfo`. Add a way to skip the check that exists only in tests or debug builds: either a field on `AppState` that the test fixture sets, or the debug-only env var `TAPAMORI_SKIP_SAME_USER`. Pick whichever fits the existing fixture with the smaller change. Release builds must always check.
+  - Add one server test that asserts the check runs when the skip is off. A fake peer such as `127.0.0.1:1` with the right token gets 404.
+- [ ] **Step 5: Run the full suite.** `cmd //c "%USERPROFILE%\\.xwin-bin\\cargo-msvc.cmd" test`; expect 0 failed and no new warnings.
+- [ ] **Step 6: Smoke-test in a real browser.**
+  1. Build the debug exe and start it on port 7995. Use `$p = Start-Process -PassThru`, and do not set the skip.
+  2. Open `/edit#<secret>`. The app works, which shows that the browser counts as the same user.
+  3. Stop the exe by `$p.Id` only.
+  4. Never touch port 7878 or another tapamori PID.
+- [ ] **Step 7: Commit** with the message `feat(editor): only this Windows user's programs may use the editor API`.

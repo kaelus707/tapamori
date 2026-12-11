@@ -74,6 +74,22 @@ The user opens the Tapamori app (the PC editor at `http://127.0.0.1:<port>/edit`
 - **The hint:** `#nosecret` and `EXPIRED` both read: "Open Tapamori from the tray menu once in this browser. After that, a reload or a bookmark of this page works too."
 - **The address bar:** reloads keep `?view=` as they do today. `showView` never puts a secret into the address bar (drop the `+ location.hash` at line 845).
 
+### Same Windows user (added after the second security review, the user's choice)
+
+**The threat.** While Tapamori is not running, another Windows account on the same PC can bind `127.0.0.1:<port>`. If the user then opens their bookmark, that account's page runs on the editor's origin and can read the stored token from `localStorage`. Later, while Tapamori runs again, it could use the token from its own processes.
+
+**The defence.** Every `/api/editor/*` request must come from a process that runs as the same Windows user as Tapamori. A stolen token is then useless to another account. The check also hardens the per-launch secret, which loopback alone never tied to a user.
+
+- **New module `src/peer_user.rs`:** `pub fn same_user(peer: SocketAddr, server_port: u16) -> bool`.
+  1. It takes the IPv4 TCP table with owning PIDs (`GetExtendedTcpTable`, `AF_INET`, `TCP_TABLE_OWNER_PID_CONNECTIONS`).
+  2. It finds the row whose local endpoint is `peer` and whose remote port is `server_port`.
+  3. It opens that PID with `PROCESS_QUERY_LIMITED_INFORMATION`, reads its token user SID and compares it (`EqualSid`) with the SID of Tapamori's own process token.
+- **Failure is a refusal.** A missing row, an IPv6 peer (the listener binds IPv4 only), a denied open, a failed token query or any other failure returns `false`.
+- **The row matching is a pure function** over plain row structs, so it is unit-tested without Windows state.
+- **`editor_guard`** calls `same_user` right after `local_request`. A refusal is the usual bare 404. The table lookup is synchronous and short, so it runs inline.
+- **Debug builds only:** `TAPAMORI_SKIP_SAME_USER` turns the check off, for automated tests that fake the peer address. Release builds ignore it, like `TAPAMORI_EDITOR_SECRET`. Server tests that build requests with a fake `ConnectInfo` set a flag on the test `AppState` instead of the env var, whichever fits the existing test fixture better; the implementer decides.
+- **Windows features:** `Win32_NetworkManagement_IpHelper` and `Win32_Networking_WinSock` are added to the `windows` crate's features if they are needed. No new crate is added.
+
 ### Docs and version
 
 - `docs/editor.md`, line 16: say the first tray open per browser is needed, that bookmark, reload and app restart then work, and mention Sign out other browsers.
@@ -87,4 +103,5 @@ The user opens the Tapamori app (the PC editor at `http://127.0.0.1:<port>/edit`
 3. Quit Tapamori from the tray and start it again. Use the bookmark: it works. A tab that was left open keeps saving.
 4. In a second browser that never got the tray link, `/edit` shows the hint.
 5. Make a new pairing code in Connect. The editor stays signed in.
+7. (Only on a multi-user PC) a browser running under another Windows account gets the hint even with a copied token.
 6. Settings → Sign out other browsers: the first browser keeps working; a second browser that was signed in shows the hint on its next action or reload.
