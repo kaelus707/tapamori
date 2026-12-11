@@ -1,6 +1,6 @@
 [package]
 name = "tapamori"
-version = "0.27.1"
+version = "0.28.0-rc.1"
 edition = "2021"
 
 [dependencies]
@@ -42,6 +42,8 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",

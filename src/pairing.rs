@@ -14,6 +14,9 @@ pub struct State {
     pub tokens: Vec<String>,
     #[serde(default)]
     pub devices: Vec<Device>,
+    /// The PC editor's long-lived secret, sent in the `x-tapamori-editor` header. Survives `new_code`, `rotate` and `remove`.
+    #[serde(default)]
+    pub editor_token: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -56,6 +59,7 @@ impl std::fmt::Debug for State {
             .field("code", &self.code)
             .field("tokens", &vec!["<redacted>"; self.tokens.len()])
             .field("devices", &self.devices)
+            .field("editor_token", &"<redacted>")
             .finish()
     }
 }
@@ -201,8 +205,12 @@ fn new_code_string() -> String {
     }
 }
 
+fn is_hex64(t: &str) -> bool {
+    t.len() == 64 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn new_state() -> State {
-    State { code: new_code_string(), tokens: Vec::new(), devices: Vec::new() }
+    State { code: new_code_string(), tokens: Vec::new(), devices: Vec::new(), editor_token: random_hex() }
 }
 
 impl State {
@@ -285,7 +293,11 @@ impl Pairing {
             Ok(bytes) => match serde_json::from_slice::<State>(&bytes) {
                 Ok(state) => {
                     let mut pairing = Pairing::fresh(path, state);
-                    if pairing.state.reconcile_devices() {
+                    let fixed = !is_hex64(&pairing.state.editor_token);
+                    if fixed {
+                        pairing.state.editor_token = random_hex();
+                    }
+                    if pairing.state.reconcile_devices() | fixed {
                         if let Err(error) = pairing.save(unix_now()) {
                             pairing.last_seen_dirty = true;
                             logln!("[pairing] could not save reconciled state: {error}");
@@ -304,6 +316,23 @@ impl Pairing {
         let mut pairing = Pairing::fresh(path, new_state());
         pairing.save(unix_now())?;
         Ok((pairing, warning))
+    }
+
+    pub fn editor_token(&self) -> &str {
+        &self.state.editor_token
+    }
+
+    /// Replaces the editor token; the old one stops working. A failed save keeps the old one.
+    pub fn new_editor_token(&mut self) -> std::io::Result<String> {
+        let mut state = self.state.clone();
+        state.editor_token = random_hex();
+        let token = state.editor_token.clone();
+        self.save_changed(state, unix_now())?;
+        Ok(token)
+    }
+
+    pub fn is_editor_token(&self, token: &str) -> bool {
+        !self.state.editor_token.is_empty() && same_secret(token.as_bytes(), self.state.editor_token.as_bytes())
     }
 
     pub fn code(&self) -> &str {
@@ -543,7 +572,7 @@ impl Pairing {
     }
 
     pub fn new_code(&mut self) -> std::io::Result<()> {
-        let mut state = new_state();
+        let mut state = State { code: new_code_string(), tokens: Vec::new(), devices: Vec::new(), editor_token: self.state.editor_token.clone() };
         while state.code == self.state.code {
             state.code = new_code_string();
         }
@@ -576,12 +605,73 @@ mod tests {
     fn debug_output_never_shows_tokens() {
         let token = "ab".repeat(32);
         let device = Device { id: "1111111111111111".into(), token: token.clone(), label: "iPad".into(), paired_at: None, last_seen: None };
-        let state = State { code: "123456".into(), tokens: vec![token.clone()], devices: vec![device.clone()] };
+        let state = State { code: "123456".into(), tokens: vec![token.clone()], devices: vec![device.clone()], editor_token: token.clone() };
         for out in [format!("{device:?}"), format!("{state:?}"), format!("{:?}", PairResult::Ok(token.clone()))] {
             assert!(!out.contains(&token), "{out}");
             assert!(out.contains("<redacted>"));
         }
         assert!(format!("{state:?}").contains("iPad"));
+    }
+
+    #[test]
+    fn new_editor_token_replaces_and_saves() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let old = pairing.editor_token().to_string();
+        let new = pairing.new_editor_token().unwrap();
+        assert!(is_hex64(&new));
+        assert_ne!(new, old);
+        assert!(!pairing.is_editor_token(&old));
+        assert!(pairing.is_editor_token(&new));
+        assert_eq!(load(&p).editor_token(), new);
+    }
+
+    #[test]
+    fn editor_token_is_created_for_a_v027_state() {
+        let p = tmp();
+        std::fs::write(&p, r#"{"code":"123456","tokens":[],"devices":[]}"#).unwrap();
+        let token = load(&p).editor_token().to_string();
+        assert!(is_hex64(&token), "{token}");
+        let on_disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(on_disk["editor_token"], token.as_str());
+        assert_eq!(load(&p).editor_token(), token);
+    }
+
+    #[test]
+    fn editor_token_survives_new_code_remove_and_rotate() {
+        let p = tmp();
+        let mut pairing = load(&p);
+        let token = pairing.editor_token().to_string();
+        let code = pairing.code().to_string();
+        let PairResult::Ok(device) = pairing.try_pair(&code, A, Instant::now(), "iPad", 1_000) else { panic!() };
+        let id = pairing.devices()[0].id.clone();
+        assert!(pairing.rotate(&device).unwrap().is_some());
+        assert_eq!(pairing.editor_token(), token);
+        assert!(matches!(pairing.remove(&id), Change::Done));
+        assert_eq!(pairing.editor_token(), token);
+        pairing.new_code().unwrap();
+        assert_eq!(pairing.editor_token(), token);
+        assert_eq!(load(&p).editor_token(), token);
+    }
+
+    #[test]
+    fn editor_token_is_not_in_debug() {
+        let p = tmp();
+        let pairing = load(&p);
+        assert!(!format!("{:?}", pairing.state).contains(pairing.editor_token()));
+    }
+
+    #[test]
+    fn is_editor_token_rejects_wrong_and_empty() {
+        let p = tmp();
+        let pairing = load(&p);
+        let token = pairing.editor_token().to_string();
+        let mut flipped = token.clone();
+        let last = if flipped.pop() == Some('0') { '1' } else { '0' };
+        flipped.push(last);
+        assert!(pairing.is_editor_token(&token));
+        assert!(!pairing.is_editor_token(""));
+        assert!(!pairing.is_editor_token(&flipped));
     }
 
     #[test]
@@ -616,7 +706,7 @@ mod tests {
     }
 
     fn write_fixture(path: &Path, tokens: &[String], devices: &[serde_json::Value]) -> String {
-        let json = serde_json::json!({"code": "123456", "tokens": tokens, "devices": devices});
+        let json = serde_json::json!({"code": "123456", "tokens": tokens, "devices": devices, "editor_token": "ee".repeat(32)});
         let contents = format!("{json}\n");
         std::fs::write(path, &contents).unwrap();
         contents

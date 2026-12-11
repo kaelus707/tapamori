@@ -51,8 +51,9 @@ pub struct AppState {
     /// `port` from the TOML at startup; differs from `port` when it is 0 and the OS picked one.
     pub config_port: u16,
     pub live: tokio::sync::watch::Sender<crate::audio::LiveState>,
-    /// New at every start; only the `/edit` page carries it, and `/api/editor/*` requires it.
-    pub editor_secret: String,
+    /// New at every start and at every Sign out other browsers; only the tray's `/edit` link carries it.
+    /// Lock order: `pairing` first, then this.
+    pub editor_secret: Mutex<String>,
     pub images_dir: PathBuf,
     pub obs: obs::ObsHandle,
     /// Discord's own RPC: mute and deafen through it while connected, the hotkeys otherwise.
@@ -84,6 +85,15 @@ pub struct AppState {
     pub pending_release: Mutex<Vec<Vec<u16>>>,
     /// Set on quit: a `down` after the final release would leave its keys down.
     pub quitting: AtomicBool,
+    /// Tests only, for fake peers that have no TCP row; other builds always run the same-user check.
+    pub skip_same_user: AtomicBool,
+}
+
+impl AppState {
+    /// The current per-launch secret, for the tray's editor link.
+    pub fn editor_secret(&self) -> String {
+        self.editor_secret.lock().unwrap().clone()
+    }
 }
 
 /// Turns HTTPS on or off at once. On needs the CA and the server certificate; if they cannot be made
@@ -1720,18 +1730,74 @@ async fn edit_page(State(st): State<Shared>, ConnectInfo(Peer { addr, .. }): Con
         .into_response()
 }
 
-/// All of `/api/editor/*`: local request, the secret, and for writes a same-origin `Origin` if sent.
+/// All of `/api/editor/*`: local request from this Windows account, the secret, and for writes a same-origin `Origin` if sent.
 /// Runs before any body is read; every failure is a bare 404.
 async fn editor_guard(State(st): State<Shared>, ConnectInfo(peer): ConnectInfo<Peer>, request: Request, next: Next) -> Response {
     let headers = request.headers();
-    let secret_ok = headers
-        .get("x-tapamori-editor")
-        .is_some_and(|v| same_secret(v.as_bytes(), st.editor_secret.as_bytes()));
+    if !local_request(st.port, &peer.addr, headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let skip = cfg!(test) && st.skip_same_user.load(Ordering::Relaxed);
+    if !skip && !crate::peer_user::same_user(peer.addr, st.port) {
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        if once_a_minute(&LAST, Instant::now()) {
+            logln!("[editor] refused a request from a program of another Windows account or an unknown program");
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let authed = editor_credential(&st, &st.pairing.lock().unwrap(), headers);
     let writes = matches!(*request.method(), Method::PUT | Method::POST | Method::PATCH | Method::DELETE);
-    if !local_request(st.port, &peer.addr, headers) || !secret_ok || (writes && !same_origin(headers, peer.tls)) {
+    if !authed || (writes && !same_origin(headers, peer.tls)) {
         return StatusCode::NOT_FOUND.into_response();
     }
     next.run(request).await
+}
+
+/// The per-launch secret or the editor token, both compared in constant time. The caller holds the pairing lock.
+fn editor_credential(st: &AppState, pairing: &Pairing, headers: &HeaderMap) -> bool {
+    headers.get("x-tapamori-editor").is_some_and(|v| {
+        let v = v.as_bytes();
+        same_secret(v, st.editor_secret.lock().unwrap().as_bytes()) | std::str::from_utf8(v).is_ok_and(|v| pairing.is_editor_token(v))
+    })
+}
+
+/// True at most once a minute, for a log line any local program could repeat.
+fn once_a_minute(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let mut last = last.lock().unwrap();
+    if last.is_some_and(|t| now.duration_since(t) < Duration::from_secs(60)) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+fn session_response(token: &str) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": token }))).into_response()
+}
+
+// Both session handlers check the credential again under the pairing lock: a sign-out may have landed after
+// the guard ran, and a revoked credential must neither read the new token nor rotate it again.
+async fn editor_get_session(State(st): State<Shared>, headers: HeaderMap) -> Response {
+    let pairing = st.pairing.lock().unwrap();
+    if !editor_credential(&st, &pairing, &headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    session_response(pairing.editor_token())
+}
+
+async fn editor_new_session(State(st): State<Shared>, headers: HeaderMap) -> Response {
+    let mut pairing = st.pairing.lock().unwrap();
+    if !editor_credential(&st, &pairing, &headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match pairing.new_editor_token() {
+        Ok(token) => {
+            // Tray links already opened stop working too; the tray builds its next link from the new secret.
+            *st.editor_secret.lock().unwrap() = pairing::random_hex();
+            session_response(&token)
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not save the editor token: {e}")),
+    }
 }
 
 async fn editor_get_config(State(st): State<Shared>) -> Response {
@@ -2288,6 +2354,7 @@ fn router_with_obs_config(state: Arc<AppState>, obs_appdata: Option<PathBuf>) ->
         .route("/image/{name}", get(editor_get_image).delete(editor_delete_image))
         .route("/devices", get(editor_list_devices))
         .route("/connect", get(editor_connect))
+        .route("/session", get(editor_get_session).post(editor_new_session))
         .route("/status", get(editor_status))
         .route("/autostart", put(editor_set_autostart))
         .route("/pairing/new", post(editor_new_pairing_code))
@@ -2523,7 +2590,7 @@ mod tests {
             media_control: media_control.clone(),
             last_error: Mutex::new(None),
             live: live_tx.clone(),
-            editor_secret: crate::pairing::random_hex(),
+            editor_secret: Mutex::new(crate::pairing::random_hex()),
             images_dir: dir.join("images"),
             obs,
             discord_rpc,
@@ -2552,6 +2619,7 @@ mod tests {
             held: Default::default(),
             pending_release: Default::default(),
             quitting: Default::default(),
+            skip_same_user: true.into(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app =
@@ -2742,7 +2810,7 @@ mod tests {
             port: 7878,
             config_port: 7878,
             live: tokio::sync::watch::channel(crate::audio::LiveState::default()).0,
-            editor_secret: crate::pairing::random_hex(),
+            editor_secret: Mutex::new(crate::pairing::random_hex()),
             images_dir: f.cfg.with_file_name("images"),
             obs: f.state.obs.clone(),
             discord_rpc: f.state.discord_rpc.clone(),
@@ -2762,6 +2830,7 @@ mod tests {
             held: Default::default(),
             pending_release: Default::default(),
             quitting: Default::default(),
+            skip_same_user: true.into(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(plain(LOCAL)));
         f.state = st;
@@ -3166,7 +3235,7 @@ mod tests {
         let port = f.state.port;
         let uri = "/api/editor/connect";
         let code = f.state.pairing.lock().unwrap().code().to_owned();
-        let secret = f.state.editor_secret.clone();
+        let secret = f.state.editor_secret();
         let flipped = format!("{}{}", &secret[..63], if secret.ends_with('0') { '1' } else { '0' });
         let with = |name: &str, value: &str| {
             let mut r = editor_req(&f, "GET", uri, None);
@@ -3387,11 +3456,173 @@ mod tests {
             .method(method)
             .uri(uri)
             .header("host", format!("127.0.0.1:{}", f.state.port))
-            .header("x-tapamori-editor", &f.state.editor_secret);
+            .header("x-tapamori-editor", f.state.editor_secret());
         if body.is_some() {
             b = b.header("content-type", "application/json");
         }
         b.body(Body::from(body.unwrap_or("").to_owned())).unwrap()
+    }
+
+    fn token_req(f: &Fx, method: &str, uri: &str, token: &str) -> Request<Body> {
+        let mut req = editor_req(f, method, uri, None);
+        req.headers_mut().insert("x-tapamori-editor", token.parse().unwrap());
+        req
+    }
+
+    fn editor_token(f: &Fx) -> String {
+        f.state.pairing.lock().unwrap().editor_token().to_string()
+    }
+
+    #[tokio::test]
+    async fn editor_refuses_a_peer_that_is_not_this_windows_user() {
+        let f = fx();
+        let peer = Peer { addr: SocketAddr::from((LOCAL, 1)), tls: false };
+        let (status, _, _) = send_peer(&f, peer, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(status, StatusCode::OK, "control: the fixture skips the check for fake peers");
+        f.state.skip_same_user.store(false, Ordering::Relaxed);
+        let (status, _, body) = send_peer(&f, peer, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "no TCP row for 127.0.0.1:1, so the same-user check refuses");
+        assert!(body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn editor_token_header_is_accepted() {
+        let f = fx();
+        let (s, _, _) = send_raw(&f, LOCAL, token_req(&f, "GET", "/api/editor/config", &editor_token(&f))).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn editor_session_get_returns_the_token() {
+        let f = fx();
+        let (s, h, body) = send_raw(&f, LOCAL, editor_req(&f, "GET", "/api/editor/session", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h.get("cache-control").unwrap(), "no-store");
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v, json!({ "token": editor_token(&f) }));
+    }
+
+    #[tokio::test]
+    async fn editor_session_post_rotates() {
+        let f = fx();
+        let old = editor_token(&f);
+        let (s, h, body) = send_raw(&f, LOCAL, token_req(&f, "POST", "/api/editor/session", &old)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h.get("cache-control").unwrap(), "no-store");
+        let new = serde_json::from_slice::<Value>(&body).unwrap()["token"].as_str().unwrap().to_string();
+        assert_ne!(new, old);
+        let (s, _, _) = send_raw(&f, LOCAL, token_req(&f, "GET", "/api/editor/config", &new)).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, _) = send_raw(&f, LOCAL, token_req(&f, "GET", "/api/editor/config", &old)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn editor_sign_out_revokes_the_tray_secret() {
+        let f = fx();
+        let old = f.state.editor_secret();
+        let (s, _, _) = send_raw(&f, LOCAL, token_req(&f, "POST", "/api/editor/session", &editor_token(&f))).await;
+        assert_eq!(s, StatusCode::OK);
+        let new = f.state.editor_secret();
+        assert_ne!(new, old, "the tray link is built from this, so it carries the new secret");
+        for uri in ["/api/editor/session", "/api/editor/config"] {
+            let (s, _, body) = send_raw(&f, LOCAL, token_req(&f, "GET", uri, &old)).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
+            assert!(body.is_empty(), "{uri}");
+            let (s, _, _) = send_raw(&f, LOCAL, token_req(&f, "GET", uri, &new)).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+        }
+    }
+
+    /// A request the guard admitted just before a sign-out must not get the new token or rotate again.
+    #[tokio::test]
+    async fn editor_session_handlers_recheck_the_credential() {
+        let f = fx();
+        let stale = editor_token(&f);
+        let stale_secret = f.state.editor_secret();
+        f.state.pairing.lock().unwrap().new_editor_token().unwrap();
+        *f.state.editor_secret.lock().unwrap() = crate::pairing::random_hex();
+        let current = editor_token(&f);
+        for sent in [&stale, &stale_secret] {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-tapamori-editor", sent.parse().unwrap());
+            for res in [editor_get_session(State(f.state.clone()), headers.clone()).await, editor_new_session(State(f.state.clone()), headers).await] {
+                assert_eq!(res.status(), StatusCode::NOT_FOUND);
+                assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+            }
+        }
+        assert_eq!(editor_token(&f), current, "a stale POST must not rotate");
+    }
+
+    #[test]
+    fn refusal_log_at_most_once_a_minute() {
+        let last = Mutex::new(None);
+        let t = std::time::Instant::now();
+        assert!(once_a_minute(&last, t));
+        assert!(!once_a_minute(&last, t + Duration::from_secs(59)));
+        assert!(once_a_minute(&last, t + Duration::from_secs(60)));
+        assert!(!once_a_minute(&last, t + Duration::from_secs(61)));
+    }
+
+    #[tokio::test]
+    async fn editor_session_needs_auth() {
+        let f = fx();
+        for method in ["GET", "POST"] {
+            let mut none = editor_req(&f, method, "/api/editor/session", None);
+            none.headers_mut().remove("x-tapamori-editor");
+            for req in [none, token_req(&f, method, "/api/editor/session", &"0".repeat(64))] {
+                let (s, _, body) = send_raw(&f, LOCAL, req).await;
+                assert_eq!(s, StatusCode::NOT_FOUND, "{method}");
+                assert!(body.is_empty(), "{method}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn editor_token_needs_a_local_host() {
+        let f = fx();
+        let mut req = token_req(&f, "GET", "/api/editor/config", &editor_token(&f));
+        req.headers_mut().insert("host", format!("evil.example:{}", f.state.port).parse().unwrap());
+        let (s, _, _) = send_raw(&f, LOCAL, req).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn editor_token_write_needs_same_origin() {
+        let f = fx();
+        let mut req = token_req(&f, "PUT", "/api/editor/config", &editor_token(&f));
+        req.headers_mut().insert("origin", "http://evil.example".parse().unwrap());
+        let (s, _, _) = send_raw(&f, LOCAL, req).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn editor_session_write_needs_same_origin() {
+        let f = fx();
+        let mut req = token_req(&f, "POST", "/api/editor/session", &editor_token(&f));
+        req.headers_mut().insert("origin", "http://evil.example".parse().unwrap());
+        let (s, _, body) = send_raw(&f, LOCAL, req).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn edit_page_never_contains_the_token() {
+        let f = fx();
+        let req = Request::builder().uri("/edit").header("host", format!("127.0.0.1:{}", f.state.port)).body(Body::empty()).unwrap();
+        let (s, _, body) = send_raw(&f, LOCAL, req).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!String::from_utf8_lossy(&body).contains(&editor_token(&f)));
+    }
+
+    #[tokio::test]
+    async fn no_editor_response_sets_a_cookie() {
+        let f = fx();
+        for uri in ["/api/editor/config", "/api/editor/session"] {
+            let (s, h, _) = send_raw(&f, LOCAL, editor_req(&f, "GET", uri, None)).await;
+            assert_eq!(s, StatusCode::OK, "{uri}");
+            assert!(h.get("set-cookie").is_none(), "{uri}");
+        }
     }
 
     /// Sends from the given peer; returns status, headers and the body bytes.
@@ -3799,7 +4030,7 @@ mod tests {
     async fn edit_page_only_for_loopback() {
         let f = fx();
         let port = f.state.port;
-        let secret = f.state.editor_secret.clone();
+        let secret = f.state.editor_secret();
         let page = |host: String| Request::builder().uri("/edit").header("host", host).body(Body::empty()).unwrap();
         let (s, _, h, body) = send(&f, LOCAL, page(format!("127.0.0.1:{port}"))).await;
         assert_eq!(s, StatusCode::OK);
@@ -3858,7 +4089,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert!(h.get("access-control-allow-origin").is_none());
 
-        let secret = f.state.editor_secret.clone();
+        let secret = f.state.editor_secret();
         let flipped = format!("{}{}", &secret[..63], if secret.ends_with('0') { '1' } else { '0' });
         let with = |name: &str, value: &str| {
             let mut r = editor_req(&f, "GET", uri, None);
@@ -4801,7 +5032,7 @@ mod tests {
         let id = device_id(&f, "Device").await;
         let item = format!("/api/editor/devices/{id}");
         let port = f.state.port;
-        let secret = f.state.editor_secret.clone();
+        let secret = f.state.editor_secret();
         let flipped = format!("{}{}", &secret[..63], if secret.ends_with('0') { '1' } else { '0' });
         let label = Some(r#"{"label":"Hacked"}"#);
         let routes = [("GET", "/api/editor/devices", None), ("PATCH", item.as_str(), label), ("DELETE", item.as_str(), None)];
