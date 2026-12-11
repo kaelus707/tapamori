@@ -84,6 +84,8 @@ pub struct AppState {
     pub pending_release: Mutex<Vec<Vec<u16>>>,
     /// Set on quit: a `down` after the final release would leave its keys down.
     pub quitting: AtomicBool,
+    /// Tests only, for fake peers that have no TCP row; other builds always run the same-user check.
+    pub skip_same_user: AtomicBool,
 }
 
 /// Turns HTTPS on or off at once. On needs the CA and the server certificate; if they cannot be made
@@ -1720,11 +1722,15 @@ async fn edit_page(State(st): State<Shared>, ConnectInfo(Peer { addr, .. }): Con
         .into_response()
 }
 
-/// All of `/api/editor/*`: local request, the secret, and for writes a same-origin `Origin` if sent.
+/// All of `/api/editor/*`: local request from this Windows account, the secret, and for writes a same-origin `Origin` if sent.
 /// Runs before any body is read; every failure is a bare 404.
 async fn editor_guard(State(st): State<Shared>, ConnectInfo(peer): ConnectInfo<Peer>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     if !local_request(st.port, &peer.addr, headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let skip = cfg!(test) && st.skip_same_user.load(Ordering::Relaxed);
+    if !skip && !crate::peer_user::same_user(peer.addr, st.port) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let sent = headers.get("x-tapamori-editor").map(|v| v.as_bytes());
@@ -2574,6 +2580,7 @@ mod tests {
             held: Default::default(),
             pending_release: Default::default(),
             quitting: Default::default(),
+            skip_same_user: true.into(),
         });
         sync_integrations(&state, &state.deck.lock().unwrap());
         let app =
@@ -2784,6 +2791,7 @@ mod tests {
             held: Default::default(),
             pending_release: Default::default(),
             quitting: Default::default(),
+            skip_same_user: true.into(),
         });
         f.app = router(st.clone()).layer(MockConnectInfo(plain(LOCAL)));
         f.state = st;
@@ -3424,6 +3432,18 @@ mod tests {
 
     fn editor_token(f: &Fx) -> String {
         f.state.pairing.lock().unwrap().editor_token().to_string()
+    }
+
+    #[tokio::test]
+    async fn editor_refuses_a_peer_that_is_not_this_windows_user() {
+        let f = fx();
+        let peer = Peer { addr: SocketAddr::from((LOCAL, 1)), tls: false };
+        let (status, _, _) = send_peer(&f, peer, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(status, StatusCode::OK, "control: the fixture skips the check for fake peers");
+        f.state.skip_same_user.store(false, Ordering::Relaxed);
+        let (status, _, body) = send_peer(&f, peer, editor_req(&f, "GET", "/api/editor/config", None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "no TCP row for 127.0.0.1:1, so the same-user check refuses");
+        assert!(body.is_empty());
     }
 
     #[tokio::test]

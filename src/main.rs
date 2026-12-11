@@ -20,6 +20,7 @@ mod listener;
 mod obs;
 mod output;
 mod pairing;
+mod peer_user;
 mod server;
 mod symbols;
 mod system;
@@ -254,6 +255,7 @@ fn start(exe: &Path, dir: &Path, after_update: bool) -> Result<(), String> {
         held: Default::default(),
         pending_release: Default::default(),
         quitting: Default::default(),
+        skip_same_user: Default::default(),
     });
     server::sync_integrations(&state, &state.deck.lock().unwrap());
     // A CA that cannot be made (the key's ACL) keeps HTTPS on without TLS: the LAN gets only the setup page,
